@@ -1,5 +1,18 @@
 # Bench Verification Rules
 
+## Task scope, planning, and subagent models
+
+Handle simple tasks directly: inspect, code, and run basic checks without a plan,
+wiki update, index change, or separate verification agent. For complex tasks, ask
+the user before writing a plan; wait for their response before planning or
+implementation. Apply the detailed plan workflow below only when a plan is agreed.
+Keep plans in the location allowed by this repository's record policy.
+
+When delegating, use `gpt-6-luna` with `xhigh` reasoning for context exploration,
+`gpt-6.1-terra` with `high` reasoning for development, and `gpt-6.1-sol` with `high`
+reasoning for independent verification and review. Do not silently substitute
+models; report unavailable models or delegation capabilities.
+
 ## Final Specification Obligation
 
 - In each utility entry point `<Utility>.dfy`, `RunCore` must have the specification entry point `Spec(...)` as its postcondition.
