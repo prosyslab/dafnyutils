@@ -7,6 +7,15 @@ models:
   # USD per 1M tokens, Standard tier, input <=272K. cached_input_per_1m is optional
   # per model; runs of a model without it have no cache-aware cost. Cache-write
   # premiums, long-context pricing and Batch/Flex/Fast tier adjustments are excluded.
+  # GPT-6.2 rates checked against the OpenAI pricing page on 2026-11-18.
+  gpt-6.2-sol:
+    input_per_1m: 2.00
+    output_per_1m: 10.00
+    cached_input_per_1m: 0.10
+  gpt-6.2-astra:
+    input_per_1m: 8.00
+    output_per_1m: 40.00
+    cached_input_per_1m: 0.40
   gpt-6-sol:
     input_per_1m: 2.00
     output_per_1m: 10.00
