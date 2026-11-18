@@ -3,13 +3,10 @@ include "TsortGraphBuildSpec.dfy"
 include "TsortSortSpec.dfy"
 include "../../../core/IO.dfy"
 include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
 
 module TsortSpec {
   import BenchIO
   import BenchWorld
-  import CliTypes
-  import CliModel
   import Schema = TsortSchema
   import Graph = TsortGraphBuildSpec
   import SortSpec = TsortSortSpec
@@ -46,9 +43,8 @@ module TsortSpec {
     "There is NO WARRANTY, to the extent permitted by law.\n\nWritten by Mark Kettenis.\n"
   }
 
-  function TryHelpText(): BenchWorld.Bytes { "Try 'tsort --help' for more information.\n" }
   function ExtraOperandText(quoted: BenchWorld.Bytes): BenchWorld.Bytes {
-    "tsort: extra operand " + quoted + "\n" + TryHelpText()
+    "tsort: extra operand " + quoted + "\n" + Schema.TryHelpText()
   }
   function OddTokensText(quoted: BenchWorld.Bytes): BenchWorld.Bytes {
     "tsort: " + quoted + ": input contains an odd number of tokens\n"
@@ -64,39 +60,6 @@ module TsortSpec {
   }
   function WriteErrorText(reason: string): BenchWorld.Bytes {
     "tsort: write error: " + Utf8.Encode(reason) + "\n"
-  }
-
-  function InvalidShort(token: string, index: nat): BenchWorld.Bytes
-    requires index < |token|
-    decreases |token| - index
-  {
-    if token[index] == 'w' && index + 1 < |token| then InvalidShort(token, index + 1)
-    else [Utf8.EncodeChar(token[index])[0]]
-  }
-
-  function LongOption(token: string): string {
-    var eq := CliModel.FindChar(token, '=');
-    var name := if eq >= 0 then token[..eq] else token;
-    if |name| > 2 && CliModel.HasPrefix(name, "--") then
-      if CliModel.HasPrefix("help", name[2..]) then "--help"
-      else if CliModel.HasPrefix("version", name[2..]) then "--version"
-      else name
-    else name
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError): BenchWorld.Bytes {
-    if err.kind == CliTypes.UnknownOption then
-      if |err.rawToken| > 2 && err.rawToken[..2] == "--" then
-        "tsort: unrecognized option '" + Utf8.Encode(err.rawToken) + "'\n" + TryHelpText()
-      else if |err.rawToken| > 1 && err.rawToken[0] == '-' then
-        "tsort: invalid option -- '" + InvalidShort(err.rawToken, 1) + "'\n" + TryHelpText()
-      else "tsort: invalid option\n" + TryHelpText()
-    else if err.kind == CliTypes.UnexpectedValue then
-      "tsort: option '" + Utf8.Encode(LongOption(err.rawToken)) + "' doesn't allow an argument\n" + TryHelpText()
-    else if err.kind == CliTypes.Ambiguous then
-      "tsort: option '" + Utf8.Encode(err.rawToken) +
-      "' is ambiguous; possibilities: '--help' '--version'\n" + TryHelpText()
-    else "tsort: parse error at token '" + Utf8.Encode(err.rawToken) + "'\n"
   }
 
   function InputPath(raw: Schema.TsortCmdRaw): string {

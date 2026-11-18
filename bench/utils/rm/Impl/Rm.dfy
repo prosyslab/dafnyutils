@@ -38,8 +38,7 @@ module Rm {
     }
 
     method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes) {
-      var invalidShort := S.InvalidShortCharacter(err.rawToken);
-      msg := Spec.ParseErrorText(err,invalidShort);
+      msg := S.FormatParseError(err);
     }
 
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
@@ -55,35 +54,7 @@ module Rm {
     method PlanParseFailure(e: CliTypes.ParseError, argv: seq<string>)
       returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
     {
-      if 0 < e.tokenIndex && e.tokenIndex < |argv| {
-        var result := S.ParseArgs(argv[..e.tokenIndex]);
-        if result.ParseSuccess? {
-          var raw := S.Decode(result.parsed);
-          if raw.mode != S.ModeRun && raw.mode != S.ModeInteractive {
-            plan := CliTypes.CliRun(raw);
-            return;
-          }
-        }
-      }
-      var invalidShort := S.InvalidShortCharacter(e.rawToken);
-      var message := Spec.ParseDiagnostic(e,invalidShort);
-      var io := BenchIO.Process();
-      var i := 1;
-      while i < |argv|
-        invariant 0 <= i <= |argv|+1
-        decreases |argv|-i
-      {
-        var arg := argv[i];
-        if |arg| > 1 && arg[0] == '-' {
-          var existsResult := io.PathExists(arg,false);
-          if existsResult.Ok? {
-            message := message + Spec.HyphenSuggestion(arg);
-            break;
-          }
-        }
-        i := i+1;
-      }
-      plan := CliTypes.CliEarlyExit(1,[],message + Spec.UsageText());
+      plan := S.PlanParseFailure(e, argv);
     }
 
     method RunCore(raw: S.RmCmdRaw, io: BenchIO.IO) returns (exit: int)

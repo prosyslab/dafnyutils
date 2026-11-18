@@ -1,7 +1,6 @@
 include "RmSchema.dfy"
 include "../../../core/IO.dfy"
 include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
 include "../../../core/Errno.dfy"
 include "../../../core/StringEscaping.dfy"
 include "RmPathSpec.dfy"
@@ -10,8 +9,6 @@ module RmSpec {
   import BenchIO
   import R = Results
   import opened BenchWorld
-  import CliTypes
-  import CliModel
   import Schema = RmSchema
   import Utf8 = Utf8Semantics
   import C = IOContract
@@ -90,152 +87,7 @@ module RmSpec {
     + "and Jim Meyering.\n"
   }
 
-  function UsageText(): Bytes {
-    "Try 'rm --help' for more information.\n"
-  }
-
-  function MissingOperandText(): Bytes { "rm: missing operand\n" + UsageText() }
-
-  function LongOptionName(token: string): string {
-    var eq := CliModel.FindChar(token, '=');
-    var name := if eq >= 0 then token[..eq] else token;
-    if |name| > 2 && CliModel.HasPrefix(name, "--") then
-      var prefix := name[2..];
-      if CliModel.HasPrefix("force",prefix) then "--force"
-      else if CliModel.HasPrefix("interactive",prefix) then "--interactive"
-      else if CliModel.HasPrefix("one-file-system",prefix) then "--one-file-system"
-      else if CliModel.HasPrefix("no-preserve-root",prefix) then "--no-preserve-root"
-      else if CliModel.HasPrefix("preserve-root",prefix) then "--preserve-root"
-      else if CliModel.HasPrefix("-presume-input-tty",prefix) then "---presume-input-tty"
-      else if CliModel.HasPrefix("recursive",prefix) then "--recursive"
-      else if CliModel.HasPrefix("dir",prefix) then "--dir"
-      else if CliModel.HasPrefix("verbose",prefix) then "--verbose"
-      else if CliModel.HasPrefix("help",prefix) then "--help"
-      else if CliModel.HasPrefix("version",prefix) then "--version"
-      else name
-    else name
-  }
-
-  function ParseDiagnosticPart1(): BenchWorld.Bytes
-  {
-    "--"
-  }
-
-  function ParseDiagnosticPart2(): BenchWorld.Bytes
-  {
-    "rm: invalid option -- '"
-  }
-
-  function ParseDiagnosticPart3(): BenchWorld.Bytes
-  {
-    "'\n"
-  }
-
-  function ParseDiagnosticPart4(): BenchWorld.Bytes
-  {
-    "rm: unrecognized option '"
-  }
-
-  function ParseDiagnosticPart5(): BenchWorld.Bytes
-  {
-    "rm: invalid option\n"
-  }
-
-  function ParseDiagnosticPart6(): BenchWorld.Bytes
-  {
-    "rm: option '"
-  }
-
-  function ParseDiagnosticPart7(): BenchWorld.Bytes
-  {
-    "' doesn't allow an argument\n"
-  }
-
-  function ParseDiagnosticPart8(): BenchWorld.Bytes
-  {
-    "' is ambiguous; possibilities:"
-  }
-
-  function ParseDiagnosticPart9(): BenchWorld.Bytes
-  {
-    "--="
-  }
-
-  function ParseDiagnosticPart10(): BenchWorld.Bytes
-  {
-    " '--force' '--interactive' '--one-file-system' '--no-preserve-root'"
-  }
-
-  function ParseDiagnosticPart11(): BenchWorld.Bytes
-  {
-    " '--preserve-root' '---presume-input-tty' '--recursive' '--dir' '--verbose'"
-  }
-
-  function ParseDiagnosticPart12(): BenchWorld.Bytes
-  {
-    " '--help' '--version'\n"
-  }
-
-  function ParseDiagnosticPart13(): BenchWorld.Bytes
-  {
-    " '--verbose' '--version'\n"
-  }
-
-  function ParseDiagnosticPart14(): BenchWorld.Bytes
-  {
-    "' requires an argument\n"
-  }
-
-  function ParseDiagnostic(err: CliTypes.ParseError, invalidShort: char): Bytes
-  {
-    if err.kind == CliTypes.UnknownOption && !CliModel.HasPrefix(err.rawToken,ParseDiagnosticPart1()) && |err.rawToken| > 1 then
-      ParseDiagnosticPart2() + [Utf8.EncodeChar(invalidShort)[0]] + ParseDiagnosticPart3()
-    else Utf8.Encode(
-           if err.kind == CliTypes.UnknownOption then
-             if CliModel.HasPrefix(err.rawToken, ParseDiagnosticPart1()) then
-               ParseDiagnosticPart4() + err.rawToken + ParseDiagnosticPart3()
-             else ParseDiagnosticPart5()
-           else if err.kind == CliTypes.UnexpectedValue then
-             ParseDiagnosticPart6() + LongOptionName(err.rawToken) + ParseDiagnosticPart7()
-           else if err.kind == CliTypes.Ambiguous then
-             ParseDiagnosticPart6() + err.rawToken + ParseDiagnosticPart8() +
-             (if CliModel.HasPrefix(err.rawToken,ParseDiagnosticPart9()) then
-                ParseDiagnosticPart10() +
-                ParseDiagnosticPart11() +
-                ParseDiagnosticPart12()
-              else ParseDiagnosticPart13())
-           else ParseDiagnosticPart6() + err.rawToken + ParseDiagnosticPart14())
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError, invalidShort: char): Bytes
-  {
-    ParseDiagnostic(err,invalidShort) + UsageText()
-  }
-
-  function HyphenSuggestionPart1(): BenchWorld.Bytes
-  {
-    "Try 'rm ./"
-  }
-
-  function HyphenSuggestionPart2(): BenchWorld.Bytes
-  {
-    "' to remove the file "
-  }
-
-  function HyphenSuggestionPart3(): BenchWorld.Bytes
-  {
-    ".\n"
-  }
-
-  function HyphenSuggestion(path: Path): Bytes
-  {
-    var encoded := Utf8.Encode(path);
-    var trigger := exists i: int ::
-                     0 <= i < |encoded| && encoded[i] != ':' &&
-                     Escaping.SpecShellQuoteTriggerByte(encoded[i],i == 0,|encoded| == 1);
-    var quoted := if trigger then Escaping.SpecQuoteAfBytes(encoded) else encoded;
-    HyphenSuggestionPart1() + quoted + HyphenSuggestionPart2() + Escaping.SpecQuoteAfBytes(encoded) + HyphenSuggestionPart3()
-  }
+  function MissingOperandText(): Bytes { "rm: missing operand\n" + Schema.UsageText() }
 
   function ModeErrorMessage(mode: Schema.RmMode, quoted: Bytes): Bytes {
     match mode
@@ -245,7 +97,7 @@ module RmSpec {
       "rm: you may not abbreviate the --no-preserve-root option\n"
     case ModeInvalidInteractive(value) =>
       "rm: " + (if value == "" then "ambiguous" else "invalid") + " argument " + quoted +
-      " for '--interactive'\nValid arguments are:\n  - 'never', 'no', 'none'\n  - 'once'\n  - 'always', 'yes'\n" + UsageText()
+      " for '--interactive'\nValid arguments are:\n  - 'never', 'no', 'none'\n  - 'once'\n  - 'always', 'yes'\n" + Schema.UsageText()
     case _ => "rm: interactive input requires a terminal and incremental input API\n"
   }
 
