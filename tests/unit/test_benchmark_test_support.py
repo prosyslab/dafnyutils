@@ -115,6 +115,49 @@ def test_benchmark_build_rejects_unsupported_callback(monkeypatch: pytest.Monkey
     process.assert_not_called()
 
 
+# A grader-supplied GNU binary is used without issuing make in the submission directory.
+@pytest.mark.parametrize("artifact", ("/repo/_build/coreutils/src/link", "reference/link"))
+def test_coreutils_build_uses_selected_reference(
+    monkeypatch: pytest.MonkeyPatch, artifact: str
+) -> None:
+    root = Path("/target")
+    expected = root / artifact
+    monkeypatch.setattr(support.os, "environ", {support.EVAL_COREUTILS_BIN_ENV: artifact})
+    monkeypatch.setattr(Path, "is_file", lambda path: path == expected)
+    process = Mock()
+    monkeypatch.setattr(support, "run_checked_subprocess", process)
+
+    support.build_coreutils_utility(root, "link")
+
+    process.assert_not_called()
+
+
+# A missing configured reference fails before a build can run.
+def test_coreutils_build_rejects_missing_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = "/repo/_build/coreutils/src/link"
+    monkeypatch.setattr(support.os, "environ", {support.EVAL_COREUTILS_BIN_ENV: artifact})
+    monkeypatch.setattr(Path, "is_file", lambda path: False)
+    process = Mock()
+    monkeypatch.setattr(support, "run_checked_subprocess", process)
+
+    with pytest.raises(FileNotFoundError, match="requires an existing GNU link binary"):
+        support.build_coreutils_utility(Path("/target"), "link")
+
+    process.assert_not_called()
+
+
+# Local callers without a selected binary still build the GNU reference.
+def test_coreutils_build_uses_local_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path("/virtual/benchmark")
+    monkeypatch.setattr(support.os, "environ", {})
+    process = Mock()
+    monkeypatch.setattr(support, "run_checked_subprocess", process)
+
+    support.build_coreutils_utility(root, "link")
+
+    process.assert_called_once_with(["make", "build-coreutils"], cwd=root, label="build-coreutils")
+
+
 # Ordinary Dafny installations can verify with the fixed benchmark library policy.
 def test_verify_uses_ordinary_dafny_and_runtime_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[list[str], dict[str, object]]] = []

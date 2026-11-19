@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.environment import EVAL_COREUTILS_BIN_ENV
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
@@ -41,7 +42,8 @@ class EntryState:
 @pytest.fixture(scope="session")
 def executables() -> tuple[Path, Path]:
     build_bench_utility(ROOT, UTILITY)
-    build_coreutils_utility(ROOT, UTILITY)
+    if not os.environ.get(EVAL_COREUTILS_BIN_ENV):
+        build_coreutils_utility(ROOT, UTILITY)
     return (
         coreutils_binary_path(ROOT, ROOT / "_build/coreutils/src" / UTILITY),
         bench_dll_path(ROOT, ROOT / "_build/bench" / f"{UTILITY}_bench.dll"),

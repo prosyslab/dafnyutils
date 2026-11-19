@@ -217,7 +217,15 @@ def build_bench_utility(root: Path, util: str) -> None:
 
 
 def build_coreutils_utility(root: Path, util: str) -> None:
-    """Build the trusted coreutils reference binaries."""
+    """Use the configured GNU reference or build it from the local checkout."""
+    selected_reference = os.environ.get(EVAL_COREUTILS_BIN_ENV)
+    if selected_reference:
+        reference = _resolve_repo_path(root, selected_reference)
+        if not reference.is_file():
+            raise FileNotFoundError(
+                f"{EVAL_COREUTILS_BIN_ENV} requires an existing GNU {util} binary: {reference}"
+            )
+        return
     _ = run_checked_subprocess(
         ["make", "build-coreutils"],
         cwd=root,
