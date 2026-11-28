@@ -1,0 +1,11 @@
+schema_version: benchmark.definition.v2
+task_id: sum
+kind: coreutils
+source:
+  status: verified
+  name: GNU coreutils sum
+  url: https://www.gnu.org/software/coreutils/
+  license: GPL-3.0-or-later
+capabilities:
+  gnu_reference: true
+  fuzzer: true
