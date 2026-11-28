@@ -33,9 +33,22 @@ module Sum {
     }
 
     method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes) {
-      // TODO: implement and test command-line parse errors, including early exits.
-      assert false;
       msg := Spec.ParseErrorText(err);
+    }
+
+    // `sum --help -x` prints help: --help is handled before getopt reaches -x.
+    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>)
+      returns (plan: CliTypes.CliPlan<S.SumCmdRaw>)
+      decreases *
+    {
+      match S.PriorRequest(argv, 1, err.tokenIndex)
+      case RequestHelp =>
+        plan := CliTypes.CliRun(S.SumCmdRaw(true, false, false, false, 0, -1, -1, -1, []));
+      case RequestVersion =>
+        plan := CliTypes.CliRun(S.SumCmdRaw(false, true, false, false, -1, 0, -1, -1, []));
+      case RequestNone =>
+        var msg := FormatParseError(err);
+        plan := CliTypes.CliEarlyExit(1, [], msg);
     }
 
     method RunCore(raw: S.SumCmdRaw, io: BenchIO.IO) returns (exit: int)
