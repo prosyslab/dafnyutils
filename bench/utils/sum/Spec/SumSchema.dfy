@@ -1,27 +1,96 @@
+include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module SumSchema {
+  import BenchWorld
   import CliTypes
 
-  // TODO: replace this wrapper with the task's decoded command fields.
-  datatype SumCmdRaw = SumCmdRaw(parsed: CliTypes.ParsedArgs)
+  datatype SumMode = ModeRunBSD | ModeRunSysv | ModeHelp | ModeVersion
+
+  datatype SumCmdRaw = SumCmdRaw(
+    seenHelp: bool,
+    seenVersion: bool,
+    seenR: bool,
+    seenS: bool,
+    helpTokenIndex: int,
+    versionTokenIndex: int,
+    rTokenIndex: int,
+    sTokenIndex: int,
+    operands: seq<string>)
+
+  datatype Input = Stdin | File(path: BenchWorld.Path)
+
+  datatype SumCmd = SumCmd(
+    mode: SumMode,
+    printNames: bool,
+    inputs: seq<Input>
+  )
 
   method Schema() returns (schema: CliTypes.CliSchema)
   {
-    // TODO: declare the accepted options and their argument requirements.
-    assert false;
-    schema := CliTypes.CliSchema([], true);
+    schema := CliTypes.CliSchema(
+      [
+        CliTypes.OptionDecl("sum.help", [], ["help"], CliTypes.NoArg),
+        CliTypes.OptionDecl("sum.version", [], ["version"], CliTypes.NoArg),
+        CliTypes.OptionDecl("sum.r", ['r'], [], CliTypes.NoArg),
+        CliTypes.OptionDecl("sum.s", ['s'], ["sysv"], CliTypes.NoArg)
+      ], true);
   }
 
   method ParserConfig() returns (cfg: CliTypes.ParseConfig)
   {
-    // TODO: choose parsing rules from the task's pinned source contract.
-    assert false;
     cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
   }
 
-  method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SumCmdRaw)
+  method Decode(p: CliTypes.ParsedArgs) returns (raw: SumCmdRaw)
   {
-    raw := SumCmdRaw(parsed);
+    var seenHelp := false;
+    var seenVersion := false;
+    var seenR := false;
+    var seenS := false;
+    var helpTokenIndex := -1;
+    var versionTokenIndex := -1;
+    var rTokenIndex := -1;
+    var sTokenIndex := -1;
+    var i := 0;
+    while i < |p.options|
+      invariant 0 <= i <= |p.options|
+      decreases |p.options| - i
+    {
+      var occurrence := p.options[i];
+      if occurrence.key == "sum.r" {
+        seenR := true;
+        rTokenIndex := i;
+      }
+      if occurrence.key == "sum.s" {
+        seenS := true;
+        sTokenIndex := i;
+      }
+      if occurrence.key == "sum.help" {
+        seenHelp := true;
+        if helpTokenIndex == -1  {
+          helpTokenIndex := i;
+        }
+      }
+      if occurrence.key == "sum.version" {
+        seenVersion := true;
+        if versionTokenIndex == -1 {
+          versionTokenIndex := i;
+        }
+      }
+      i := i + 1;
+    }
+
+    raw := SumCmdRaw(
+      seenHelp,
+      seenVersion,
+      seenR,
+      seenS,
+      helpTokenIndex,
+      versionTokenIndex,
+      rTokenIndex,
+      sTokenIndex,
+      p.positionals
+    );
   }
 }
