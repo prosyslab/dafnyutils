@@ -1,9 +1,11 @@
 include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
+include "../Impl/CliSupport.dfy"
 
 module SumSchema {
   import BenchWorld
   import CliTypes
+  import CliModel
 
   datatype SumMode = ModeRunBSD | ModeRunSysv | ModeHelp | ModeVersion
 
@@ -25,6 +27,27 @@ module SumSchema {
     printNames: bool,
     inputs: seq<Input>
   )
+
+  function HelpOrVersion(token: string): CliTypes.PriorRequest
+  {
+    if |token| > 2 && CliModel.HasPrefix(token, "--") && CliModel.HasPrefix("help", token[2..]) then
+      CliTypes.RequestHelp
+    else if |token| > 2 && CliModel.HasPrefix(token, "--") && CliModel.HasPrefix("version", token[2..]) then
+      CliTypes.RequestVersion
+    else
+      CliTypes.RequestNone
+  }
+
+  function PriorRequest(argv: seq<string>, i: nat, limit: int): CliTypes.PriorRequest
+    decreases |argv| - i
+  {
+    if i >= |argv| || i >= limit then
+      CliTypes.RequestNone
+    else if HelpOrVersion(argv[i]) != CliTypes.RequestNone then
+      HelpOrVersion(argv[i])
+    else
+      PriorRequest(argv, i + 1, limit)
+  }
 
   method Schema() returns (schema: CliTypes.CliSchema)
   {
