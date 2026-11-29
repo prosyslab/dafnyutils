@@ -197,7 +197,7 @@ module SumSpec {
   // TODO: define the block count of size bytes (1024-byte BSD, 512-byte System V).
   function Blocks(sysv: bool, size: nat): nat
   {
-    0
+    if sysv then (size + 511) / 512 else (size + 1023) / 1024
   }
 
   datatype InputObservation = InputObservation(
@@ -260,17 +260,8 @@ module SumSpec {
       states[i + 1] == (if inputs[i].Stdin? then C.ObservedReadStdinRemainingFields(states[i], observations)
                         else states[i])
   }
-
-  ghost predicate FragmentsConcatenate(fragments: seq<BenchWorld.Bytes>, combined: BenchWorld.Bytes, cuts: seq<nat>)
-  {
-    |cuts| == |fragments| + 1
-    && cuts[0] == 0
-    && cuts[|cuts| - 1] == |combined|
-    && forall i: nat {:trigger cuts[i]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1]
-      && cuts[i + 1] <= |combined|
-      && cuts[i + 1] == cuts[i] + |fragments[i]|
-      && combined[cuts[i]..cuts[i + 1]] == fragments[i]
+  function Concat(fragments : seq<BenchWorld.Bytes>) : BenchWorld.Bytes{
+    if |fragments| == 0 then [] else fragments[0] + Concat(fragments[1..])
   }
 
   ghost function LineFragments(observations: seq<InputObservation>): seq<BenchWorld.Bytes>
@@ -298,9 +289,7 @@ module SumSpec {
     hadError: bool,
     preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
     observations: seq<InputObservation>,
-    stdinStates: seq<BenchWorld.Bytes>,
-    lineCuts: seq<nat>,
-    errorCuts: seq<nat>
+    stdinStates: seq<BenchWorld.Bytes>
   )
   {
     var sysv := cmd.mode == Schema.ModeRunSysv;
@@ -310,8 +299,8 @@ module SumSpec {
           ReadResultRelation(cmd.inputs[i], preFs, stdinStates[i], observations[i].result, preStreams)
           && InputStepRelation(sysv, cmd.printNames, cmd.inputs[i], observations[i].result,
                                observations[i].line, observations[i].errorOutput, observations[i].failed))
-    && FragmentsConcatenate(LineFragments(observations), output, lineCuts)
-    && FragmentsConcatenate(ErrorFragments(observations), errorOutput, errorCuts)
+    && output == Concat(LineFragments(observations))
+    && errorOutput == Concat(ErrorFragments(observations))
     && hadError == HasFailedObservation(observations)
   }
 
@@ -326,12 +315,10 @@ module SumSpec {
     preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
   )
   {
-    exists observations: seq<InputObservation>, stdinStates: seq<BenchWorld.Bytes>,
-      lineCuts: seq<nat>, errorCuts: seq<nat> ::
+    exists observations: seq<InputObservation>, stdinStates: seq<BenchWorld.Bytes> ::
       InputTraceWitness(cmd, preFs, preStdin, postStdin, output, errorOutput, hadError, preStreams,
-                        observations, stdinStates, lineCuts, errorCuts)
+                        observations, stdinStates)
   }
-
 
   twostate predicate PreparedSpec(
     raw: Schema.SumCmdRaw, io: BenchIO.IO, exit: int,
@@ -363,10 +350,7 @@ module SumSpec {
     true
   }
 
-  function StreamWriteErrorMessage(): BenchWorld.Bytes
-  {
-    "sum: write error\n"
-  }
+  const StreamWriteErrorMessage: BenchWorld.Bytes := "sum: write error\n"
 
   ghost predicate EmitFields(
     observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
@@ -379,7 +363,7 @@ module SumSpec {
     var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
                         else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
     stdoutResult.StreamWriteResult?
-    && var errors := diagnostics + (if stdoutResult.err == 0 then [] else StreamWriteErrorMessage());
+    && var errors := diagnostics + (if stdoutResult.err == 0 then [] else StreamWriteErrorMessage);
     var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
                         else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
     stderrResult.StreamWriteResult?
