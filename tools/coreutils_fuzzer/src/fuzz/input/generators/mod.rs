@@ -37,6 +37,7 @@ pub(crate) mod rm;
 pub(crate) mod rmdir;
 pub(crate) mod seq;
 pub(crate) mod stat;
+pub(crate) mod sum;
 pub(crate) mod tail;
 pub(crate) mod tee;
 pub(crate) mod touch;
