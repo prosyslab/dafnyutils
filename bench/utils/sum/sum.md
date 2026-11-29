@@ -41,3 +41,42 @@ Compute checksums using an algorithm compatible with System V
 next section) is preferable in new applications.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: the BSD (`-r`, default) and System V (`-s`/`--sysv`) checksums and block counts,
+file and standard-input operands, read diagnostics, `--help` and `--version`.
+
+Not implemented:
+
+- Closing standard input: GNU reports a failed close of standard input, but the IO model has no
+  standard-input close operation. Counterexample, `sum - <&-` (standard input closed), standard
+  error:
+
+  ```text
+  GNU:                                        Specification:
+  sum: -: Bad file descriptor                 sum: -: Bad file descriptor
+  sum: standard input: Bad file descriptor
+  ```
+
+- Terminal standard input: standard input is modeled as one fixed byte sequence, but GNU clears
+  end-of-file after each `-`, so a later `-` reads newly typed input. Counterexample, `sum - -` on
+  a terminal, typing `a`, Enter, Ctrl-D, `b`, Enter, Ctrl-D:
+
+  ```text
+  GNU:              Specification:
+  32826     1 -     32826     1 -
+  00059     1 -     00000     0 -
+  ```
+
+- Interleaving of standard output and standard error: the IO model keeps them as two separate
+  byte sequences and does not record their relative order, so all checksum lines are written
+  before the diagnostics. Each stream's bytes match GNU. Counterexample,
+  `printf hi | sum - missing - 2>&1`:
+
+  ```text
+  GNU:                                       Specification(possible):
+  00157     1 -                              00157     1 -
+  sum: missing: No such file or directory    00000     0 -
+  00000     0 -                              sum: missing: No such file or directory
+  ```
