@@ -8,7 +8,13 @@ static ARGV_PATTERN: ArgvPattern = ArgvPattern::new(&[Alternative::new(&[
     Element::repeated(
         0,
         3,
-        Atom::Option(OptionChoice::available(&["-r", "-s", "--sysv"])),
+        Atom::Option(OptionChoice::available(&[
+            "-r",
+            "-s",
+            "--sysv",
+            "--help",
+            "--version",
+        ])),
     ),
     Element::repeated(
         0,
