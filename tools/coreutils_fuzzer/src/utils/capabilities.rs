@@ -370,6 +370,11 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
         ..capability!("stat", stat)
     },
     UtilityCapability {
+        stdin_policy: StdinPolicy::Stream,
+        generated_options: Some(&["-r", "-s", "--sysv", "--help", "--version"]),
+        ..capability!("sum", sum)
+    },
+    UtilityCapability {
         path_operand_policy: PathOperandPolicy::Tail,
         stdin_policy: StdinPolicy::Tail,
         option_value_flags: &["-c", "--bytes", "-n", "--lines"],
@@ -545,7 +550,7 @@ mod tests {
             BTreeSet::from([
                 "cat", "chmod", "comm", "cp", "csplit", "cut", "date", "dd", "du", "expand",
                 "head", "join", "link", "ln", "ls", "mkdir", "mkfifo", "mv", "nl", "paste",
-                "pathchk", "readlink", "realpath", "rm", "rmdir", "stat", "tail", "touch",
+                "pathchk", "readlink", "realpath", "rm", "rmdir", "stat", "sum", "tail", "touch",
                 "truncate", "tsort", "uniq", "unlink", "wc",
             ])
         );
