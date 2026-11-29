@@ -175,8 +175,8 @@ module SumSpec {
       PadLeft(DecimalText(checksum), 5, '0') + " " + PadLeft(DecimalText(blocks), 5, ' ')
   }
 
-  // One stdout line for an input that was read successfully. The name follows
-  // only when operands were given; it is printed as given, without quoting.
+  // One stdout line for an input that was read successfully.
+  // The name follows only when operands were given; it is printed as given, without quoting.
   function OutputLine(sysv: bool, checksum: nat, blocks: nat, printNames: bool, input: Schema.Input): BenchWorld.Bytes
   {
     ChecksumBlocksText(sysv, checksum, blocks)
@@ -184,17 +184,50 @@ module SumSpec {
     + "\n"
   }
 
-  // ---------------------------------------------------------------------------
-  // Checksums and block counts (sum.c: bsd_sum_stream, sysv_sum_stream,
-  // output_bsd, output_sysv).
-
-  // TODO: define the BSD (-r, default) and System V (-s) checksums of data.
-  ghost predicate Checksum(sysv: bool, data: BenchWorld.Bytes, checksum: nat)
+  // Sum of all byte values.
+  function ByteTotal(data: BenchWorld.Bytes): nat
   {
-    false
+    if |data| == 0 then 0 else data[0] as nat + ByteTotal(data[1..])
   }
 
-  // TODO: define the block count of size bytes (1024-byte BSD, 512-byte System V).
+  // System V: the byte total modulo 2^32, folded twice into 16 bits:
+  //   r = (s & 0xffff) + (s >> 16);  checksum = (r & 0xffff) + (r >> 16)
+  function SysvChecksum(data: BenchWorld.Bytes): nat
+  {
+    var s := ByteTotal(data) % 0x1_0000_0000;
+    var r := s % 0x10000 + s / 0x10000;
+    r % 0x10000 + r / 0x10000
+  }
+
+  // A 16-bit value rotated right by one bit.
+  function RotateRight16(x: nat): nat
+    requires x < 0x10000
+    ensures RotateRight16(x) < 0x10000
+  {
+    x / 2 + (x % 2) * 0x8000
+  }
+
+  ghost predicate BsdChecksumWitness(data: BenchWorld.Bytes, checksum: nat, states: seq<nat>)
+  {
+    |states| == |data| + 1
+    && states[0] == 0
+    && states[|data|] == checksum
+    && forall i: nat | i < |data| ::
+      states[i] < 0x10000
+      && states[i + 1] == (RotateRight16(states[i]) + data[i] as nat) % 0x10000
+  }
+
+  ghost predicate BsdChecksum(data: BenchWorld.Bytes, checksum: nat)
+  {
+    exists states: seq<nat> :: BsdChecksumWitness(data, checksum, states)
+  }
+
+  ghost predicate Checksum(sysv: bool, data: BenchWorld.Bytes, checksum: nat)
+  {
+    if sysv then checksum == SysvChecksum(data) else BsdChecksum(data, checksum)
+  }
+
+  // Size in blocks, rounded up: 512-byte blocks for System V, 1024 for BSD.
   function Blocks(sysv: bool, size: nat): nat
   {
     if sysv then (size + 511) / 512 else (size + 1023) / 1024
@@ -260,7 +293,9 @@ module SumSpec {
       states[i + 1] == (if inputs[i].Stdin? then C.ObservedReadStdinRemainingFields(states[i], observations)
                         else states[i])
   }
-  function Concat(fragments : seq<BenchWorld.Bytes>) : BenchWorld.Bytes{
+
+  function Concat(fragments: seq<BenchWorld.Bytes>): BenchWorld.Bytes
+  {
     if |fragments| == 0 then [] else fragments[0] + Concat(fragments[1..])
   }
 
