@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: SchemaMod.Algorithm4004CmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/algorithm/4004/Algorithm4004Core.dfy

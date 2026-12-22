@@ -47,7 +47,6 @@ module Chmod {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<ChmodSchema.ChmodCmdRaw>)
-      decreases *
     {
       plan := ChmodSchema.PlanParseFailure(err, argv);
     }
@@ -60,7 +59,6 @@ module Chmod {
     method RunCore(raw: ChmodSchema.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
       ensures Spec.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
     }

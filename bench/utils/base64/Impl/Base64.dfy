@@ -99,7 +99,6 @@ module Base64 {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.Base64CmdRaw>)
-      decreases *
     {
       var seenHelp := false;
       var seenVersion := false;
@@ -175,7 +174,6 @@ module Base64 {
     method RunCore(raw: S.Base64CmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures ES.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

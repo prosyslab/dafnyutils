@@ -17,6 +17,8 @@ models; report unavailable models or delegation capabilities.
 
 - In each utility entry point `<Utility>.dfy`, `RunCore` must have the specification entry point `Spec(...)` as its postcondition.
 - The final proof obligation is `RunCore ==> Spec(...)`. A `CoreSummary ==> Spec(...)` lemma may support this proof, but does not replace it.
+- `RunCore` and every method, loop and recursion it uses must prove termination. Only the shared runner (`BenchmarkItemTwostate`, `RunMain`) and the `Main` or `RunCli` wrapper that calls it may use `decreases *`.
+- `Spec(...)` must be satisfiable for every input it accepts. An input without a permitted result makes a terminating `RunCore` impossible.
 
 ## IO Frames
 

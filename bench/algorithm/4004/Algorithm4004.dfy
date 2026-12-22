@@ -27,7 +27,6 @@ module Algorithm4004 {
       msg := Spec.InvalidInputText();
     }
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm4004CmdRaw>)
-      decreases *
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());
@@ -40,7 +39,6 @@ module Algorithm4004 {
     method RunCore(raw: SchemaMod.Algorithm4004CmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

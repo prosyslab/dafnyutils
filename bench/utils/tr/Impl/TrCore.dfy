@@ -427,7 +427,6 @@ module TrCore {
   method Prepare(raw: TrSchema.TrCmdRaw, io: BenchIO.IO) returns (exit: int, resultStdout: StreamWorld.Bytes, resultStderr: StreamWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + resultStdout, old(io.stderr()) + resultStderr)
-    decreases *
   {
     hide *;
     reveal PreparedSummary();
@@ -528,7 +527,6 @@ module TrCore {
   method RunCore(raw: Schema.TrCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);

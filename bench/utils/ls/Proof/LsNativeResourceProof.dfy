@@ -112,6 +112,40 @@ module LsNativeResourceProof {
     }
   }
 
+  // Opening a directory may add tree positions, but the file objects are fixed.
+  lemma TraceObjects(inputs: Spec.Inputs, before: Spec.State, after: Spec.State, calls: seq<Spec.Call>)
+    requires Spec.TraceFields(inputs,before,after,calls)
+    ensures after.context.topology.objects == before.context.topology.objects
+    decreases |calls|
+  {
+    hide *;
+    reveal Spec.TraceFields();
+    if |calls| != 0 {
+      var last := calls[|calls|-1];
+      var prefix := calls[..|calls|-1];
+      assert Spec.TraceFields(inputs,before,last.before,prefix);
+      TraceObjects(inputs,before,last.before,prefix);
+      CallObjects(inputs,last);
+    }
+  }
+
+  lemma CallObjects(inputs: Spec.Inputs, call: Spec.Call)
+    requires Spec.CallFields(inputs,call)
+    ensures call.after.context.topology.objects == call.before.context.topology.objects
+  {
+    hide *;
+    match call.action
+    case OpenAction(_,_,_) =>
+      OpenFrame(inputs,call);
+      reveal C.Extends();
+    case CloseAction(_,_) =>
+      CloseFrame(inputs,call);
+    case ReadAction(_,_) =>
+      reveal Spec.CallFields(), C.ContextOperationSpec();
+    case _ =>
+      reveal Spec.CallFields(), C.CwdContextReadStepFields();
+  }
+
   lemma CloseFrame(inputs: Spec.Inputs, call: Spec.Call)
     requires Spec.CallFields(inputs,call) && call.action.CloseAction?
     ensures call.after.context.topology == call.before.context.topology

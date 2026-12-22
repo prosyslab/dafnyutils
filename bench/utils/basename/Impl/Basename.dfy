@@ -47,7 +47,6 @@ module Basename {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<BasenameSchema.BasenameCmdRaw>)
-      decreases *
     {
       plan := BasenameSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Basename {
     method RunCore(raw: BasenameSchema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures BS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       BP.CoreSummaryImpliesSpec(raw, io, exit);

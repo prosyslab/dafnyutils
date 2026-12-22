@@ -51,7 +51,6 @@ module Ls {
       err: CliTypes.ParseError,
       argv: seq<string>
     ) returns (plan: CliTypes.CliPlan<Sch.LsCmdRaw>)
-      decreases *
     {
       plan := Sch.PlanParseFailure(err, argv);
     }
@@ -59,7 +58,6 @@ module Ls {
     method RunCore(raw: Sch.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
       ensures Spec.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

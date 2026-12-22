@@ -167,7 +167,6 @@ module CommSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<CommCmdRaw>)
-    decreases *
   {
     var msg := CommFormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], msg);

@@ -96,7 +96,6 @@ module FalseSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<FalseCmdRaw>)
-    decreases *
   {
     plan := CliTypes.CliEarlyExit(1, [], []);
   }

@@ -89,9 +89,9 @@ parses unbounded signed decimal integers, checks the input shape, and passes the
 decoded values to RunCore. Typed preconditions are expressed by `Valid`.
 Where Core and Spec have separate validity predicates, the entry invokes the
 validity bridge before calling the implementation.
-The CLI accepts no command arguments for these stdin-only problems. These
-contracts do not establish CLI termination: the shared runner permits
-`decreases *`, while `Solve` retains its termination obligations.
+The CLI accepts no command arguments for these stdin-only problems. `RunCore` and
+`Solve` prove termination. Only the shared runner and the `Main`
+or `RunCli` that calls it use `decreases *`.
 
 ## Oracle capabilities
 

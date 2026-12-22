@@ -39,7 +39,6 @@ module Sum {
     // `sum --help -x` prints help: --help is handled before getopt reaches -x.
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>)
       returns (plan: CliTypes.CliPlan<S.SumCmdRaw>)
-      decreases *
     {
       match S.PriorRequest(argv, 1, err.tokenIndex)
       case RequestHelp =>

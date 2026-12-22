@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: S.DuCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
           ensures DS.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/du/Impl/DuCore.dfy

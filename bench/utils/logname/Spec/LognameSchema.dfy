@@ -116,7 +116,6 @@ module LognameSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<LognameCmdRaw>)
-    decreases *
   {
     match CliModel.PriorHelpVersionRequest(argv, e.tokenIndex)
     case RequestHelp =>

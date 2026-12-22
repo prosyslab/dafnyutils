@@ -25,7 +25,6 @@ module Algorithm3690Core {
     requires CliSpec.Valid(raw) ==> ValidInput(raw.h, raw.m, raw.s, raw.t1, raw.t2)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());

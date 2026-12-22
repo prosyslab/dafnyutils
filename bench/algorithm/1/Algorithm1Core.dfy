@@ -23,7 +23,6 @@ module Algorithm1Core {
   method RunCore(raw: Schema.Algorithm1CmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());

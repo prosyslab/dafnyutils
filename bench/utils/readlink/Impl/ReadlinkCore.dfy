@@ -168,7 +168,6 @@ module ReadlinkCore {
   method {:vcs_split_on_every_assert} Prepare(raw: Schema.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.directoryStateRegion
     ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    decreases *
   {
 
     hide *;
@@ -232,7 +231,6 @@ module ReadlinkCore {
       invariant RunFilesSummaryFields(cmd, cmd.operands[..i], preFs, preCwd, hadError, out, errOut)
       invariant io.cwdContext() == preContext.(ordinal := preContext.ordinal+Schema.NativeReadCount(cmd.operands[..i]))
       invariant io.directoryModel() == preModel
-      decreases *
     {
       var oldI := i;
       assert oldI < |cmd.operands|;
@@ -353,7 +351,6 @@ module ReadlinkCore {
   method RunCore(raw: Schema.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion,io.directoryStateRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);

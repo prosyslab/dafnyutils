@@ -110,7 +110,6 @@ module Base64Core {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<Schema.Base64CmdRaw>)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;
@@ -1465,7 +1464,6 @@ module Base64Core {
   method Prepare(raw: Schema.Base64CmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-    decreases *
   {
     hide *;
     reveal PreparedSummary();
@@ -1611,7 +1609,6 @@ module Base64Core {
   method RunCore(raw: Schema.Base64CmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

@@ -39,7 +39,6 @@ module Join {
     }
 
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<S.JoinCmdRaw>)
-      decreases *
     {
       var schema := S.Schema();
       var cfg := S.ParserConfig();

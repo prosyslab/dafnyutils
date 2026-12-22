@@ -123,7 +123,6 @@ module PrintenvSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<PrintenvCmdRaw>)
-    decreases *
   {
     var msg := FormatParseError(e);
     plan := CliTypes.CliEarlyExit(2, [], msg);

@@ -47,7 +47,6 @@ module Seq {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<SeqSchema.SeqCmdRaw>)
-      decreases *
     {
       plan := SeqSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Seq {
     method RunCore(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures SS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       SP.CoreSummaryImpliesSpec(raw, io, exit);

@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: TouchSchema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.stdoutTimestampRegion
           ensures TS.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/touch/Impl/TouchCore.dfy

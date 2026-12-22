@@ -213,7 +213,6 @@ module SeqSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<SeqCmdRaw>)
-    decreases *
   {
     if 0 <= e.tokenIndex < |argv| && IsNegativeOperand(argv[e.tokenIndex]) {
       var normalized := argv[..e.tokenIndex] + ["--"] + argv[e.tokenIndex..];

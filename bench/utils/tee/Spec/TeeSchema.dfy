@@ -119,7 +119,6 @@ module TeeSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<TeeCmdRaw>)
-    decreases *
   {
     match CliModel.PriorHelpVersionRequest(argv, e.tokenIndex)
     case RequestHelp =>

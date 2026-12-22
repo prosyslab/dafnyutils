@@ -136,7 +136,6 @@ module CommCore {
   method {:isolate_assertions} Prepare(raw: Schema.CommCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -279,7 +278,6 @@ module CommCore {
   method RunCore(raw: Schema.CommCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

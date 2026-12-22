@@ -301,7 +301,6 @@ module CutSchema {
   }
 
   method PlanParsed(p: CliTypes.ParsedArgs) returns (plan: ParsedPlan)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;

@@ -47,7 +47,6 @@ module Expr {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<ExprSchema.ExprCmdRaw>)
-      decreases *
     {
       var args := if |argv| > 0 then argv[1..] else [];
       plan := CliTypes.CliRun(ExprSchema.ExprCmdRaw(args));
@@ -56,7 +55,6 @@ module Expr {
     method RunCore(raw: ExprSchema.ExprCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures ES.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

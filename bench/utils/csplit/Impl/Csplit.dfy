@@ -47,13 +47,11 @@ module Csplit {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.CsplitCmdRaw>)
-      decreases *
     {
       plan := S.PlanParseFailure(err, argv);
     }
 
     method PlanParsed(parsed: CliTypes.ParsedArgs) returns (plan: CliTypes.CliPlan<S.CsplitCmdRaw>)
-      decreases *
     {
       plan := S.PlanParsed(parsed);
     }
@@ -61,7 +59,6 @@ module Csplit {
     method RunCore(raw: S.CsplitCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

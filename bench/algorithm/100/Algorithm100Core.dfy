@@ -25,7 +25,6 @@ module Algorithm100Core {
     requires CliSpec.Valid(raw) ==> ValidScreen(raw.n, raw.m, raw.screen)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());

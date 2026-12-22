@@ -2,6 +2,7 @@ include "../../../core/World.dfy"
 include "../Spec/MvPathSpec.dfy"
 include "../Spec/MvSpec.dfy"
 include "../Proof/MvMetadataProof.dfy"
+include "../Proof/MvBackupProof.dfy"
 include "../../../core/Errno.dfy"
 include "../../../core/IO.dfy"
 include "MvPathCore.dfy"
@@ -12,6 +13,7 @@ module MvCore {
 
   import Text = MvSpec
   import MetadataProof = MvMetadataProof
+  import BackupProof = MvBackupProof
   datatype PlannedOutput = PlannedOutput(stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, normalExit: int)
 
   import Errno = Errnos
@@ -2116,7 +2118,7 @@ module MvCore {
               ) &&
               calls[i].ok == checks[i].found &&
               calls[i].err == checks[i].err
-    decreases *
+    decreases BackupProof.UntriedNames(io.fs(), target, index)
   {
     hide *;
     reveal BackupChecksFor();
@@ -2138,6 +2140,10 @@ module MvCore {
     if found {
       ghost var tail: seq<BackupCheckEvidence>;
       ghost var tailCalls: seq<Spec.StatusCallEvidence>;
+      assert IOContract.ResolvePathForMetadataFields(io.fs(), candidate, false).Ok? by {
+        reveal Spec.StatusExistsOutcomeFields(), IOContract.PathExistsContractFields();
+      }
+      BackupProof.ExistingBackupShrinksSearch(io.fs(), target, index);
       path, tail, tailCalls := FindUnusedNumberedBackupPath(
         target, index + 1, io
       );
@@ -2225,7 +2231,6 @@ module MvCore {
     ensures StatusCallsFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), old(io.statusCursor()), calls)
     ensures BackupStatusSuffixFor(backupMode, old(io.fs()), target, calls)
     ensures BackupSelectionFromStatusCallsFor(backupMode, suffix, old(io.fs()), target, evidence, calls)
-    decreases *
   {
     hide StatusCallsFor(), Spec.StatusCallsFor();
     ghost var firstStatus := io.statusCursor();
@@ -2400,7 +2405,6 @@ module MvCore {
               false, evidence.parentMetadata)
     ensures StatusCallsFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()),
                            old(io.statusCursor()), [MetadataStatusCall(old(io.fs()), evidence.parent, false, evidence.parentMetadata)])
-    decreases *
   {
     var leaf := BasenameCore.ComputeBasenameValue(path);
     var parent := DirnameCore.ComputeDirnameValue(path);
@@ -3017,7 +3021,6 @@ module MvCore {
     ensures io.statusCursor() == old(io.statusCursor()) + |calls|
     ensures StatusCallsFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), old(io.statusCursor()), calls)
     ensures RunStatusSummary(io, raw, plannedStdout, plannedStderr, exit, calls, runEvidence)
-    decreases *
   {
     hide *;
     reveal PreparedSummary(), CandidateSummary(), RunStatusSummary(), PreparedSummaryIO(), RunStatusEvidenceFor(), Spec.ConcatenateFragments();
@@ -3534,7 +3537,6 @@ module MvCore {
     ensures io.statusCursor() == old(io.statusCursor()) + |calls|
     ensures StatusCallsFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), old(io.statusCursor()), calls)
     ensures DirectoryStatusSummary(io, sources, directory, cmd, plannedStdout, plannedStderr, exit, calls, evidence)
-    decreases *
   {
     plannedStdout, plannedStderr := [], [];
     ghost var preFs := io.fs();
@@ -3945,7 +3947,6 @@ module MvCore {
     ensures resultFrame.sameFile == same && same.CheckedSameFile?
     ensures same.source == sourceMetadata && same.target == targetMetadata
     ensures io.statusCursor() == resultFrame.firstStatus + |resultFrame.statusCalls|
-    decreases *
   {
     hide IOContract.GetFileStatusResultFields(), IOContract.FileStatusStructureContractFields();
     hide StatusCallsFor(), Spec.StatusCallsFor(), MetadataEvidenceFor(), ObservedMetadataEvidenceFor();
@@ -4117,7 +4118,6 @@ module MvCore {
     ensures step.firstStatus == comparisonFrame.firstStatus && step.inputs == comparisonFrame.inputs
     ensures io.statusCursor() == step.firstStatus + |step.statusCalls|
     ensures StatusCallsFor(step.inputs, step.firstStatus, step.statusCalls)
-    decreases *
   {
     hide StepStatusEvidenceFor(), StatusCallsFor(), Spec.StatusCallsFor();
     hide SourceResolutionObservationFor(), RenameNativeObservationsFor();
@@ -4349,7 +4349,6 @@ module MvCore {
     ensures step.inputs == Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now())
     ensures io.statusCursor() == step.firstStatus + |step.statusCalls|
     ensures StatusCallsFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), step.firstStatus, step.statusCalls)
-    decreases *
   {
     hide *;
     reveal RenamePhaseSummary(), RenamePhase();
@@ -4471,7 +4470,6 @@ module MvCore {
     ensures BatchStatusEvidenceFor(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), batch)
     ensures BatchMoveStatusEvidenceFor(
               sources, directory, cmd, Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), batch)
-    decreases *
   {
     hide *;
     ghost var preFs := io.fs();
@@ -4556,7 +4554,6 @@ module MvCore {
     modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
     ensures CoreSummary(raw, io, exit, plan)
     ensures RunStatusSummary(io, raw, plan.stdout, plan.stderr, plan.normalExit, calls, evidence)
-    decreases *
   {
     var normalExit, output, diagnostics;
     normalExit, calls, evidence, output, diagnostics := Prepare(raw, io);

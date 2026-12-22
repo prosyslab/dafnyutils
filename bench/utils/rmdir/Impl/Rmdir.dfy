@@ -77,7 +77,6 @@ module Rmdir {
     }
 
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<S.RmdirCmdRaw>)
-      decreases *
     {
       var schema := S.Schema();
       var cfg := S.ParserConfig();
@@ -98,7 +97,6 @@ module Rmdir {
 
     method PlanParseFailure(e: CliTypes.ParseError, argv: seq<string>)
       returns (plan: CliTypes.CliPlan<S.RmdirCmdRaw>)
-      decreases *
     {
       if 0 < e.tokenIndex < |argv| {
         var schema := S.Schema();

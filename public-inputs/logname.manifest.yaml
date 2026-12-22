@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: LognameSchema.LognameCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
           ensures LS.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/logname/Impl/LognameCore.dfy

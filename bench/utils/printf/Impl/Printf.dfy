@@ -47,13 +47,11 @@ module Printf {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintfSchema.PrintfCmdRaw>)
-      decreases *
     {
       plan := PrintfSchema.PlanParseFailure(err, argv);
     }
 
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintfSchema.PrintfCmdRaw>)
-      decreases *
     {
       var raw := PrintfSchema.FromArgv(argv);
       plan := CliTypes.CliRun(raw);
@@ -62,7 +60,6 @@ module Printf {
     method RunCore(raw: PrintfSchema.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures PS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       PP.CoreSummaryImpliesSpec(raw, io, exit);

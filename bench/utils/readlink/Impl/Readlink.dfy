@@ -48,7 +48,6 @@ module Readlink {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<ReadlinkSchema.ReadlinkCmdRaw>)
-      decreases *
     {
       plan := ReadlinkSchema.PlanParseFailure(err, argv);
     }
@@ -56,7 +55,6 @@ module Readlink {
     method RunCore(raw: ReadlinkSchema.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion,io.directoryStateRegion
       ensures RS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       RP.CoreSummaryImpliesSpec(raw, io, exit);

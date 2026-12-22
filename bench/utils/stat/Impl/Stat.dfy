@@ -51,7 +51,6 @@ module Stat {
       error: CliTypes.ParseError,
       argv: seq<string>
     ) returns (plan: CliTypes.CliPlan<S.StatCmdRaw>)
-      decreases *
     {
       plan := S.PlanParseFailure(error, argv);
     }
@@ -59,7 +58,6 @@ module Stat {
     method RunCore(raw: S.StatCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

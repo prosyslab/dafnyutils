@@ -77,7 +77,9 @@ module JoinSchema {
 
   method SetField(cmd: JoinCmdRaw, side: nat, text: string,
                   seen1: bool, seen2: bool)
-    returns (result: JoinCmdRaw, next1: bool, next2: bool) {
+    returns (result: JoinCmdRaw, next1: bool, next2: bool)
+    ensures result.operands == cmd.operands
+  {
     result := cmd; next1 := seen1; next2 := seen2;
     var n := ParseNumber(text, true);
     if !n.ok { result := cmd.(mode := Error(BadField(text))); return; }
@@ -93,13 +95,16 @@ module JoinSchema {
     if side == 0 || side == 2 { result := result.(field2 := n.value); next2 := true; }
   }
 
-  method AddFormat(cmd: JoinCmdRaw, text: string) returns (result: JoinCmdRaw) {
+  method AddFormat(cmd: JoinCmdRaw, text: string) returns (result: JoinCmdRaw)
+    ensures result.operands == cmd.operands
+  {
     result := cmd;
     var p := 0;
     var done := false;
     while !done
       invariant 0 <= p <= |text|
-      decreases |text| + 1 - p
+      invariant result.operands == cmd.operands
+      decreases !done, |text| - p
     {
       var q := p;
       while q < |text| && text[q] !in ", \t"
@@ -127,7 +132,9 @@ module JoinSchema {
 
   method Apply(cmd: JoinCmdRaw, occ: CliTypes.OptOccurrence, seen1: bool,
                seen2: bool, seenFiller: bool) returns (result: JoinCmdRaw,
-                                                       next1: bool, next2: bool, nextFiller: bool, status: nat) {
+                                                       next1: bool, next2: bool, nextFiller: bool, status: nat)
+    ensures result.operands == cmd.operands
+  {
     result := cmd; next1 := seen1; next2 := seen2; nextFiller := seenFiller; status := 0;
     var value := if occ.value.Some? then occ.value.value else "";
     if occ.key == "help" { result := cmd.(mode := Help); }
@@ -211,6 +218,7 @@ module JoinSchema {
         var consumed := false;
         while o < |p.options| && p.options[o].tokenIndex == i && IsRunning(cmd)
           invariant 0 <= o <= |p.options|
+          invariant |tags| == |cmd.operands| <= 2
           decreases |p.options| - o
         {
           var occ := p.options[o];

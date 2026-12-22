@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: BasenameSchema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
           ensures BS.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/basename/Impl/BasenameCore.dfy

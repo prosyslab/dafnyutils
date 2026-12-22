@@ -885,7 +885,6 @@ module ExpandCore {
   method {:isolate_assertions} Prepare(raw: Schema.ExpandCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -936,7 +935,6 @@ module ExpandCore {
                     errorPieces, errorFlags, columns, leadings, stdinStates,
                     old(io.trustedStreams())
                   )
-        decreases *
       {
         var input := cmd.inputs[i];
         var readResult: BenchWorld.IOResult<BenchWorld.Bytes>;
@@ -1048,7 +1046,6 @@ module ExpandCore {
   method RunCore(raw: Schema.ExpandCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

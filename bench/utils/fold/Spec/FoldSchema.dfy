@@ -73,7 +73,6 @@ module FoldSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: FoldParseFailurePlan)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;

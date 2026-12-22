@@ -70,7 +70,6 @@ module TailSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: TailParseFailurePlan)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;

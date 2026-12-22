@@ -16,6 +16,7 @@ module PwdDirectoryModelProof {
     ensures InodeFsLookupTreeSegments(fs.inodes,fs.namespace,[]) == Result.Ok(fs.namespace)
     ensures GetFileStatusResultFields(fs,"/",false).Ok?
     ensures GetFileStatusResultFields(fs,"/",false).v.kind == DirectoryKind
+    ensures GetFileStatusResultFields(fs,"/",false).v.hostKey == fs.inodes[fs.namespace.id].hostKey
     ensures forall entry | entry in DirectoryEntriesForPathFields(fs,"/") ::
               InodeChildNameValid(entry.name)
   {

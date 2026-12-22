@@ -120,7 +120,6 @@ module PwdSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<PwdCmdRaw>)
-    decreases *
   {
     var msg := FormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], msg);

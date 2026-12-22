@@ -181,7 +181,6 @@ module CatSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<CatCmdRaw>)
-    decreases *
   {
     var msg := CatFormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], msg);

@@ -52,7 +52,6 @@ module Date {
     }
 
     method PlanParseFailure(error: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.DateCmdRaw>)
-      decreases *
     {
       if 1 <= error.tokenIndex <= |argv| {
         var schema := S.Schema();

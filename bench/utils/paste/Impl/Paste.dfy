@@ -47,7 +47,6 @@ module Paste {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (result: CliTypes.CliPlan<PasteSchema.PasteCmdRaw>)
-      decreases *
     {
       result := PasteSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Paste {
     method RunCore(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures PS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       PP.CoreSummaryImpliesSpec(raw, io, exit);

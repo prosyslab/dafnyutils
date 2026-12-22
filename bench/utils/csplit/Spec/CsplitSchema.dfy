@@ -222,7 +222,6 @@ module CsplitSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<CsplitCmdRaw>)
-    decreases *
   {
     var msg := CsplitFormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], msg);
@@ -231,7 +230,6 @@ module CsplitSchema {
   method PlanParsed(
     p: CliTypes.ParsedArgs
   ) returns (plan: CliTypes.CliPlan<CsplitCmdRaw>)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;

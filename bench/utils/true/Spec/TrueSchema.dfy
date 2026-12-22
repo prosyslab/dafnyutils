@@ -129,7 +129,6 @@ module TrueSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<TrueCmdRaw>)
-    decreases *
   {
     plan := CliTypes.CliEarlyExit(0, [], []);
   }

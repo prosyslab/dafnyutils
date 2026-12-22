@@ -100,7 +100,6 @@ module DuCore {
 
   method Prepare(raw: Schema.DuCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    decreases *
   {
 
     reveal PreparedSummary();    ghost var emissionBeforeOut: StreamWorld.Bytes := [];
@@ -231,7 +230,6 @@ module DuCore {
   method RunCore(raw: Schema.DuCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);

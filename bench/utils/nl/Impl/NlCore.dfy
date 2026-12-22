@@ -485,7 +485,6 @@ module NlCore {
               inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
               hasDelimiterWitness, outputPart
             , plannedOut, plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -935,7 +934,6 @@ module NlCore {
               inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
               hasDelimiterWitness, outputPart
             )
-    decreases *
   {
     var normalExit: int;
     var out: BenchWorld.Bytes;

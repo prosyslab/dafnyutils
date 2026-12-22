@@ -163,7 +163,6 @@ module PasteSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (result: CliTypes.CliPlan<PasteCmdRaw>)
-    decreases *
   {
     var msg := FormatParseError(e);
     result := CliTypes.CliEarlyExit(1, [], msg);

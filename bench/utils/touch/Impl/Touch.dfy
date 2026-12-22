@@ -46,7 +46,6 @@ module Touch {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<TouchSchema.TouchCmdRaw>)
-      decreases *
     {
       plan := TouchSchema.PlanParseFailure(err, argv);
     }
@@ -54,7 +53,6 @@ module Touch {
     method RunCore(raw: TouchSchema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.stdoutTimestampRegion
       ensures TS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       TP.CoreSummaryImpliesSpec(raw, io, exit);

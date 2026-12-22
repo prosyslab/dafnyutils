@@ -47,7 +47,6 @@ module Dirname {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<DirnameSchema.DirnameCmdRaw>)
-      decreases *
     {
       var msg := DirnameSchema.DirnameFormatParseError(err);
       plan := CliTypes.CliEarlyExit(1, [], msg);
@@ -56,7 +55,6 @@ module Dirname {
     method RunCore(raw: DirnameSchema.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures DS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       DP.CoreSummaryImpliesSpec(raw, io, exit);

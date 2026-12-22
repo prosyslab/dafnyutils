@@ -47,7 +47,6 @@ module Ln {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<LnSchema.LnCmdRaw>)
-      decreases *
     {
       plan := LnSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Ln {
     method RunCore(raw: LnSchema.LnCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
       ensures LS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       LP.CoreSummaryImpliesSpec(raw, io, exit);

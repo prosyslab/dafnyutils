@@ -24,7 +24,6 @@ module Algorithm20Core {
   method RunCore(raw: Schema.Algorithm20CmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());
@@ -88,16 +87,26 @@ module Algorithm20Core {
     IsPalindromeTime(MinutesToTime((totalMinutes + result) % 1440))
   }
 
+  // Midnight, 00:00, is a palindrome and is less than a day away.
+  lemma MidnightIsPalindrome(time: string) returns (wait: nat)
+    requires |time| == 5
+    ensures PalindromeAfter(time, wait)
+  {
+    var totalMinutes := TimeToMinutes(time);
+    wait := (-totalMinutes) % 1440;
+    assert (totalMinutes + wait) % 1440 == 0;
+  }
+
   method Solve(time: string) returns (result: int)
     requires |time| == 5
     ensures AnswerSummary(time, result)
-    decreases *
   {
+    ghost var midnight := MidnightIsPalindrome(time);
     result := 0;
     while !PalindromeAfter(time, result)
-      invariant 0 <= result
+      invariant 0 <= result <= midnight
       invariant forall k: int :: 0 <= k < result ==> !PalindromeAfter(time, k)
-      decreases *
+      decreases midnight - result
     {
       result := result + 1;
     }

@@ -211,7 +211,6 @@ module TeeCore {
   method {:isolate_assertions} Prepare(raw: Schema.TeeCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.fsRegion, io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedStdout, old(io.stderr()) + plannedStderr)
-    decreases *
   {
     hide *;
     reveal PreparedSummary();
@@ -317,7 +316,6 @@ module TeeCore {
   method RunCore(raw: Schema.TeeCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     ghost var beforeOut := io.stdout();

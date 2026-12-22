@@ -40,7 +40,6 @@ module Pathchk {
     method PlanParseFailure(
       err: CliTypes.ParseError, argv: seq<string>
     ) returns (plan: CliTypes.CliPlan<S.PathchkCmdRaw>)
-      decreases *
     {
       if 0 < err.tokenIndex < |argv| {
         var schema := S.Schema();

@@ -31,7 +31,6 @@ module TrueCore {
   method Prepare(raw: Schema.TrueCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
 
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -92,7 +91,6 @@ module TrueCore {
   method RunCore(raw: Schema.TrueCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

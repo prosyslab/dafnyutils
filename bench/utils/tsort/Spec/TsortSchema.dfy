@@ -109,7 +109,6 @@ module TsortSchema {
 
   method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>)
     returns (plan: CliTypes.CliPlan<TsortCmdRaw>)
-    decreases *
   {
     if 0 < err.tokenIndex < |argv| {
       var schema := Schema();

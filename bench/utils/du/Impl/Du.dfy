@@ -46,7 +46,6 @@ module Du {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.DuCmdRaw>)
-      decreases *
     {
       var msg := S.ParseErrorMessage(err);
       plan := CliTypes.CliEarlyExit(1, [], msg);
@@ -55,7 +54,6 @@ module Du {
     method RunCore(raw: S.DuCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures DS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

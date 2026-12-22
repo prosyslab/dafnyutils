@@ -65,7 +65,6 @@ module ChmodDescriptorCore {
     requires output.stdout == [] && output.stderr == []
     modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion, output
     ensures Spec.PreparedSpec(raw, io, exit, output.stdout, output.stderr)
-    decreases *
   {
     hide *;
     var cmd := Schema.Command(raw);
@@ -179,7 +178,6 @@ module ChmodDescriptorCore {
     modifies io.fsRegion, io.stdoutRegion, io.stderrRegion,
              io.directoryStateRegion, io.statusObservationsRegion
     ensures Spec.Spec(raw, io, exit)
-    decreases *
   {
     var output := new Base.Output();
     var normalExit := Prepare(raw, io, output);

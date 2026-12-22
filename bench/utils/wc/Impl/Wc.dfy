@@ -47,7 +47,6 @@ module Wc {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<WcSchema.WcCmdRaw>)
-      decreases *
     {
       plan := WcSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Wc {
     method RunCore(raw: WcSchema.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

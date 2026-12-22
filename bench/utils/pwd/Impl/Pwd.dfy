@@ -46,7 +46,6 @@ module Pwd {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PwdSchema.PwdCmdRaw>)
-      decreases *
     {
       plan := PwdSchema.PlanParseFailure(err, argv);
     }
@@ -54,7 +53,6 @@ module Pwd {
     method RunCore(raw: PwdSchema.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
       ensures PS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
     }

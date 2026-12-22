@@ -120,7 +120,6 @@ module BasenameCore {
 
   method ComputeBasenameValue(path: string) returns (value: string)
     ensures BasenameValueSummary(path, value)
-    decreases *
   {
     if |path| == 0 {
       value := "";
@@ -161,7 +160,6 @@ module BasenameCore {
 
   method RemoveSuffixIfNeeded(base: string, suffixText: string, hasSuffix: bool) returns (value: string)
     ensures RemoveSuffixSummary(base, suffixText, hasSuffix, value)
-    decreases *
   {
     if !hasSuffix || |suffixText| == 0 || |base| <= |suffixText| {
       value := base;
@@ -191,7 +189,6 @@ module BasenameCore {
 
   method BuildPiece(path: string, suffixText: string, hasSuffix: bool) returns (piece: string)
     ensures BasenamePieceSummary(path, suffixText, hasSuffix, piece)
-    decreases *
   {
     var base := ComputeBasenameValue(path);
     piece := RemoveSuffixIfNeeded(base, suffixText, hasSuffix);
@@ -201,7 +198,6 @@ module BasenameCore {
     paths: seq<string>, suffixText: string, hasSuffix: bool, sep: string
   ) returns (out: string)
     ensures RenderSummary(paths, suffixText, hasSuffix, sep, out)
-    decreases *
   {
     out := "";
     var i := 0;
@@ -230,7 +226,6 @@ module BasenameCore {
   method {:vcs_split_on_every_assert} BuildRunOutput(cmd: Schema.BasenameCmd) returns (out: string)
     requires |cmd.operands| > 0
     ensures RunOutputSummary(cmd, out)
-    decreases *
   {
     var sep := Spec.OutputSeparator(cmd);
     if cmd.multiple {
@@ -252,7 +247,6 @@ module BasenameCore {
   method Prepare(raw: Schema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
 
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -341,7 +335,6 @@ module BasenameCore {
   method RunCore(raw: Schema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

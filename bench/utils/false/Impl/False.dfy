@@ -47,13 +47,11 @@ module False {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<FalseSchema.FalseCmdRaw>)
-      decreases *
     {
       plan := FalseSchema.PlanParseFailure(err, argv);
     }
 
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<FalseSchema.FalseCmdRaw>)
-      decreases *
     {
       var raw := FalseSchema.FromArgv(argv);
       plan := CliTypes.CliRun(raw);
@@ -62,7 +60,6 @@ module False {
     method RunCore(raw: FalseSchema.FalseCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures FS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       FP.CoreSummaryImpliesSpec(raw, io, exit);

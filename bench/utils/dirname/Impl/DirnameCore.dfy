@@ -121,7 +121,6 @@ module DirnameCore {
   method Prepare(raw: Schema.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
 
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -158,7 +157,6 @@ module DirnameCore {
   method BuildRunOutput(cmd: DirnameCmd) returns (out: string)
     requires |cmd.operands| > 0
     ensures RunOutputSummary(cmd, out)
-    decreases *
   {
     var sep := Spec.OutputSeparator(cmd.zeroTerminated);
     out := "";
@@ -179,7 +177,6 @@ module DirnameCore {
 
   method ComputeDirnameValue(path: string) returns (value: string)
     ensures DirnameValueSummary(path, value)
-    decreases *
   {
     if |path| == 0 {
       value := ".";
@@ -216,7 +213,6 @@ module DirnameCore {
 
   method TrimTrailingSlashes(path: string) returns (trimmed: string)
     ensures TrimmedSummary(path, trimmed)
-    decreases *
   {
     if |path| == 0 {
       trimmed := "";
@@ -258,7 +254,6 @@ module DirnameCore {
   method LastSlashIndex(path: string, limit: int) returns (slash: int)
     requires 0 <= limit <= |path|
     ensures LastSlashSummary(path, limit, slash)
-    decreases *
   {
     slash := -1;
     var i := limit;
@@ -325,7 +320,6 @@ module DirnameCore {
   method RunCore(raw: Schema.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

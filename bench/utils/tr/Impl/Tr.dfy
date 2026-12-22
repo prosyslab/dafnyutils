@@ -47,7 +47,6 @@ module Tr {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (result: CliTypes.CliPlan<TrSchema.TrCmdRaw>)
-      decreases *
     {
       result := TrSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Tr {
     method RunCore(raw: TrSchema.TrCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures TS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

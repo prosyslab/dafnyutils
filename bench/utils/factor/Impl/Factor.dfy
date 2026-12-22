@@ -47,7 +47,6 @@ module Factor {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<FactorSchema.FactorCmdRaw>)
-      decreases *
     {
       plan := FactorSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Factor {
     method RunCore(raw: FactorSchema.FactorCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures FS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       FP.CoreSummaryImpliesSpec(raw, io, exit);

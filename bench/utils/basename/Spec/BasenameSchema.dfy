@@ -239,7 +239,6 @@ module BasenameSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<BasenameCmdRaw>)
-    decreases *
   {
     if 0 <= e.tokenIndex <= |argv| {
       var handled, raw := DecodeEarlySpecial(argv, e.tokenIndex);

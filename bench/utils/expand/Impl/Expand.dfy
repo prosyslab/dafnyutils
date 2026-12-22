@@ -207,7 +207,6 @@ module Expand {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.ExpandCmdRaw>)
-      decreases *
     {
       if 0 <= err.tokenIndex <= |argv| {
         var schema := S.Schema();
@@ -241,7 +240,6 @@ module Expand {
     method RunCore(raw: S.ExpandCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures ES.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

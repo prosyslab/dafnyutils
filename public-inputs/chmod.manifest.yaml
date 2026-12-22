@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: ChmodSchema.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
           ensures Spec.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/chmod/Impl/ChmodCore.dfy

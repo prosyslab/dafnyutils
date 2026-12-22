@@ -297,7 +297,6 @@ module StatCore {
   method Prepare(raw: Schema.StatCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.statusObservationsRegion
     ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    decreases *
   {
 
     ghost var emissionBeforeOut: StreamWorld.Bytes := [];
@@ -497,7 +496,6 @@ module StatCore {
   method RunCore(raw: Schema.StatCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);

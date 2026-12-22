@@ -47,7 +47,6 @@ module Logname {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<LognameSchema.LognameCmdRaw>)
-      decreases *
     {
       plan := LognameSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Logname {
     method RunCore(raw: LognameSchema.LognameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures LS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       LP.CoreSummaryImpliesSpec(raw, io, exit);

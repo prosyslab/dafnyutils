@@ -675,7 +675,6 @@ module PasteCore {
   method {:isolate_assertions} Prepare(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO) returns (exit: int, resultOut: BenchWorld.Bytes, resultErr: BenchWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + resultOut, old(io.stderr()) + resultErr)
-    decreases *
   {
     resultOut := [];
     resultErr := [];
@@ -886,7 +885,6 @@ module PasteCore {
   method RunCore(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

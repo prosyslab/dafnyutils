@@ -47,7 +47,6 @@ module Head {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<HeadSchema.HeadCmdRaw>)
-      decreases *
     {
       var failurePlan := HeadSchema.PlanParseFailure(err, argv);
       match failurePlan
@@ -64,7 +63,6 @@ module Head {
     method RunCore(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

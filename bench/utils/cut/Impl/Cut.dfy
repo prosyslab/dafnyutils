@@ -48,7 +48,6 @@ module Cut {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<CutSchema.CutCmdRaw>)
-      decreases *
     {
       match CliModel.PriorHelpVersionRequest(argv, err.tokenIndex)
       case RequestHelp =>
@@ -67,7 +66,6 @@ module Cut {
     }
 
     method PlanParsed(parsed: CliTypes.ParsedArgs) returns (plan: CliTypes.CliPlan<CutSchema.CutCmdRaw>)
-      decreases *
     {
       var parsedPlan := CutSchema.PlanParsed(parsed);
       match parsedPlan
@@ -81,7 +79,6 @@ module Cut {
     method RunCore(raw: CutSchema.CutCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

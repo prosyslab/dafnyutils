@@ -355,7 +355,6 @@ module TouchSchema {
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<TouchCmdRaw>)
     ensures plan == CliTypes.CliEarlyExit(1, [], Utf8.Encode(ParseErrorText(e)))
-    decreases *
   {
     var msg := FormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], msg);

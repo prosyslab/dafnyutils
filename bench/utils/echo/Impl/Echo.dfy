@@ -47,7 +47,6 @@ module Echo {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<EchoSchema.EchoCmdRaw>)
-      decreases *
     {
       var args := if |argv| > 0 then argv[1..] else [];
       plan := CliTypes.CliRun(EchoSchema.EchoCmdRaw(args));
@@ -56,7 +55,6 @@ module Echo {
     method RunCore(raw: EchoSchema.EchoCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures ES.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

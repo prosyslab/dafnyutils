@@ -239,9 +239,12 @@ interface and capability contract.
 
 The false Spec/CoreSummary relations and failing assertions deliberately block
 verification. Replace them with the specified behavior and its proofs, not `true`, `assume`,
-or verification skips. `Main` uses `decreases *` because the shared runner permits
-nontermination; this does not prove CLI termination. The generated Core method
-still has to terminate. Review help/version/parse-error plans separately.
+or verification skips. `RunCore` and every method it calls must terminate, so none
+of them may use `decreases *`. Only the shared runner keeps it: the
+`BenchmarkItemTwostate` trait, `RunMain`, and the `Main` or `RunCli` that calls them. They
+dispatch through a trait with `{:termination false}`, and the clause stops a
+`RunCore` from calling back into the runner forever. Review
+help/version/parse-error plans separately.
 
 #### Specify first, then implement and prove
 
@@ -454,8 +457,8 @@ Keep utility schemas, declarative behavior and fixed user-facing text in `Spec/`
 
 - List only the objects or fields needed in `reads` and `modifies`. Fields outside
   `modifies` already stay unchanged; do not repeat that fact as old/new equalities.
-- Add `decreases` where required. Say whether a proof also shows termination or
-  only shows that a returned result is correct.
+- Prove termination. Add `decreases` where Dafny needs a measure, and never write
+  `decreases *` outside the shared runner.
 - Reuse lemmas. Add local proof steps when they help Dafny prove a required condition.
   Find the slow condition before increasing a verification time limit.
 - Never use assumptions, unchecked external calls or verification skips to obtain

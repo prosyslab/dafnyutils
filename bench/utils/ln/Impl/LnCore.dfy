@@ -424,7 +424,6 @@ module LnCore {
   method {:isolate_assertions} Prepare(raw: Schema.LnCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.fsRegion, io.statusObservationsRegion
     ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    decreases *
   {
     label PrepareStart:
     hide *;
@@ -686,7 +685,6 @@ module LnCore {
   method RunCore(raw: Schema.LnCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     reveal CoreSummary();
     var normalExit, output, diagnostics := Prepare(raw, io);

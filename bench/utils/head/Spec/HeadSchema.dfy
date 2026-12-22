@@ -70,7 +70,6 @@ module HeadSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: HeadParseFailurePlan)
-    decreases *
   {
     var handled, ok, normalized, badOption := NormalizeLegacyArgv(argv);
     if handled {
@@ -99,7 +98,6 @@ module HeadSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: HeadParseFailurePlan)
-    decreases *
   {
     var seenHelp := false;
     var seenVersion := false;

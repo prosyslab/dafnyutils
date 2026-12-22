@@ -47,7 +47,6 @@ module Printenv {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintenvSchema.PrintenvCmdRaw>)
-      decreases *
     {
       plan := PrintenvSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Printenv {
     method RunCore(raw: PrintenvSchema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures PS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       PP.CoreSummaryImpliesSpec(raw, io, exit);

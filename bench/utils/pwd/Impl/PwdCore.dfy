@@ -41,7 +41,6 @@ module PwdCore {
     ensures Recovery.DirectoryOutcomeFields(outcome)
     ensures Spec.DirectorySelectionFields(raw,old(io.env()),old(Model.Inputs(io)),
                                           old(Model.State(io)),Model.State(io),outcome,evidence)
-    decreases *
   {
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);
@@ -88,7 +87,6 @@ module PwdCore {
   method RunCore(raw: Schema.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion,io.stderrRegion,io.directoryStateRegion,io.cwdRegion,io.statusObservationsRegion
     ensures Spec.Spec(raw,io,exit)
-    decreases *
   {
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);

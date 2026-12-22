@@ -47,7 +47,6 @@ module Tee {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.TeeCmdRaw>)
-      decreases *
     {
       plan := S.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Tee {
     method RunCore(raw: S.TeeCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures TS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

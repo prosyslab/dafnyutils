@@ -308,7 +308,6 @@ module NlSchema {
     argv: seq<string>,
     limit: int
   ) returns (errors: seq<NlOptionError>, request: CliTypes.PriorRequest)
-    decreases *
   {
     errors := [];
     request := CliTypes.RequestNone;
@@ -387,7 +386,6 @@ module NlSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<NlCmdRaw>)
-    decreases *
   {
     var errors, request := PriorOptionState(argv, e.tokenIndex);
     if request == CliTypes.RequestHelp {

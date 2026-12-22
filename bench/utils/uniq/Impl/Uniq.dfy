@@ -48,7 +48,6 @@ module Uniq {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<UniqSchema.UniqCmdRaw>)
-      decreases *
     {
       plan := UniqSchema.PlanParseFailure(err, argv);
     }
@@ -56,7 +55,6 @@ module Uniq {
     method RunCore(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures US.Spec(raw, io, exit)
-      decreases *
     {
       ghost var witnessResult: BenchWorld.IOResult<BenchWorld.Bytes>;
       ghost var stdoutPart: BenchWorld.Bytes;

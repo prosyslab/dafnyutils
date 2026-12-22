@@ -1465,7 +1465,7 @@ module LsCore {
   }
 
   method {:isolate_assertions} CollectDirectoryEntries(cmd: Schema.LsCmd, path: BenchWorld.Path,
-                                 handle: int, io: BenchIO.IO)
+                                                       handle: int, io: BenchIO.IO)
     returns (observations: seq<Spec.EntryObservation>, readErr: int,
              ghost steps: seq<Spec.DirectoryReadStep>, ghost terminal: Spec.DirectoryReadStep,
              ghost positions: seq<nat>, ghost calls: seq<Native.Call>,
@@ -1501,7 +1501,6 @@ module LsCore {
                  exists j: nat :: j < |positions| && j < |observations| && positions[j] == i &&
                                   pieces[i] == steps[i].nativeCalls+observations[j].nativeCalls
                else pieces[i] == steps[i].nativeCalls)
-    decreases *
   {
     hide *;
     reveal Spec.NativeCommandFields(), Spec.EntryStatusCallCount();
@@ -1568,7 +1567,7 @@ module LsCore {
                      exists j: nat :: j < |positions| && j < |observations| && positions[j] == i &&
                                       pieces[i] == steps[i].nativeCalls+observations[j].nativeCalls
                    else pieces[i] == steps[i].nativeCalls)
-      decreases *
+      decreases !finished, io.directoryCapabilities()[handle].remaining
     {
       ghost var stepBefore := NativeIO.State(io);
       ghost var beforeRemaining := io.directoryCapabilities()[handle].remaining;
@@ -1706,7 +1705,6 @@ module LsCore {
     ensures Native.TraceFields(cmd.nativeInputs[0],opening.openCalls[0].before,NativeIO.State(io),nativeTrace.nativeCalls)
     ensures nativeTrace.openCalls == opening.openCalls && nativeTrace.statusCalls == opening.statusCalls
     ensures Spec.BoundOpenDirectoryTrace(cmd,old(io.fs()),path,nativeTrace,true,0)
-    decreases *
   {
     hide *;
     reveal Spec.NativeCommandFields();
@@ -1894,6 +1892,7 @@ module LsCore {
     ensures io.statusCursor() == old(io.statusCursor())+1
     ensures io.cwdContext() == old(io.cwdContext()).(ordinal := old(io.cwdContext()).ordinal+1)
     ensures if statusOk then statusErr == 0 && openedStatus.kind == BenchWorld.DirectoryKind else statusErr > 0
+    ensures statusOk ==> openedStatus.hostKey in io.directoryTopology().objects
   {
     hide *;
     reveal Spec.NativeCommandFields();
@@ -1910,7 +1909,9 @@ module LsCore {
            call.after.context == call.before.context.(ordinal := call.before.context.ordinal+1) by {
       reveal Native.CallFields(), IOContract.GetOpenDirectoryCapabilityStatusSpec(), IOContract.CwdContextReadStepFields();
     }
-    assert if statusOk then statusErr == 0 && openedStatus.kind == BenchWorld.DirectoryKind else statusErr > 0 by {
+    assert if statusOk then statusErr == 0 && openedStatus.kind == BenchWorld.DirectoryKind &&
+                            openedStatus.hostKey in call.before.context.topology.objects
+      else statusErr > 0 by {
       reveal Native.CallFields(), IOContract.GetOpenDirectoryCapabilityStatusSpec();
       reveal IOContract.ObservedOpenDirectoryCapabilityResultFields(), IOContract.GetOpenDirectoryCapabilityResultFields();
       reveal IOContract.ResultValue(), IOContract.ResultErrno();
@@ -1969,7 +1970,6 @@ module LsCore {
     ensures NativeIO.Inputs(io) == old(NativeIO.Inputs(io))
     ensures io.directoryCapabilities() == old(io.directoryCapabilities())
     ensures Native.TraceFields(cmd.nativeInputs[0],old(NativeIO.State(io)),NativeIO.State(io),nativeTrace.nativeCalls)
-    decreases *
   {
     hide *;
     reveal Spec.NativeCommandFields();
@@ -2608,7 +2608,8 @@ module LsCore {
     ensures NativeIO.Inputs(io) == old(NativeIO.Inputs(io))
     ensures io.directoryCapabilities() == old(io.directoryCapabilities())
     ensures Native.TraceFields(cmd.nativeInputs[0],old(NativeIO.State(io)),NativeIO.State(io),tree.nativeCalls)
-    decreases *
+    // Each nested listing marks one more directory object as an ancestor.
+    decreases io.directoryTopology().objects.Keys - ancestors
   {
     hide *;
     reveal Spec.NativeCommandFields();
@@ -2662,6 +2663,8 @@ module LsCore {
     }
     NativeTrace.Concat(cmd.nativeInputs[0],before,statusCall.before,NativeIO.State(io),nativeTrace.nativeCalls,[statusCall]);
     nativeTrace := nativeTrace.(statusCalls := [statusCall],nativeCalls := nativeTrace.nativeCalls+[statusCall]);
+    NativeResources.TraceObjects(cmd.nativeInputs[0],before,NativeIO.State(io),nativeTrace.nativeCalls);
+    assert statusOk ==> openedStatus.hostKey in before.context.topology.objects;
     assert Spec.BoundOpenDirectoryTrace(cmd,preFs,accessPath,nativeTrace,true,0) by {
       reveal Spec.BoundOpenDirectoryTrace();
     }
@@ -2787,7 +2790,6 @@ module LsCore {
                   cmd, preFs, displayPath, childAncestors, observations, listing,
                   listingErrors, listingHadError, i, children, cycles,
                   output, errors, hadError)
-      decreases *
     {
       reveal RecursivePrefixSummary(
              cmd, preFs, displayPath, childAncestors, observations, listing,
@@ -2835,6 +2837,7 @@ module LsCore {
         var childDirectoryFailed: bool;
         ghost var childTree: Spec.RecursiveWitness;
         var childOpened: bool;
+        NativeResources.TraceObjects(cmd.nativeInputs[0],before,NativeIO.State(io),allCalls);
         childOpened, childListed, descendantOutput, descendantErrors, childFailed, childHasCycle, childDirectoryFailed, childTree := WalkDirectoryRecursive(
           cmd, childDisplay, observation.accessPath, childAncestors, io);
         nativePiece := childTree.nativeCalls;
@@ -2928,7 +2931,6 @@ module LsCore {
     ensures io.dirHandles() == cmd.directoryHandles
     ensures io.directoryCapabilities() == old(io.directoryCapabilities())
     ensures Native.TraceFields(cmd.nativeInputs[0],old(NativeIO.State(io)),NativeIO.State(io),observation.nativeCalls)
-    decreases *
   {
     hide *;
     reveal Spec.NativeCommandFields(), Spec.OperandPathSpec(), Spec.ObservedOperandStatusCallCount();
@@ -3064,7 +3066,6 @@ module LsCore {
   method {:vcs_split_on_every_assert} Prepare(raw: Schema.LsCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    decreases *
   {
     hide *;
     reveal Spec.EffectiveCommandSpec(), Schema.WithBlockSize(), Schema.WithReferenceNow();
@@ -3242,7 +3243,6 @@ module LsCore {
   method RunCore(raw: Schema.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     assert PreparedSummary(raw, io, normalExit, output, diagnostics);

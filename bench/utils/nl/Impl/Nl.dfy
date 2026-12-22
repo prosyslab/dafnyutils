@@ -48,7 +48,6 @@ module Nl {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<NlSchema.NlCmdRaw>)
-      decreases *
     {
       plan := NlSchema.PlanParseFailure(err, argv);
     }
@@ -56,7 +55,6 @@ module Nl {
     method RunCore(raw: NlSchema.NlCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures NS.Spec(raw, io, exit)
-      decreases *
     {
       ghost var readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>;
       ghost var inputFragments: seq<BenchWorld.Bytes>;

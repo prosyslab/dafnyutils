@@ -751,7 +751,6 @@ module ChmodSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<ChmodCmdRaw>)
-    decreases *
   {
     var ok, raw := TryRecoverParseFailure(e, argv);
     if ok {

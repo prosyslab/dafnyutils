@@ -1265,7 +1265,6 @@ module WcCore {
   ) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -1544,7 +1543,6 @@ module WcCore {
   method RunCore(raw: WcSchema.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

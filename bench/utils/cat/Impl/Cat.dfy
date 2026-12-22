@@ -47,7 +47,6 @@ module Cat {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<CatSchema.CatCmdRaw>)
-      decreases *
     {
       plan := CatSchema.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Cat {
     method RunCore(raw: CatSchema.CatCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

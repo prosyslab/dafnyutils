@@ -25,7 +25,6 @@ module Algorithm75Core {
     requires CliSpec.Valid(raw) ==> ValidGrid(raw.n, raw.m, raw.grid)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());

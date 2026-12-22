@@ -454,9 +454,9 @@ proof. Every submitted implementation and proof must be checked without them.
 8. Shrink frames and `reveal` scope.
 
 For a benchmark, retain the direct `RunCore ==> Spec(...)` postcondition and
-verify its included Core/Proof closure. State whether the result establishes
-termination or only correctness on return; `decreases *` is not a termination
-proof. Native extern contracts remain a separate trusted boundary.
+verify its included Core/Proof closure. `RunCore` and everything it calls must
+terminate; `decreases *` is not a termination proof and belongs only to the shared
+runner. Native extern contracts remain a separate trusted boundary.
 
 ---
 

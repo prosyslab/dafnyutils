@@ -377,7 +377,6 @@ module LsSchema {
     e: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<LsCmdRaw>)
-    decreases *
   {
     var message := FormatParseError(e);
     plan := CliTypes.CliEarlyExit(1, [], message);

@@ -162,7 +162,6 @@ module StatSchema {
     error: CliTypes.ParseError,
     argv: seq<string>
   ) returns (plan: CliTypes.CliPlan<StatCmdRaw>)
-    decreases *
   {
     var message := FormatParseError(error);
     plan := CliTypes.CliEarlyExit(1, [], message);

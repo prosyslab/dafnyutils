@@ -37,7 +37,6 @@ module Tsort {
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>)
       returns (plan: CliTypes.CliPlan<S.TsortCmdRaw>)
-      decreases *
     {
       plan := S.PlanParseFailure(err, argv);
     }

@@ -52,7 +52,6 @@ module Unlink {
       e: CliTypes.ParseError,
       argv: seq<string>
     ) returns (plan: CliTypes.CliPlan<S.UnlinkCmdRaw>)
-      decreases *
     {
       if 0 < e.tokenIndex && e.tokenIndex < |argv| {
         var s := S.Schema();

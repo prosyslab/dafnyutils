@@ -47,7 +47,6 @@ module Tail {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<TailSchema.TailCmdRaw>)
-      decreases *
     {
       var failurePlan := TailSchema.PlanParseFailure(err, argv);
       match failurePlan
@@ -61,7 +60,6 @@ module Tail {
     method RunCore(raw: TailSchema.TailCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Exec.RunCore(raw, io);
       CP.CoreSummaryImpliesSpec(raw, io, exit);

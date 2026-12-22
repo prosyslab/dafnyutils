@@ -27,7 +27,6 @@ module Algorithm75 {
       msg := Spec.InvalidInputText();
     }
     method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm75CmdRaw>)
-      decreases *
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());
@@ -40,7 +39,6 @@ module Algorithm75 {
     method RunCore(raw: SchemaMod.Algorithm75CmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
-      decreases *
     {
       if Spec.Valid(raw) { Proof.ValidGridSpecToCore(raw.n, raw.m, raw.grid); }
       exit := Core.RunCore(raw, io);

@@ -505,7 +505,6 @@ module FactorCore {
   method Prepare(raw: Schema.FactorCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.stdinRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedStdout, old(io.stderr()) + plannedStderr)
-    decreases *
   {
     ghost var emissionBeforeOut := io.stdout();
     ghost var emissionBeforeErr := io.stderr();
@@ -592,7 +591,6 @@ module FactorCore {
   method RunCore(raw: Schema.FactorCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);

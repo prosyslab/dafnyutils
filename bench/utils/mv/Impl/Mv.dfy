@@ -46,7 +46,6 @@ module Mv {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<MvSchema.MvCmdRaw>)
-      decreases *
     {
       plan := MvSchema.PlanParseFailure(err, argv);
     }
@@ -54,7 +53,6 @@ module Mv {
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
       ensures MS.Spec(raw, io, exit)
-      decreases *
     {
       ghost var statusCalls: seq<MS.StatusCallEvidence>;
       ghost var runEvidence: Core.RunStatusEvidence;

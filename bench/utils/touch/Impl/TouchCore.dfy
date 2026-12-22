@@ -567,7 +567,6 @@ module TouchCore {
   method Prepare(raw: Schema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
     modifies io.fsRegion, io.stdoutTimestampRegion
     ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedStdout, old(io.stderr()) + plannedStderr)
-    decreases *
   {
     ghost var emissionBeforeOut := io.stdout();
     ghost var emissionBeforeErr := io.stderr();
@@ -806,7 +805,6 @@ module TouchCore {
   method RunCore(raw: Schema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.stdoutTimestampRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, output, diagnostics := Prepare(raw, io);
     exit := Flush(output, diagnostics, normalExit, io);
@@ -824,7 +822,6 @@ module TouchCore {
               old(io.trustedFilesystem()), path, followSymlink, selection, source,
               old(io.fs()), old(io.now()), io.fs(), ok, err
             )
-    decreases *
   {
     ok := false;
     err := 0;
@@ -907,7 +904,6 @@ module TouchCore {
                                         selection, source, old(io.now()),
                                         old(io.stdoutTimestamp()), io.stdoutTimestamp(), ok, err
             )
-    decreases *
   {
     ok := false;
     err := 0;
@@ -965,7 +961,6 @@ module TouchCore {
                                  old(io.trustedFilesystem()), path, noCreate, followSymlink, selection, source,
                                  old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
                                  io.fs(), io.stdout(), io.stdoutTimestamp(), stepError, stepOut)
-    decreases *
   {
     stepError := false;
     stepOut := [];
@@ -1046,7 +1041,6 @@ module TouchCore {
                                   old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
                                   io.fs(), io.stdout(), io.stdoutTimestamp(), hadError, errOut
             )
-    decreases *
   {
     ghost var preFs := io.fs();
     ghost var preNow := io.now();

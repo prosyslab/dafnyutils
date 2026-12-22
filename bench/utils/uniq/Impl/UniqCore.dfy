@@ -393,7 +393,6 @@ module UniqCore {
     ensures PreparedSummary(
               raw, io, exit, [witnessResult], stdoutPart, stderrPart, hadError
             , plannedOut, plannedErr)
-    decreases *
   {
     plannedOut := [];
     plannedErr := [];
@@ -535,7 +534,6 @@ module UniqCore {
     ensures CoreSummary(
               raw, io, exit, [witnessResult], stdoutPart, stderrPart, hadError
             )
-    decreases *
   {
     var normalExit: int;
     var out: BenchWorld.Bytes;

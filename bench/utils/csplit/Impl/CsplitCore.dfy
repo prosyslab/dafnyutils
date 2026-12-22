@@ -1055,7 +1055,6 @@ module CsplitCore {
   method {:isolate_assertions} Prepare(raw: Schema.CsplitCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
     modifies io.fsRegion, io.stdinRegion
     ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-    decreases *
   {
     ghost var observations := Spec.Context(io);
     plannedOut := [];
@@ -1206,7 +1205,7 @@ module CsplitCore {
           hide *;
           reveal WritePiecesThenErrorSummary(), WriteTraceSummary();
         }
-        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams()));
+        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams())) by { hide *; }
         assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
           hide *;
           reveal PreparedSummary();
@@ -1237,7 +1236,7 @@ module CsplitCore {
           hide *;
           reveal WritePiecesSummary(), WriteTraceSummary();
         }
-        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams()));
+        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams())) by { hide *; }
         assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
           hide *;
           reveal PreparedSummary();
@@ -1289,7 +1288,6 @@ module CsplitCore {
   method RunCore(raw: Schema.CsplitCmdRaw, io: BenchIO.IO) returns (exit: int)
     modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     var normalExit, out, diagnostics := Prepare(raw, io);
 

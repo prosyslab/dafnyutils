@@ -47,7 +47,6 @@ module Comm {
     }
 
     method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.CommCmdRaw>)
-      decreases *
     {
       plan := S.PlanParseFailure(err, argv);
     }
@@ -55,7 +54,6 @@ module Comm {
     method RunCore(raw: S.CommCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
-      decreases *
     {
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);

@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: SchemaMod.Algorithm38CmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/algorithm/38/Algorithm38Core.dfy

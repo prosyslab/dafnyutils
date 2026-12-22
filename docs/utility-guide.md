@@ -54,8 +54,8 @@ regions and the state on which a predicate depends.
 These notes describe the current source and its proof structure. They do not
 report a new Dafny verification run or GNU comparison run. Utilities implement
 the benchmark's supported slices; an omitted GNU option is not implicitly
-covered. Methods declared with `decreases *` establish their postconditions on
-return without establishing termination. See
+covered. Every `RunCore` and the methods it calls prove termination; only the
+shared runner and the `Main` or `RunCli` that calls it use `decreases *`. See
 [implementation notes](implementation-notes.md) for contribution examples and
 [the core API guide](core-api.md) for the underlying contracts.
 

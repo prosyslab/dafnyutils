@@ -21,7 +21,6 @@ obligation:
     method RunCore(raw: FactorSchema.FactorCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
           ensures FS.Spec(raw, io, exit)
-          decreases *
   hole: method-body
   candidate_outputs:
   - bench/utils/factor/Impl/FactorCore.dfy
