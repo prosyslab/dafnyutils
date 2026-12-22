@@ -339,6 +339,11 @@ module CpCore {
       return Spec.FileSource(path,meta,mode,linkTarget);
     }
     if raw.policy.oneFileSystem && |ancestors| != 0 && meta.value.device != parentDevice {
+      assert Spec.SourceTreeFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors,parentDevice,
+                                   Spec.DirectorySource(path,meta,mode,[],0)) by {
+        hide *;
+        reveal Spec.SourceTreeFields();
+      }
       return Spec.DirectorySource(path,meta,mode,[],0);
     }
     MetadataIdentityInFilesystem(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,raw.policy.dereference,meta);

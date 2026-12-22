@@ -177,7 +177,10 @@ namespace-reachable inodes; `LiveDirectoryTopology` additionally carries full
 records for live unnamed objects. A `DirectoryPosition` token is distinct from
 host inode identity, so distinct live positions need not collapse when their
 host keys agree. Named nodes have genuine canonical namespace paths; unnamed
-nodes have no executable pathname substitute.
+nodes have no executable pathname substitute. Each node has a ghost `depth` that
+is smaller at its parent, except at the root, so climbing to the root terminates.
+This is a trusted assumption about the native tree. It does not cover a detached
+directory whose parent is itself, such as one in a lazily unmounted file system.
 
 In the tables below, "Modifies" names an IO region. `none` means no modeled
 change; a native read may still update host access times. Specs use `reads` and

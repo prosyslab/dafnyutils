@@ -1535,7 +1535,11 @@ module BenchWorld {
     status: FileStatus, parent: DirectoryPosition,
     entries: map<string, LiveDirectoryEntry>, pathname: seq<Path>,
     ghost selfRawInode: nat := 0, ghost parentRawInode: nat := 0,
-    ghost parentMountBoundary: bool := false)
+    ghost parentMountBoundary: bool := false,
+    // A measure that shrinks on each step to the parent, such as the distance to
+    // the root. This assumes that climbing from any live directory reaches the
+    // root, which excludes a detached directory whose parent is itself.
+    ghost depth: nat := 0)
   datatype LiveDirectoryTopology = LiveDirectoryTopology(
     root: DirectoryPosition, nodes: map<DirectoryPosition, LiveDirectoryNode>,
     ghost objects: map<HostInodeKey, InodeRecord>)

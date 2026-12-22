@@ -334,7 +334,8 @@ module RmdirSpec {
     (rs[|rs| - 1].err != 0 || !raw.parents || !HasParent(rs[|rs| - 1].path)) &&
     good == (forall i :: 0 <= i < |rs| ==> rs[i].err == 0 || rs[i].ignored) &&
     BytePartition(seq(|rs|, i requires 0 <= i < |rs| => OutputChunk(raw, rs[i])), out, outCuts) &&
-    BytePartition(seq(|rs|, i requires 0 <= i < |rs| => ErrorChunk(rs[i])), error, errCuts)
+    (hide *;
+     BytePartition(seq(|rs|, i requires 0 <= i < |rs| => ErrorChunk(rs[i])), error, errCuts))
   }
 
   ghost predicate ChainEffect(context: ObservationContext, raw: S.RmdirCmdRaw, path: string, now: int,

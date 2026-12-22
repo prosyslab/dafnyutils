@@ -1679,14 +1679,13 @@ module BenchIO {
     {
       var ok,err := NativeSetFileModeAtCwd(path,followSymlink,mode);
       assert ok <==> err == 0;
-      hide C.SetFileModeAtCwdSpec();
+      hide *;
       if ok { result := Result.Ok(Unit); }
       else {
         var message := GetCLocaleErrnoText(err);
         result := Result.Err(NativeFailure(err,message));
       }
-      assert result.Ok? <==> C.ResultErrno(result) == 0 by {
-        hide *;
+      assert result.Ok? == ok && C.ResultErrno(result) == err by {
         reveal C.ResultErrno(), C.IOErrorErrno();
       }
     }

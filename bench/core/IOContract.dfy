@@ -5294,6 +5294,7 @@ module IOContract {
     (forall position | position in topology.nodes ::
        var node := topology.nodes[position];
        node.status.kind == DirectoryKind && node.parent in topology.nodes &&
+       (position != topology.root ==> topology.nodes[node.parent].depth < node.depth) &&
        (node.selfRawInode != 0 ==> node.selfRawInode == node.status.hostKey.inode) &&
        (!node.parentMountBoundary && node.parentRawInode != 0 &&
         node.status.hostKey.device == topology.nodes[node.parent].status.hostKey.device ==>
@@ -6293,7 +6294,7 @@ module IOContract {
     var status := FileStatusForRecord(fs.inodes[FsIdAt(fs,path)]);
     var node := before.nodes[before.root].(status := status,parent := parent,
                 entries := entries,pathname := [path],selfRawInode := 0,parentRawInode := 0,
-                parentMountBoundary := false);
+                parentMountBoundary := false,depth := before.nodes[parent].depth+1);
     var after := before.(nodes := before.nodes[nextPosition := node]);
     reveal LiveDirectoryTopologyFields(), LiveRecordStatusFields(), LiveObjectRecordsFields();
     reveal DirectoryStatusSameStructure(), FileStatusForRecord();
@@ -6365,7 +6366,8 @@ module IOContract {
     ensures after.nodes.Keys == positions
   {
     var empty := before.nodes[before.root].(parent := before.root,pathname := [],
-                 entries := map[],selfRawInode := 0,parentRawInode := 0,parentMountBoundary := false);
+                 entries := map[],selfRawInode := 0,parentRawInode := 0,parentMountBoundary := false,
+                 depth := before.nodes[before.root].depth+1);
     var nodes := map position | position in positions ::
                    if position in before.nodes then before.nodes[position] else empty;
     var after := before.(nodes := nodes);
@@ -6677,6 +6679,7 @@ module IOContract {
     forall position | position in after.nodes
       ensures var node := after.nodes[position];
               node.status.kind == DirectoryKind && node.parent in after.nodes &&
+              (position != after.root ==> after.nodes[node.parent].depth < node.depth) &&
               (node.selfRawInode != 0 ==> node.selfRawInode == node.status.hostKey.inode) &&
               (!node.parentMountBoundary && node.parentRawInode != 0 &&
                node.status.hostKey.device == after.nodes[node.parent].status.hostKey.device ==>
