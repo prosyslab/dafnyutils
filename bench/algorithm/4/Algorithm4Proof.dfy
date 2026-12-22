@@ -43,6 +43,41 @@ module Algorithm4Proof {
            SpecMod.IsLuckyTime(t / 60, t % 60);
   }
 
+  lemma ValidHasAnswer(raw: Schema.Algorithm4CmdRaw)
+    requires SpecMod.Valid(raw)
+    ensures Core.HasAnswer(raw.x, raw.hh, raw.mm)
+  {
+    var y :| 0 <= y < 1440 && SpecMod.LuckyAfter(raw.x, raw.hh, raw.mm, y);
+    LuckyAtEquivalent(raw.x, raw.hh, raw.mm, y);
+  }
+
+  // Validity rejects only inputs that have no answer at all.
+  lemma AnswerImpliesValid(raw: Schema.Algorithm4CmdRaw, y: int)
+    requires raw.parsed && SpecMod.Answer(raw.x, raw.hh, raw.mm, y)
+    ensures SpecMod.Valid(raw)
+  {
+    SameClock(raw.hh * 60 + raw.mm, raw.x, y);
+    assert SpecMod.LuckyAfter(raw.x, raw.hh, raw.mm, y % 1440);
+  }
+
+  lemma SameClock(total: int, x: int, y: int)
+    ensures (total - x * y) % 1440 == (total - x * (y % 1440)) % 1440
+  {
+    var days, rest := y / 1440, y % 1440;
+    calc {
+      x * y;
+      x * (1440 * days + rest);
+      x * (1440 * days) + x * rest;
+      1440 * (x * days) + x * rest;
+    }
+    WholeDays(total - x * rest, -(x * days));
+  }
+
+  lemma WholeDays(minutes: int, days: int)
+    ensures (minutes + 1440 * days) % 1440 == minutes % 1440
+  {
+  }
+
   lemma AnswerSummaryImpliesAnswer(x: int, hh: int, mm: int, y: int)
     ensures Core.AnswerSummary(x, hh, mm, y) ==> SpecMod.Answer(x, hh, mm, y)
   {

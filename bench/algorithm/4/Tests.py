@@ -42,6 +42,14 @@ def test_invalid_input(candidate: Path) -> None:
     assert exit_code == 2
 
 
+# A whole-day step from midnight never reaches a 7, so the input breaks the problem's guarantee.
+def test_input_without_answer(candidate: Path) -> None:
+    stdout, stderr, exit_code = run_bench_utility(candidate, [], ROOT, input_data=b"1440\n00 00\n")
+    assert stdout == b""
+    assert stderr
+    assert exit_code == 2
+
+
 # Unsupported command arguments must fail before the solver executes.
 def test_invalid_argument(candidate: Path) -> None:
     stdout, stderr, exit_code = run_bench_utility(candidate, ["--unknown"], ROOT, input_data=b"1\n")

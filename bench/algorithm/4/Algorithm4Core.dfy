@@ -21,9 +21,9 @@ module Algorithm4Core {
   }
 
   method RunCore(raw: Schema.Algorithm4CmdRaw, io: BenchIO.IO) returns (exit: int)
+    requires CliSpec.Valid(raw) ==> HasAnswer(raw.x, raw.hh, raw.mm)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
-    decreases *
   {
     if !CliSpec.Valid(raw) {
       var written := io.WriteStderr(CliSpec.InvalidInputText());
@@ -59,15 +59,21 @@ module Algorithm4Core {
     IsLuckyTime(TimeAt(x, hh, mm, y) / 60, TimeAt(x, hh, mm, y) % 60)
   }
 
-  method Solve(x: int, hh: int, mm: int) returns (y: int)
-    ensures AnswerSummary(x, hh, mm, y)
-    decreases *
+  ghost predicate HasAnswer(x: int, hh: int, mm: int)
   {
+    exists y: nat :: LuckyAt(x, hh, mm, y)
+  }
+
+  method Solve(x: int, hh: int, mm: int) returns (y: int)
+    requires HasAnswer(x, hh, mm)
+    ensures AnswerSummary(x, hh, mm, y)
+  {
+    ghost var answer: nat :| LuckyAt(x, hh, mm, answer);
     y := 0;
     while !LuckyAt(x, hh, mm, y)
-      invariant 0 <= y
+      invariant 0 <= y <= answer
       invariant forall z :: 0 <= z < y ==> !LuckyAt(x, hh, mm, z)
-      decreases *
+      decreases answer - y
     {
       y := y + 1;
     }

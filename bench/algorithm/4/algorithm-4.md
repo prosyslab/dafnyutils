@@ -57,7 +57,8 @@ Run the compiled executable with no arguments and supply the problem input on
 standard input. `Algorithm4Schema.dfy` parses that input before the shared runner
 invokes `Algorithm4.Algorithm4BenchmarkItem.RunCore(raw, io)`. Successful runs print
 the problem output and exit 0. Invalid input or arguments produce a diagnostic
-and exit 2; an input/output failure exits 1, including a partially committed write.
+and exit 2. Input that has no lucky alarm time is invalid. An input/output failure
+exits 1, including a partially committed write.
 
 The mathematical answer relation remains `Algorithm4Spec.Answer`; the principal
 `Algorithm4Spec.Spec` relates it to the observable standard output and exit status.
