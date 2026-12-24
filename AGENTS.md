@@ -9,8 +9,8 @@ implementation. Apply the detailed plan workflow below only when a plan is agree
 Keep plans in the location allowed by this repository's record policy.
 
 When delegating, use `gpt-6-luna` or `claude-haiku-5-5` for context exploration,
-`gpt-6.1-terra` or `claude-sonnet-5-5` for development, and `gpt-6.1-sol` or
-`claude-opus-5-5` for independent verification and review. Always use `xhigh`
+`gpt-6.1-terra` or `claude-sonnet-5-6` for development, and `gpt-6.1-sol` or
+`claude-opus-5-6` for independent verification and review. Always use `xhigh`
 reasoning. Each Claude model is the same tier as the GPT model paired with it; use
 the family your agent runtime provides, and set Claude reasoning through its
 `effort` level. If neither listed model for a task is accessible, use an accessible
