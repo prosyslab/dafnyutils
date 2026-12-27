@@ -99,6 +99,21 @@ module CatCore {
     }
   }
 
+  // The writes of the run: for each input its data, then its diagnostic.
+  method Interleave(outputs: seq<Bytes>, diagnostics: seq<Bytes>) returns (parts: seq<Part>)
+    requires |diagnostics| == |outputs|
+    ensures |parts| == 2 * |outputs|
+    ensures forall i: nat | i < |outputs| :: parts[2 * i] == Out(outputs[i]) && parts[2 * i + 1] == Diag(diagnostics[i])
+  {
+    parts := [];
+    for k := 0 to |outputs|
+      invariant |parts| == 2 * k
+      invariant forall i: nat | i < k :: parts[2 * i] == Out(outputs[i]) && parts[2 * i + 1] == Diag(diagnostics[i])
+    {
+      parts := parts + [Out(outputs[k]), Diag(diagnostics[k])];
+    }
+  }
+
   method RenderInputs(cmd: CatCmdRaw, results: seq<IOResult<Bytes>>, io: BenchIO.IO) returns (report: Report)
     requires |results| == |InputsOf(cmd.operands)|
     ensures RunReport(cmd, results, report)
@@ -123,13 +138,11 @@ module CatCore {
       outputs, diagnostics := outputs + [output], diagnostics + [diagnostic];
       failed := failed || results[i].Err?;
     }
-    var parts := seq(2 * |results|, k requires 0 <= k < 2 * |results| =>
-      if k % 2 == 0 then Out(outputs[k / 2]) else Diag(diagnostics[k / 2]));
+    var parts := Interleave(outputs, diagnostics);
     forall i: nat | i < |results|
-      ensures parts[2 * i] == Out(outputs[i]) && parts[2 * i + 1] == Diag(diagnostics[i])
+      ensures InputWrites(cmd, results, i, parts[2 * i], parts[2 * i + 1])
     {
-      assert (2 * i) % 2 == 0 && (2 * i) / 2 == i;
-      assert (2 * i + 1) % 2 == 1 && (2 * i + 1) / 2 == i;
+      assert parts[2 * i] == Out(outputs[i]) && parts[2 * i + 1] == Diag(diagnostics[i]);
     }
     report := Report(parts, if failed then 1 else 0);
   }
