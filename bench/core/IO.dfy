@@ -673,11 +673,11 @@ module BenchIO {
     // Writes stderr and reports the committed prefix and any terminal error.
     method {:extern "NativeGetStandardFile"} {:axiom} NativeGetStandardFile(stream: StandardStream)
       returns (file: StandardFile, err: int)
-      ensures C.StandardFileSpec(stdin(), stdout(), trustedStreams(), stream, file, err)
+      ensures C.StandardFileSpec(stdin(), stdout(), stderr(), trustedStreams(), stream, file, err)
 
     // The identity and the position of the file behind a standard descriptor.
     method GetStandardFile(stream: StandardStream) returns (result: IOResult<StandardFile>)
-      ensures result == C.ObservedStandardFileResultFields(stdin(), stdout(), trustedStreams(), stream)
+      ensures result == C.ObservedStandardFileResultFields(stdin(), stdout(), stderr(), trustedStreams(), stream)
     {
       var file, err := NativeGetStandardFile(stream);
       if err == 0 {

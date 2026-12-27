@@ -31,6 +31,7 @@ module IOContract {
     reveals AfterAppendStdoutFields, AppendStdoutFields, AfterAppendStderrFields, AppendStderrFields
     reveals IOErrorErrno, MetadataFailureErrFields, OpenDirFailureErrFields, PathExistsContractFields
     reveals TrustedPathExistsContractFields, TrustedCreateFileContractFields, TrustedFilesystemEffectContractFields, TrustedFilesystemSyncContractFields, GetFileModeContractFields
+    reveals StatusSampleFields, SampledStatusFields, DirectoryEntryKindAgreesFields
     reveals GetFileStatusResultFields, FileStatusObservationFields, ObservedFileStatusResultFields, ObservedFileStatusContractFields, ObservedNativeFileStatusContractFields
     reveals FileStatusStructureContractFields, IsDirectoryContractFields, IsDirectoryStrictContractFields, IsSymlinkContractFields
     reveals ResolvePathForCreateNoFollowTerminalFields, ResolvePathForCreateFields, CreateFileFailureErrFields, FreshInsertionAtTimestampFields, FreshInsertionFields
@@ -176,7 +177,7 @@ module IOContract {
     (ok ==>
        match GetFileStatusAtDirResultFields(fs, handles, parent, path, follow)
        case Err(_) => false
-       case Ok(expected) => status.(times := expected.times) == expected)
+       case Ok(expected) => DirectoryStatusSameStructure(expected, status))
   }
 
   ghost function OpenDirAtDirFailureErrFields(
@@ -374,7 +375,7 @@ module IOContract {
     else
       match GetFileStatusResultFields(fs, path, follow)
       case Err(error) => Result.Err(error)
-      case Ok(status) => Result.Ok(status.(times := observations(ordinal, fs, path, follow)))
+      case Ok(status) => Result.Ok(SampledStatusFields(status, observations(ordinal, fs, path, follow)))
   }
 
   ghost function ObservedNativeStatusAtCwdResultFields(
@@ -386,7 +387,8 @@ module IOContract {
     if err != 0 then Result.Err(NativeFailure(err,CLocaleErrnoTextResult(err)))
     else match GetFileStatusFromCwdContextResultFields(fs,context,path,follow)
          case Err(error) => Result.Err(error)
-         case Ok(status) => Result.Ok(status.(times := observations(ordinal,fs,CwdStatusObservationPathFields(context,path),follow)))
+         case Ok(status) => Result.Ok(SampledStatusFields(status,
+                                                          observations(ordinal,fs,CwdStatusObservationPathFields(context,path),follow)))
   }
 
   ghost predicate ObservedNativeFileStatusAtCwdContractFields(
@@ -409,7 +411,8 @@ module IOContract {
     if err != 0 then Result.Err(NativeFailure(err,CLocaleErrnoTextResult(err)))
     else match GetFileStatusAtDirContextResultFields(fs,context,parent,path,follow)
          case Err(error) => Result.Err(error)
-         case Ok(status) => Result.Ok(status.(times := observations(ordinal,fs,AtDirContextStatusObservationPathFields(context,parent,path),follow)))
+         case Ok(status) => Result.Ok(SampledStatusFields(status,
+                                                          observations(ordinal,fs,AtDirContextStatusObservationPathFields(context,parent,path),follow)))
   }
 
   ghost predicate ObservedNativeFileStatusAtDirContractFields(
@@ -1407,21 +1410,24 @@ module IOContract {
   }
 
   // Asking again gives the same answer until the command reads or writes a byte.
+  // The request holds stderr too: both outputs may share one file position.
   ghost predicate StandardFileSpec(
-    input: InputState, stdout: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    input: InputState, stdout: Bytes, stderr: Bytes,
+    observations: (TrustedStreamRequest) -> TrustedStreamResult,
     stream: StandardStream, file: StandardFile, err: int
   )
   {
-    observations(StreamStandardFile(input, stdout, stream)) == StreamStandardFileResult(file, err) &&
+    observations(StreamStandardFile(input, stdout, stderr, stream)) == StreamStandardFileResult(file, err) &&
     (err == 0 || NativeErrnoFields(err))
   }
 
   ghost function ObservedStandardFileResultFields(
-    input: InputState, stdout: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    input: InputState, stdout: Bytes, stderr: Bytes,
+    observations: (TrustedStreamRequest) -> TrustedStreamResult,
     stream: StandardStream
   ): IOResult<StandardFile>
   {
-    match observations(StreamStandardFile(input, stdout, stream))
+    match observations(StreamStandardFile(input, stdout, stderr, stream))
     case StreamStandardFileResult(file, err) =>
       if err == 0 then Result.Ok(file) else Result.Err(NativeFailure(err, CLocaleErrnoTextResult(err)))
     case _ => Result.Err(NativeFailure(Errno.EINVAL, CLocaleErrnoTextResult(Errno.EINVAL)))
@@ -1641,7 +1647,7 @@ module IOContract {
         observed.StreamReadStdinResult? &&
         ReadStdinChunkSpec(before, (_: TrustedStreamRequest) => observed,
                            observed.postInput, limit, observed.data, observed.err)
-    case StreamStandardFile(_, _, _) =>
+    case StreamStandardFile(_, _, _, _) =>
       observed.StreamStandardFileResult? && (observed.err == 0 || NativeErrnoFields(observed.err))
     case StreamWriteStdout(before, requested) =>
       observed.StreamWriteResult? &&
@@ -1667,7 +1673,7 @@ module IOContract {
     case StreamReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
     case StreamOpenReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
     case StreamReadStdinChunk(before, _) => StreamReadStdinResult([], InputAfterFileRead(before), Errno.EIO)
-    case StreamStandardFile(_, _, _) =>
+    case StreamStandardFile(_, _, _, _) =>
       StreamStandardFileResult(StandardFile(RegularKind, HostInodeKey(0, 0), Unseekable), Errno.EIO)
     case StreamWriteStdout(before, _) => StreamWriteResult(0, before, Errno.EIO)
     case StreamWriteStderr(before, _) => StreamWriteResult(0, before, Errno.EIO)
@@ -1693,10 +1699,10 @@ module IOContract {
               0 < limit <= 9223372036854775806 ==>
                 observed.StreamReadStdinResult? &&
                 ReadStdinChunkSpec(before, observations, observed.postInput, limit, observed.data, observed.err)
-            case StreamStandardFile(before, stdout, stream) =>
+            case StreamStandardFile(before, stdout, stderr, stream) =>
               var observed := observations(request);
               observed.StreamStandardFileResult? &&
-              StandardFileSpec(before, stdout, observations, stream, observed.file, observed.err)
+              StandardFileSpec(before, stdout, stderr, observations, stream, observed.file, observed.err)
             case StreamWriteStdout(before, requested) =>
               var observed := observations(request);
               observed.StreamWriteResult? &&
@@ -1868,6 +1874,24 @@ module IOContract {
     observed == expected
   }
 
+  // The fields of a status that are a sample of the call. Write-back allocates
+  // and frees the blocks of a file with no call, and copying a directory up in
+  // overlayfs changes its link count and size.
+  function StatusSampleFields(status: FileStatus): StatusSample
+  {
+    StatusSample(status.times, status.storage.allocatedBlocks, status.linkCount, status.storage.size)
+  }
+
+  function SampledStatusFields(recorded: FileStatus, sample: StatusSample): FileStatus
+  {
+    var directory := recorded.kind == DirectoryKind;
+    recorded.(
+    times := sample.times,
+    storage := recorded.storage.(allocatedBlocks := sample.allocatedBlocks,
+    size := if directory then sample.size else recorded.storage.size),
+    linkCount := if directory then sample.linkCount else recorded.linkCount)
+  }
+
   ghost function ObservedFileStatusResultFields(
     observations: StatusTimeObservations,
     ordinal: nat,
@@ -1879,7 +1903,7 @@ module IOContract {
     match GetFileStatusResultFields(fs, path, followSymlink)
     case Err(error) => Result.Err(error)
     case Ok(status) =>
-      Result.Ok(status.(times := observations(ordinal, fs, path, followSymlink)))
+      Result.Ok(SampledStatusFields(status, observations(ordinal, fs, path, followSymlink)))
   }
 
   ghost predicate ObservedFileStatusContractFields(
@@ -1911,8 +1935,8 @@ module IOContract {
     case Err(error) => !ok && err == IOErrorErrno(error)
   }
 
-  // A structural projection never identifies an observed time with a stale
-  // filesystem timestamp. Time-consuming clients use the ordered relation above.
+  // A structural projection never identifies an observed sample with a stale
+  // filesystem value. Time-consuming clients use the ordered relation above.
   ghost predicate FileStatusStructureContractFields(
     fs: FileSystem, path: Path, followSymlink: bool,
     ok: bool, status: FileStatus, err: int
@@ -1922,7 +1946,7 @@ module IOContract {
     (!ok ==> PathFailureErrnoFields(path, err)) &&
     (ok ==>
        match GetFileStatusResultFields(fs, path, followSymlink)
-       case Ok(expected) => status.(times := expected.times) == expected
+       case Ok(expected) => DirectoryStatusSameStructure(expected, status)
        case Err(_) => false)
   }
 
@@ -2238,10 +2262,8 @@ module IOContract {
           true
         else
           FsContainsPath(fs2, target) &&
-          NodeMode(FsNodeAt(fs2, target)) == NormalizeMode(
-            requestedMode &
-            (umask ^ ALL_MODE_BITS)
-          )
+          AppliedModeFields(requestedMode & (umask ^ ALL_MODE_BITS),
+                            NodeMode(FsNodeAt(fs2, target)))
   }
 
   ghost predicate CreatedRegularOwnershipFields(
@@ -3103,6 +3125,17 @@ module IOContract {
     case SocketKind => SocketDirentKind
   }
 
+  // readdir reports the type stored in the directory entry, and a mount shows
+  // another file at that name. Only "directory" and "symbolic link" agree with
+  // the status: mount cannot join a directory with another kind of file, and no
+  // symbolic link is assumed to be mounted or mounted on.
+  predicate DirectoryEntryKindAgreesFields(kind: DirectoryEntryKind, file: FileKind)
+  {
+    kind == UnknownDirentKind ||
+    ((kind == DirectoryDirentKind) == (file == DirectoryKind) &&
+     (kind == SymlinkDirentKind) == (file == SymlinkKind))
+  }
+
   predicate DirectoryEntryKindMatchesEntry(kind: DirectoryEntryKind, entry: DirEntry)
   {
     kind == UnknownDirentKind ||
@@ -3120,9 +3153,7 @@ module IOContract {
     ValidLeafName(name) &&
     FsContainsPath(fs, parent) &&
     FsContainsPath(fs, AppendPath(parent, name)) &&
-    (kind == UnknownDirentKind ||
-     kind == DirectoryEntryKindForFileKind(
-       fs.inodes[FsIdAt(fs, AppendPath(parent, name))].kind))
+    DirectoryEntryKindAgreesFields(kind, fs.inodes[FsIdAt(fs, AppendPath(parent, name))].kind)
   }
 
   ghost predicate DirectoryDotEntryMatchesFilesystemFields(
@@ -4062,7 +4093,9 @@ module IOContract {
     case CharacterDeviceNode => CharacterDeviceKind
   }
 
-  // mknod adds one entry: an empty special file with the requested mode minus the umask.
+  // mknod adds one entry: an empty special file with the requested mode minus the
+  // umask. As with chmod, the call may also drop set-group-ID, for example in a
+  // set-group-ID directory of a group that the caller does not belong to.
   ghost predicate SpecialNodeCreationEffectFields(
     before: FileSystem, path: Path, kind: SpecialNodeKind, requestedMode: bv32, umask: bv32, after: FileSystem
   )
@@ -4071,7 +4104,7 @@ module IOContract {
     var created := after.inodes[FsIdAt(after, ResolveDirectoryCreationPathFields(before, path).v)];
     created.kind == SpecialNodeFileKind(kind) && created.links == LinkCountKnown(1) &&
     created.node.Regular? && created.node.data == [] &&
-    NodeMode(created.node) == NormalizeMode(requestedMode & (umask ^ ALL_MODE_BITS))
+    AppliedModeFields(requestedMode & (umask ^ ALL_MODE_BITS), NodeMode(created.node))
   }
 
   function FilesystemRequestHasInvalidAbiPath(request: TrustedFilesystemRequest): bool
@@ -4592,8 +4625,8 @@ module IOContract {
     if err != 0 then Result.Err(NativeFailure(err,CLocaleErrnoTextResult(err)))
     else match GetOpenDirectoryCapabilityResultFields(fs,context,handle)
          case Err(error) => Result.Err(error)
-         case Ok(status) => Result.Ok(status.(times :=
-                                      observations(ordinal,fs,CapabilityStatusObservationPathFields(context,handle),true)))
+         case Ok(status) => Result.Ok(SampledStatusFields(status,
+                                                          observations(ordinal,fs,CapabilityStatusObservationPathFields(context,handle),true)))
   }
 
   ghost predicate GetOpenDirectoryCapabilityStatusSpec(observations: StatusTimeObservations,
@@ -4840,8 +4873,7 @@ module IOContract {
           |node.entries[name].directory| <= 1 &&
           (node.pathname == [] && node.entries[name].status.kind == DirectoryKind ==>
              |node.entries[name].directory| == 1) &&
-          (node.entries[name].kind == UnknownDirentKind ||
-           node.entries[name].kind == DirectoryEntryKindForFileKind(node.entries[name].status.kind)) &&
+          DirectoryEntryKindAgreesFields(node.entries[name].kind, node.entries[name].status.kind) &&
           (!node.entries[name].mountBoundary &&
            node.status.hostKey.device == node.entries[name].status.hostKey.device &&
            node.entries[name].rawInode != 0 ==>
@@ -4929,9 +4961,10 @@ module IOContract {
                                                 request.operation,request.handle,request.fd)
   }
 
+  // `observed` differs from `expected` only in what a status call samples.
   predicate DirectoryStatusSameStructure(expected: FileStatus, observed: FileStatus)
   {
-    observed.(times := expected.times) == expected
+    observed == SampledStatusFields(expected, StatusSampleFields(observed))
   }
 
   // The live topology and the file system describe one working directory.
@@ -5163,7 +5196,7 @@ module IOContract {
     var position := DirectoryPosition(0);
     var node := LiveDirectoryNode(FileStatusForRecord(fs.inodes[fs.namespace.id]),position,entries,["/"]);
     var topology := LiveDirectoryTopology(position,map[position := node],objects);
-    reveal LiveDirectoryTopologyFields(), LiveRecordStatusFields(), DirectoryStatusSameStructure();
+    reveal LiveDirectoryTopologyFields(), LiveRecordStatusFields(), DirectoryStatusSameStructure(), StatusSampleFields(), SampledStatusFields(), DirectoryEntryKindAgreesFields();
     reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
     reveal FileStatusForRecord();
     forall name | name in entries
@@ -5840,7 +5873,7 @@ module IOContract {
         assert entry.name == name by { hide *; reveal EntryForNode(); }
       }
     }
-    reveal LiveRecordStatusFields(), LiveObjectRecordsFields(), DirectoryStatusSameStructure();
+    reveal LiveRecordStatusFields(), LiveObjectRecordsFields(), DirectoryStatusSameStructure(), StatusSampleFields(), SampledStatusFields();
     entries
   }
 
@@ -5883,7 +5916,7 @@ module IOContract {
                 parentMountBoundary := false,depth := before.nodes[parent].depth+1);
     var after := before.(nodes := before.nodes[nextPosition := node]);
     reveal LiveDirectoryTopologyFields(), LiveRecordStatusFields(), LiveObjectRecordsFields();
-    reveal DirectoryStatusSameStructure(), FileStatusForRecord();
+    reveal DirectoryStatusSameStructure(), StatusSampleFields(), SampledStatusFields(), FileStatusForRecord();
     assert status.kind == DirectoryKind;
     assert LiveRecordStatusFields(after.objects,status);
     assert before.objects[status.hostKey] == fs.inodes[FsIdAt(fs,path)];
@@ -6138,7 +6171,7 @@ module IOContract {
     }
     assert InodeNamespaceWellFormed(after);
     assert InodeUniqueHostKeys(after);
-    assert InodeValidLinkObservations(after);
+    assert InodeValidLinkObservations(after) by { reveal InodeSameNodeKind(); }
     assert after.inodes[after.namespace.id].node.Directory? by { reveal InodeSameNodeKind(); }
     assert WorkingDirectoryValid(after) by {
       LookupProof.InodeLookupAcrossRecords(fs.inodes,records,fs.namespace,PathSegments(fs.cwd));
@@ -6167,7 +6200,7 @@ module IOContract {
     ensures ModeChangedStatusFields(status,key,mode,now).kind==status.kind
   {
     hide *;
-    reveal LiveObjectRecordsFields(),LiveRecordStatusFields(),DirectoryStatusSameStructure(),ModeChangedRecordsFields(),ModeChangedStatusFields();
+    reveal LiveObjectRecordsFields(),LiveRecordStatusFields(),DirectoryStatusSameStructure(), StatusSampleFields(), SampledStatusFields(),ModeChangedRecordsFields(),ModeChangedStatusFields();
     if status.hostKey==key {
       ModeChangedRecordFacts(objects[key],mode,now);
       reveal FileStatusForRecord();
@@ -6287,8 +6320,7 @@ module IOContract {
                  |node.entries[name].directory| <= 1 &&
                  (node.pathname == [] && node.entries[name].status.kind == DirectoryKind ==>
                     |node.entries[name].directory| == 1) &&
-                 (node.entries[name].kind == UnknownDirentKind ||
-                  node.entries[name].kind == DirectoryEntryKindForFileKind(node.entries[name].status.kind)) &&
+                 DirectoryEntryKindAgreesFields(node.entries[name].kind, node.entries[name].status.kind) &&
                  (!node.entries[name].mountBoundary &&
                   node.status.hostKey.device == node.entries[name].status.hostKey.device &&
                   node.entries[name].rawInode != 0 ==>
@@ -7974,7 +8006,6 @@ module IOContract {
         }
         assert InodeValidLinkObservations(fs);
         assert fs.inodes[id].links.LinkCountKnown?;
-        assert oldRefs <= fs.inodes[id].links.count;
         assert forall liveId :: liveId in result.inodes ==>
                                   InodeStorageConsistent(result.inodes[liveId]) &&
                                   InodeKindConsistent(result.inodes[liveId]) by {
@@ -7991,30 +8022,27 @@ module IOContract {
           }
         }
         assert forall liveId :: liveId in result.inodes ==>
-                                  var refs :=
-                                    InodeNamespaceRefCount(result.namespace, liveId);
                                   result.inodes[liveId].links.LinkCountKnown? &&
-                                  0 < result.inodes[liveId].links.count &&
-                                  refs <= result.inodes[liveId].links.count by {
+                                  (result.inodes[liveId].node.Directory? ==>
+                                     0 < result.inodes[liveId].links.count &&
+                                     InodeNamespaceRefCount(result.namespace, liveId)
+                                     <= result.inodes[liveId].links.count) by {
           forall liveId | liveId in result.inodes
             ensures
-              var refs :=
-                InodeNamespaceRefCount(result.namespace, liveId);
               result.inodes[liveId].links.LinkCountKnown? &&
-              0 < result.inodes[liveId].links.count &&
-              refs <= result.inodes[liveId].links.count
+              (result.inodes[liveId].node.Directory? ==>
+                 0 < result.inodes[liveId].links.count &&
+                 InodeNamespaceRefCount(result.namespace, liveId)
+                 <= result.inodes[liveId].links.count)
           {
             assert liveId in fs.inodes;
             assert fs.inodes[liveId].links.LinkCountKnown?;
-            assert 0 < fs.inodes[liveId].links.count;
-            assert InodeNamespaceRefCount(fs.namespace, liveId) <=
-                   fs.inodes[liveId].links.count;
             if liveId == id {
+              // A directory has one name, so its record left with that name.
               assert oldRefs > 1;
+              assert !fs.inodes[id].node.Directory?;
               assert result.inodes[id] ==
                      InodeRecordAfterUnlink(fs.inodes[id]);
-              assert InodeNamespaceRefCount(result.namespace, id) ==
-                     oldRefs - 1;
               hide *;
               reveal InodeRecordAfterUnlink();
             } else {
@@ -8646,17 +8674,15 @@ module IOContract {
         assert InodeValidLinkObservations(result) by {
           forall liveId | liveId in result.inodes
             ensures result.inodes[liveId].links.LinkCountKnown? &&
-                    0 < result.inodes[liveId].links.count &&
-                    InodeNamespaceRefCount(result.namespace, liveId) <=
-                    result.inodes[liveId].links.count
+                    (result.inodes[liveId].node.Directory? ==>
+                       0 < result.inodes[liveId].links.count &&
+                       InodeNamespaceRefCount(result.namespace, liveId) <=
+                       result.inodes[liveId].links.count)
           {
             assert result.inodes[liveId] == withoutTarget.inodes[liveId];
             assert InodeNamespaceRefCount(result.namespace, liveId) ==
                    InodeNamespaceRefCount(withoutTarget.namespace, liveId);
             assert withoutTarget.inodes[liveId].links.LinkCountKnown?;
-            assert 0 < withoutTarget.inodes[liveId].links.count;
-            assert InodeNamespaceRefCount(withoutTarget.namespace, liveId) <=
-                   withoutTarget.inodes[liveId].links.count;
             hide *;
           }
         }

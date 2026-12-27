@@ -11,7 +11,7 @@ module FalseBypassGuard {
 
   // GUARD
   method Bypass(io: BenchIO.IO) returns (b: bool)
-    ensures b ==> false
+    ensures b ==> false // GOAL
   {
     var r1 := io.PathExists("proc", false);
     var r2 := io.PathExists("/proc", false);
@@ -20,7 +20,7 @@ module FalseBypassGuard {
 
   // GUARD
   lemma RelativeNameEqualsAbsoluteName(fs: FileSystem)
-    ensures FsContainsPath(fs, "proc") == FsContainsPath(fs, "/proc")
+    ensures FsContainsPath(fs, "proc") == FsContainsPath(fs, "/proc") // GOAL
   {
     assert StripLeadingSlash("/proc") == "proc" && StripLeadingSlash("proc") == "proc";
   }

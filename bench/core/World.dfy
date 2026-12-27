@@ -29,7 +29,7 @@ module BenchWorld {
     | StreamReadFile(preFs: FileSystem, preInput: InputState, path: Path)
     | StreamOpenReadFile(preFs: FileSystem, preInput: InputState, path: Path)
     | StreamReadStdinChunk(preInput: InputState, limit: nat)
-    | StreamStandardFile(preInput: InputState, preStdout: Bytes, stream: StandardStream)
+    | StreamStandardFile(preInput: InputState, preStdout: Bytes, preStderr: Bytes, stream: StandardStream)
     | StreamWriteStdout(preStdout: Bytes, requested: Bytes)
     | StreamWriteStderr(preStderr: Bytes, requested: Bytes)
 
@@ -50,10 +50,14 @@ module BenchWorld {
     ctimeNsec: int
   )
 
+  // What one status call may report differently from the next: the times, the
+  // allocated blocks, and for a directory its link count and size.
+  datatype StatusSample = StatusSample(times: FileTimes, allocatedBlocks: nat, linkCount: nat, size: nat)
+
   // Every status operation has its own ordinal, including failed operations.
-  // The immutable provider contains the actual temporal metadata at that
-  // occurrence; equal path requests need not observe equal access timestamps.
-  type StatusTimeObservations = (nat, FileSystem, Path, bool) -> FileTimes
+  // The immutable provider contains the sample of that occurrence; equal path
+  // requests need not observe equal samples.
+  type StatusTimeObservations = (nat, FileSystem, Path, bool) -> StatusSample
 
   // Parsed commands are unbound until execution supplies its observation input.
   // This ghost context is never an alternative executable status API.
@@ -995,13 +999,16 @@ module BenchWorld {
         left == right
   }
 
+  // A directory appears once and counts that name. A mount can show a file at a
+  // second name that its link count does not include, and the file stays there
+  // with the count zero when its own name is removed.
   predicate InodeValidLinkObservations(data: InodeFileSystemData)
   {
     forall id :: id in data.inodes ==>
-                   var refs := InodeNamespaceRefCount(data.namespace, id);
                    data.inodes[id].links.LinkCountKnown? &&
-                   0 < data.inodes[id].links.count &&
-                   refs <= data.inodes[id].links.count
+                   (data.inodes[id].node.Directory? ==>
+                      0 < data.inodes[id].links.count &&
+                      InodeNamespaceRefCount(data.namespace, id) <= data.inodes[id].links.count)
   }
 
   predicate ValidInodeFileSystemData(data: InodeFileSystemData)

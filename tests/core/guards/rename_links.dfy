@@ -25,7 +25,7 @@ module RenameLinksGuard {
     requires C.RenameFs(fs, s, t).inodes == fs.inodes
     requires fs2.inodes.Keys == fs.inodes.Keys
     ensures FsIdAt(fs, ParentPath(t)) in fs2.inodes &&
-            Count(fs2, FsIdAt(fs, ParentPath(t))) == Count(fs, FsIdAt(fs, ParentPath(t))) + 1
+            Count(fs2, FsIdAt(fs, ParentPath(t))) == Count(fs, FsIdAt(fs, ParentPath(t))) + 1 // GOAL
   {
     hide C.RenameFs, ValidInodeFileSystemData;
     var id := FsIdAt(fs, ParentPath(t));

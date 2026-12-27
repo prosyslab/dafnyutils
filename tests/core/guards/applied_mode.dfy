@@ -37,7 +37,7 @@ module AppliedModeGuard {
     requires C.SetFileModeSpec(f0, now, failures, f1, path, true, 1517 as bv32, true, 0)
     requires C.SetFileModeSpec(f1, now, failures, f2, path, true, 493 as bv32, true, 0)
     requires C.ResolvePathForMetadataFields(f1, path, true) == C.ResolvePathForMetadataFields(f0, path, true)
-    ensures C.SetFileModeSpec(f0, now, failures, f2, path, true, 1517 as bv32, true, 0)
+    ensures C.SetFileModeSpec(f0, now, failures, f2, path, true, 1517 as bv32, true, 0) // GOAL
     ensures exists t: Path :: FsContainsPath(f2, t) && NodeMode(FsNodeAt(f2, t)) == 493 as bv32
   {
     hide C.ResolvePathForMetadataFields, C.NativeRequestCanSucceedFields, ValidInodeFileSystemData, FsSetPath, C.ValidNativeFailureObservation;
@@ -77,4 +77,11 @@ module AppliedModeGuard {
   {
     if tree.id in a && |segs| > 0 && segs[0] in tree.children { Lookup(a, b, tree.children[segs[0]], segs[1..]); }
   }
+
+  // mknod may drop set-group-ID, as chmod does.
+  // GUARD
+  lemma SpecialNodeModeIsExact(before: FileSystem, path: Path, after: FileSystem)
+    requires C.SpecialNodeCreationEffectFields(before, path, FifoNode, 1517 as bv32, 0, after)
+    ensures NodeMode(after.inodes[FsIdAt(after, C.ResolveDirectoryCreationPathFields(before, path).v)].node) == 1517 as bv32 // GOAL
+  {}
 }

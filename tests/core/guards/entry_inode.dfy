@@ -14,15 +14,16 @@ module EntryInodeGuard {
     requires handle in handles && name != "." && name != ".."
     requires C.ReadDirInodeFields(fs, handles, handle, name, true, inode)
     ensures FsContainsPath(fs, AppendPath(handles[handle].path, name)) &&
-            inode == fs.inodes[FsIdAt(fs, AppendPath(handles[handle].path, name))].hostKey.inode
+            inode == fs.inodes[FsIdAt(fs, AppendPath(handles[handle].path, name))].hostKey.inode // GOAL
   {}
 
   // GUARD
   method MountPointEntry(io: BenchIO.IO) returns (b: bool)
     modifies io.dirHandlesRegion, io.statusObservationsRegion
-    ensures b ==> false
+    ensures b ==> false // GOAL
   {
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ValidFilesystemObservation;
+    hide C.SampledStatusFields, C.DirectoryStatusSameStructure;
     var o := io.OpenDir("/", false);
     if o.Err? { return false; }
     ghost var fs := io.fs();

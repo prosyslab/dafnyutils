@@ -9,12 +9,10 @@ module TwoObservationsGuard {
   // GUARD
   method ClockMoves(io: BenchIO.IO)
     modifies io.nowRegion
-    decreases *
   {
     var a := io.Now();
     var b := io.Now();
-    while b == a decreases * { b := io.Now(); }
-    assert false;
+    if a != b { assert false; } // GOAL
   }
 
   // GUARD
@@ -23,6 +21,17 @@ module TwoObservationsGuard {
   {
     var a := io.ReadFile("/dev/stdin");
     var b := io.ReadFile("/dev/stdin");
-    if a != b { assert false; }
+    if a != b { assert false; } // GOAL
+  }
+
+  // Both outputs may be one open file, so writing stderr moves stdout's position.
+  // GUARD
+  method StderrKeepsStdoutPosition(io: BenchIO.IO)
+    modifies io.stderrRegion
+  {
+    var a := io.GetStandardFile(StandardOutput);
+    var w := io.WriteStderr(['a']);
+    var b := io.GetStandardFile(StandardOutput);
+    if a != b { assert false; } // GOAL
   }
 }

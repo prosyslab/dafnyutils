@@ -153,14 +153,15 @@ module SecurityModel {
       }
     }
     assert InodeValidLinkObservations(viewed) by {
+      assert InodeValidLinkObservations(fs);
       forall id | id in viewed.inodes
         ensures viewed.inodes[id].links.LinkCountKnown? &&
-                0 < viewed.inodes[id].links.count &&
-                InodeNamespaceRefCount(viewed.namespace, id) <= viewed.inodes[id].links.count
+                (viewed.inodes[id].node.Directory? ==>
+                   0 < viewed.inodes[id].links.count &&
+                   InodeNamespaceRefCount(viewed.namespace, id) <= viewed.inodes[id].links.count)
       {
-        assert fs.inodes[id].links.LinkCountKnown?;
-        assert 0 < fs.inodes[id].links.count;
-        assert InodeNamespaceRefCount(fs.namespace, id) <= fs.inodes[id].links.count;
+        assert id in fs.inodes && viewed.inodes[id].links == fs.inodes[id].links;
+        assert InodeSameNodeKind(viewed.inodes[id].node, fs.inodes[id].node);
       }
     }
     assert WorkingDirectoryValid(viewed) by {

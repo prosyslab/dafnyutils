@@ -22,11 +22,12 @@ module StatProof {
   {
     (ordinal: nat, fs: BenchWorld.FileSystem,
      path: BenchWorld.Path, followSymlink: bool) =>
+      var unsampled := BenchWorld.StatusSample(BenchWorld.DEFAULT_FILE_TIMES, 0, 0, 0);
       if ordinal < |captured| then
         match captured[ordinal]
-        case CapturedStatusOk(_, _, status) => status.times
-        case CapturedStatusErr(_, _, _) => BenchWorld.DEFAULT_FILE_TIMES
-      else BenchWorld.DEFAULT_FILE_TIMES
+        case CapturedStatusOk(_, _, status) => IOContract.StatusSampleFields(status)
+        case CapturedStatusErr(_, _, _) => unsampled
+      else unsampled
   }
 
   ghost function CapturedFailureProvider(
@@ -64,10 +65,10 @@ module StatProof {
       fs, cmd.files[index], cmd.followSymlink
     );
     assert expected.Ok?;
-    assert status.(times := expected.v.times) == expected.v;
+    assert IOContract.DirectoryStatusSameStructure(expected.v, status);
     assert CapturedObservationProvider(captured)(
-        index, fs, cmd.files[index], cmd.followSymlink) == status.times;
-    assert expected.v.(times := status.times) == status;
+        index, fs, cmd.files[index], cmd.followSymlink) == IOContract.StatusSampleFields(status);
+    assert IOContract.SampledStatusFields(expected.v, IOContract.StatusSampleFields(status)) == status;
   }
 
   lemma CapturedStatusFailureMatchesObserved(
