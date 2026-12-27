@@ -579,7 +579,7 @@ module RealpathCore {
 
   twostate predicate CoreSummary(raw: S.RealpathCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion,
-          io.cwdRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion,
+          io.statusObservationsRegion, io.trustedNativeFailuresRegion,
           io.trustedStreamsRegion
   {
     exists output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, evidence: Spec.Preparation,

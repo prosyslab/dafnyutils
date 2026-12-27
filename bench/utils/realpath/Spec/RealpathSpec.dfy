@@ -469,17 +469,17 @@ module RealpathSpec {
   }
 
   twostate predicate CwdObservation(io: BenchIO.IO, cwd: BW.IOResult<string>)
-    reads io.directoryStateRegion, io.fsRegion, io.cwdRegion
+    reads io.directoryStateRegion, io.fsRegion
   {
     var request := BW.DirectoryRequest(BW.DirectoryGetCwd, old(io.directoryOrdinal()),
                                        old(io.fs()), old(io.directoryTopology()), old(io.directoryPosition()),
-                                       old(io.directoryCapabilities()), 0, 0, "", old(io.statusCursor()), old(io.cwd()),
+                                       old(io.directoryCapabilities()), 0, 0, "", old(io.statusCursor()),
                                        old(io.dirHandles()).Keys);
     var response := old(io.directoryObservations())(request);
     io.directoryModel() == old(io.directoryModel()) &&
     C.DirectoryOperationSpec(request, old(io.directoryObservations()), response,
                              io.directoryPosition(), io.directoryCapabilities(), io.directoryOrdinal(),
-                             old(io.statusCursor()), io.cwd()) && cwd == C.DirectoryPathResultFields(response)
+                             old(io.statusCursor())) && cwd == C.DirectoryPathResultFields(response)
   }
 
   datatype Preparation = EarlyPreparation |
@@ -488,7 +488,7 @@ module RealpathSpec {
 
   twostate predicate Prepared(raw: S.RealpathCmdRaw, io: BenchIO.IO,
                               output: BW.Bytes, diagnostics: BW.Bytes, exit: int, evidence: Preparation)
-    reads io.directoryStateRegion, io.fsRegion, io.cwdRegion, io.statusObservationsRegion,
+    reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion,
           io.trustedNativeFailuresRegion
   {
     if raw.mode == S.Help then evidence == EarlyPreparation &&
@@ -535,7 +535,7 @@ module RealpathSpec {
 
   twostate predicate Spec(raw: S.RealpathCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion,
-          io.cwdRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion,
+          io.statusObservationsRegion, io.trustedNativeFailuresRegion,
           io.trustedStreamsRegion
   {
     exists output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, evidence: Preparation ::
