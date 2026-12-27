@@ -50,6 +50,8 @@ module Errnos {
   const ELOOP: int := 40
   // A result, such as file metadata, cannot be represented by the target ABI type.
   const EOVERFLOW: int := 75
+  // A byte sequence, such as a file name, is not valid in the expected encoding.
+  const EILSEQ: int := 84
   // The requested system call is not implemented by the running kernel.
   const ENOSYS: int := 38
   // The requested operation is unsupported by this filesystem or descriptor.

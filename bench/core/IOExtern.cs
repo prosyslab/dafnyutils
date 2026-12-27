@@ -70,6 +70,9 @@ public static partial class IOExtern {
   }
 
   public static BenchWorld._IDirectoryResponse DirectoryOpenParent() {
+    lock (liveDirectoryGate) {
+      if (LiveDirectories.Count >= OpenDirectoryLimit) return DirectoryResponse(EMFILE);
+    }
     var pointer = opendir("..");
     var err = pointer == IntPtr.Zero ? Marshal.GetLastPInvokeError() : 0;
     if (err != 0) return DirectoryResponse(err);
@@ -104,6 +107,7 @@ public static partial class IOExtern {
 
   private static BenchWorld._IDirectoryResponse DirectoryOpenAt(int parentFd,
       string path, bool includeDots) {
+    if (LiveDirectories.Count >= OpenDirectoryLimit) return DirectoryResponse(EMFILE);
     var descriptor = openat(parentFd, path,
       O_RDONLY | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC, 0);
     if (descriptor < 0) return DirectoryResponse(Marshal.GetLastPInvokeError());
@@ -223,7 +227,7 @@ public static partial class IOExtern {
       var entry = Marshal.PtrToStructure<Dirent>(pointer);
       var nameLength = 0;
       while (nameLength < entry.d_name.Length && entry.d_name[nameLength] != 0) nameLength++;
-      var name = Encoding.UTF8.GetString(entry.d_name, 0, nameLength);
+      if (!TryDecodeName(entry.d_name, nameLength, out var name)) return DirectoryResponse(EILSEQ);
       var dot = name == "." || name == "..";
       if (dot && !capability.IncludeDots) continue;
       return DirectoryResponse(read: BenchWorld.DirectoryRead.create_DirectoryItem(
@@ -292,6 +296,8 @@ public static partial class IOExtern {
     public readonly int NativeFd;
     public readonly object Gate = new object();
     public bool Closed;
+    // The errno of a standard-stream write that committed nothing.
+    public int WriteFailure;
 
     public DescriptorCapability(int nativeFd) { NativeFd = nativeFd; }
   }
@@ -442,6 +448,9 @@ public static partial class IOExtern {
     public IntPtr DirPtr { get; }
     public string Path { get; }
     public bool IncludeDots { get; }
+    // A failed ReadDir leaves the model unchanged, so the next call has the same
+    // request and must get the same answer.
+    public int ReadFailure { get; set; }
 
     public DirEntry(IntPtr dirPtr, string path, bool includeDots) {
       DirPtr = dirPtr;
@@ -633,6 +642,8 @@ public static partial class IOExtern {
   private static readonly int ENAMETOOLONG = (int)Errno.ENAMETOOLONG;
   private static readonly int EOPNOTSUPP = (int)Errno.EOPNOTSUPP;
   private static readonly int EOVERFLOW = (int)Errno.EOVERFLOW;
+  private static readonly int EILSEQ = (int)Errno.EILSEQ;
+  private static readonly int EMFILE = (int)Errno.EMFILE;
   private const long SYS_CLOCK_GETTIME_LINUX_X86_64 = 228;
   private const ulong TCGETS_LINUX = 0x5401;
   private const int LINUX_KERNEL_TERMIOS_SIZE = 36;
@@ -808,6 +819,50 @@ public static partial class IOExtern {
   private const int TrustedTimeParserMaxOutputBytes = 512;
 
   private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+  // A file name or link target that is not valid UTF-8 has no string in the
+  // model. Replacing bytes would let two names become one, so the call that
+  // would return such a name fails with EILSEQ.
+  private static bool TryDecodeName(byte[] bytes, int length, out string name) {
+    try {
+      name = StrictUtf8.GetString(bytes, 0, length);
+      return true;
+    } catch (DecoderFallbackException) {
+      name = string.Empty;
+      return false;
+    }
+  }
+
+  private static bool TryDecodeCString(IntPtr pointer, out string text) {
+    var length = 0;
+    while (Marshal.ReadByte(pointer, length) != 0) length++;
+    var bytes = new byte[length];
+    Marshal.Copy(pointer, bytes, 0, length);
+    return TryDecodeName(bytes, length, out text);
+  }
+
+  // Directories that stay open must leave descriptors for the calls that open
+  // and close a file, or closing a directory would change the answer of a call
+  // whose request did not change. Legacy and live handles have their own limit:
+  // each request names the handles of its own kind.
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ResourceLimit {
+    public ulong Current;
+    public ulong Maximum;
+  }
+
+  [DllImport("libc", SetLastError = true)]
+  private static extern int getrlimit(int resource, out ResourceLimit limit);
+
+  private const int RLIMIT_NOFILE = 7;
+  private const ulong ReservedDescriptors = 128;
+  private static readonly int OpenDirectoryLimit = ReadOpenDirectoryLimit();
+
+  private static int ReadOpenDirectoryLimit() {
+    if (getrlimit(RLIMIT_NOFILE, out var limit) != 0) return 8;
+    var free = limit.Current > ReservedDescriptors ? limit.Current - ReservedDescriptors : 0;
+    return (int)Math.Clamp(free / 2, 8UL, int.MaxValue);
+  }
 
   private static string TrustedTimeParserPath() {
     var configured = Environment.GetEnvironmentVariable(TrustedTimeParserEnvironment);
@@ -1328,7 +1383,16 @@ public static partial class IOExtern {
         err = new BigInteger(EBADF);
         return;
       }
-      WriteAllToFdWithOutcome(capability.NativeFd, bytes, out written, out writeErr);
+      // A write that commits nothing leaves its request unchanged, so the same
+      // attempt must get the same answer, even after the command has freed space
+      // or a reader has drained a pipe: the stream stays failed.
+      if (bytes.Length > 0 && capability.WriteFailure != 0) {
+        written = 0;
+        writeErr = capability.WriteFailure;
+      } else {
+        WriteAllToFdWithOutcome(capability.NativeFd, bytes, out written, out writeErr);
+        if (writeErr != 0 && written == 0) capability.WriteFailure = writeErr;
+      }
     }
     committed = new BigInteger(written);
     err = new BigInteger(writeErr);
@@ -1408,7 +1472,11 @@ public static partial class IOExtern {
       return;
     }
     try {
-      value = Sequence<Dafny.Rune>.UnicodeFromString(Marshal.PtrToStringUTF8(pointer)!);
+      if (TryDecodeCString(pointer, out var text)) {
+        value = Sequence<Dafny.Rune>.UnicodeFromString(text);
+      } else {
+        err = new BigInteger(EILSEQ);
+      }
     } finally {
       free(pointer);
     }
@@ -1632,8 +1700,12 @@ public static partial class IOExtern {
       err = new BigInteger(nativeErr);
       return;
     }
+    if (!TryDecodeName(buffer, (int)length, out var text)) {
+      err = new BigInteger(EILSEQ);
+      return;
+    }
     ok = true;
-    target = Sequence<Dafny.Rune>.UnicodeFromString(Encoding.UTF8.GetString(buffer, 0, (int)length));
+    target = Sequence<Dafny.Rune>.UnicodeFromString(text);
   }
 
   public static void PathExists(ISequence<Dafny.Rune> path, bool followSymlink, out bool exists, out BigInteger err) {
@@ -2407,6 +2479,10 @@ public static partial class IOExtern {
     return true;
   }
 
+  private static bool TooManyOpenDirectories() {
+    lock (dirLock) { return Dirs.Count >= OpenDirectoryLimit; }
+  }
+
   private static BigInteger RegisterDirectory(IntPtr dirPtr, string path, bool includeDots) {
     lock (dirLock) {
       var id = nextDirHandle++;
@@ -2470,6 +2546,10 @@ public static partial class IOExtern {
       return;
     }
     if (!TryAtDirectoryFd(parent, pathStr, out var fd, out err)) return;
+    if (TooManyOpenDirectories()) {
+      err = new BigInteger(EMFILE);
+      return;
+    }
     var openedFd = openat(fd, pathStr, O_RDONLY | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC, 0);
     if (openedFd < 0) {
       err = new BigInteger(Marshal.GetLastWin32Error());
@@ -2500,6 +2580,10 @@ public static partial class IOExtern {
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
+      return;
+    }
+    if (TooManyOpenDirectories()) {
+      err = new BigInteger(EMFILE);
       return;
     }
     IntPtr dirPtr;
@@ -2618,7 +2702,10 @@ public static partial class IOExtern {
     }
     string canonicalPath;
     try {
-      canonicalPath = Marshal.PtrToStringAnsi(canonicalPointer) ?? string.Empty;
+      if (!TryDecodeCString(canonicalPointer, out canonicalPath)) {
+        err = new BigInteger(EILSEQ);
+        return;
+      }
     } finally {
       free(canonicalPointer);
     }
@@ -2644,6 +2731,10 @@ public static partial class IOExtern {
       err = new BigInteger(EINVAL);
       return;
     }
+    if (entry.ReadFailure != 0) {
+      err = new BigInteger(entry.ReadFailure);
+      return;
+    }
     var includeDots = entry.IncludeDots;
     IntPtr entryPtr;
     try {
@@ -2651,6 +2742,7 @@ public static partial class IOExtern {
       Marshal.SetLastSystemError(0);
       entryPtr = readdir(entry.DirPtr);
     } catch {
+      entry.ReadFailure = EIO;
       err = new BigInteger(EIO);
       return;
     }
@@ -2661,6 +2753,7 @@ public static partial class IOExtern {
         // EOF
         hasMore = false;
       } else {
+        entry.ReadFailure = errno;
         err = new BigInteger(errno);
       }
       return;
@@ -2672,7 +2765,11 @@ public static partial class IOExtern {
     while (nameLen < nameBytes.Length && nameBytes[nameLen] != 0) {
       nameLen++;
     }
-    var nameStr = Encoding.UTF8.GetString(nameBytes, 0, nameLen);
+    if (!TryDecodeName(nameBytes, nameLen, out var nameStr)) {
+      entry.ReadFailure = EILSEQ;
+      err = new BigInteger(EILSEQ);
+      return;
+    }
     // Skip "." and ".." entries
     if (!includeDots && (nameStr == "." || nameStr == "..")) {
       // Recursively read next entry
