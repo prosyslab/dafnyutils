@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/BasenameSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "BasenameCore.dfy"
 include "../Proof/BasenameProof.dfy"
-include "../Spec/BasenameSpec.dfy"
 
 module Basename {
   import BenchIO
-  import BP = BasenameProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import BasenameSchema
+  import CliTypes
+  import S = BasenameSchema
   import Core = BasenameCore
-  import BS = BasenameSpec
+  import Proof = BasenameProof
+  import Spec = BasenameSpec
 
-  class {:termination false} BasenameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<BasenameSchema.BasenameCmdRaw> {
-    constructor()
-    {
-    }
+  class BasenameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.BasenameCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,27 @@ module Basename {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := BasenameSchema.Schema();
+      schema := S.Schema();
     }
 
+    // GNU basename ends the options at the first operand.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := BasenameSchema.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: BasenameSchema.BasenameCmdRaw)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.BasenameCmdRaw)
     {
-      raw := BasenameSchema.Decode(parsed);
+      raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := BasenameSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<BasenameSchema.BasenameCmdRaw>)
-    {
-      plan := BasenameSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: BasenameSchema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures BS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      BP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

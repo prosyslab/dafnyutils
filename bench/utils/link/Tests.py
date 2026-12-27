@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -216,10 +218,31 @@ def test_version_matches_coreutils(executables: tuple[Path, Path], tmp_path: Pat
     assert_parity(executables, ["--version"], tmp_path)
 
 
+# Information that cannot be written ends in a write error with its reason.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["missing", "target"]])
+def test_failing_stdout_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/close-stdout.sh
+    assert_failing_stdout_matches_reference(*executables, UTILITY, args, tmp_path, failure)
+
+
 # An unknown long option produces GNU's option diagnostic.
 def test_invalid_option_matches_coreutils(executables: tuple[Path, Path], tmp_path: Path) -> None:
     # upstream: coreutils/tests/misc/usage_vs_getopt.sh
     assert_parity(executables, ["--thisoptiondoesnotexist"], tmp_path)
+
+
+# A long option that takes no value, and an abbreviation of one, are rejected as GNU does.
+@pytest.mark.parametrize(
+    "args", [["--h=1"], ["--version=x", "--help"], ["--=x"], ["--bogus=1", "a", "b"]]
+)
+def test_option_errors_match_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_parity(executables, args, tmp_path)
 
 
 # A non-ASCII short option preserves GNU getopt's first-byte diagnostic.

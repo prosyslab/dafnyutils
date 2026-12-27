@@ -97,22 +97,15 @@ that relation with the trusted stream-write outcomes, including partial emission
 
 ### Implementation
 
-[LinkCore.Prepare](../bench/utils/link/Impl/LinkCore.dfy#L78) handles information and
-operand errors, then makes one `CreateHardLink` call from the first pathname to
-the second. Success has no normal output. Failure formats the source, target, and
-native error into the prescribed diagnostic. `Flush` publishes the planned text
-and turns a stream error into failure as well.
+[`Prepare`](../bench/utils/link/Impl/LinkCore.dfy) handles information and operand errors, then makes one
+`CreateHardLink` call from the first pathname to the second. Success prints nothing. Failure puts the source,
+the target and the native error into the diagnostic.
 
 ### Proof idea
 
-[LinkSpec.LinkResult](../bench/utils/link/Spec/LinkSpec.dfy#L156) relates the initial and
-final filesystems by `CreateHardLinkSpec`. The utility proof therefore establishes
-that the correct operands reach the trusted hard-link operation and that its
-result selects the required diagnostic and exit status.
-[LinkProof.PreparedSummaryImpliesPreparedSpec](../bench/utils/link/Proof/LinkProof.dfy#L13)
-connects preparation to the declarative cases; its final bridge combines that fact
-with the emission relation. The filesystem operation's inode and link-count
-effects come from its IO contract.
+[`LinkResult`](../bench/utils/link/Spec/LinkSpec.dfy) relates the initial and final filesystems by
+`CreateHardLinkSpec`. The postcondition of the call gives this relation directly, and its error selects the
+diagnostic and the exit status. The operation's inode and link-count effects come from its IO contract.
 
 ## ln
 

@@ -13,6 +13,8 @@ from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
     GNULIB_DIRNAME_CLI_PATHS,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -319,12 +321,17 @@ def test_invalid_short_option_matches_coreutils() -> None:
         assert_same_result(ref, bench)
 
 
-def test_version_write_error_placeholder() -> None:
-    # Not ported yet: exact generated help/version text and write failures need
-    # stdout redirection or closed stdout support beyond the current runner.
+# Names and information that cannot be written end in a write error with its reason.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["a/b"], ["-a", "a/b", "c"], []])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
     # upstream: coreutils/tests/help/help-version.sh
     # upstream: coreutils/tests/misc/io-errors.sh
-    pytest.skip("requires stdout redirection or closed stdout support in the runner")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_BASENAME, BENCH_BASENAME_DLL, "basename", args, tmp_path, failure
+    )
 
 
 def test_help_precedence_ignores_later_parse_error() -> None:
@@ -370,7 +377,6 @@ def test_suffix_argument_consumption_precedes_version_recovery() -> None:
         assert_result_matches_reference(
             ref,
             bench,
-            stderr_mode="presence",
             ignore_stderr_when_exit_nonzero=False,
         )
 
@@ -385,7 +391,22 @@ def test_abbreviated_suffix_argument_consumption_precedes_version_recovery() -> 
         assert_result_matches_reference(
             ref,
             bench,
-            stderr_mode="presence",
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+# Usage errors match GNU. The options end at the first operand.
+@pytest.mark.parametrize(
+    "args",
+    [["--zero=1"], ["--suffix"], ["-s"], ["-ax"], ["--bogus", "--help"], ["name", "--bogus"]],
+)
+def test_option_errors_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_result_matches_reference(
+            run_system_basename(args, cwd),
+            run_bench_basename(args, cwd),
             ignore_stderr_when_exit_nonzero=False,
         )
 

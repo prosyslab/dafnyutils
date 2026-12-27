@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/CatSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "CatCore.dfy"
-include "../Spec/CatSpec.dfy"
 include "../Proof/CatProof.dfy"
 
 module Cat {
   import BenchIO
-  import CP = CatProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import CatSchema
-  import Exec = CatCore
-  import CS = CatSpec
+  import CliTypes
+  import S = CatSchema
+  import Core = CatCore
+  import Proof = CatProof
+  import Spec = CatSpec
 
-  class {:termination false} CatBenchmarkItem extends BenchItem.BenchmarkItemTwostate<CatSchema.CatCmdRaw> {
-    constructor()
-    {
-    }
+  class CatBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.CatCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,21 @@ module Cat {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := CatSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.CatCmdRaw)
     {
-      cfg := CatSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: CatSchema.CatCmdRaw)
-    {
-      raw := CatSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := CatSchema.CatFormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<CatSchema.CatCmdRaw>)
-    {
-      plan := CatSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: CatSchema.CatCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.CatCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures CS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Exec.RunCore(raw, io);
-      CP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

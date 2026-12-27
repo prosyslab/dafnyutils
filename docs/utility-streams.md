@@ -34,25 +34,18 @@ the input observation and command relations are composed.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/cat/Impl/CatCore.dfy) reads operands in order and concatenates
-the returned bytes, including data carried by read failures, while collecting
-diagnostics. It then renders that combined stream once. `ProcessBytesMethod`
-tracks the next line number, whether the current byte starts a line, and the
-blank-line streak. These determine numbering, blank-line squeezing, end markers,
-and visible representations of tabs and nonprinting bytes. Rendering after
-concatenation lets line state span operand boundaries.
+[`ReadInputs`](../bench/utils/cat/Impl/CatCore.dfy) reads all operands in order. `Render` walks once over the
+concatenated data and keeps the number of numbered lines, so line numbers and squeezed lines continue from one
+operand to the next. `RenderInputs` makes one part of the report for each operand: its data, then the
+diagnostic of a failed read. Without options that change the text, `Render` returns the data itself.
 
 ### Proof idea
 
-[`KeptAt`, `NumberedAt`, and `LineNumberRelation`](../bench/utils/cat/Spec/CatSpec.dfy)
-classify source positions directly: a numbered position receives one plus the
-number of earlier numbered positions. `RenderRelation` assigns a fragment to
-every byte and partitions the final output into exactly those fragments.
-[`RenderWitnessRefines`](../bench/utils/cat/Proof/CatProof.dfy) connects the rendering
-state to these position and cardinality properties. The input-trace refinement
-separately establishes operand order, returned data, diagnostics, and stdin
-consumption; together they establish `RunRelation`, including output retained when
-an input fails.
+[`PrintedByte`](../bench/utils/cat/Spec/CatSpec.dfy) says what is printed for one byte position of the whole
+input: nothing for a squeezed line, a line number before a numbered line, and the visible form of the byte. The
+line number is the number of numbered positions up to this one. The proof keeps this set in the loop invariant
+([`NumberedBeforeNext`](../bench/utils/cat/Proof/CatProof.dfy)) and shows that the texts around operand `i`
+add up to the whole input (`DataAround`).
 
 ## comm
 

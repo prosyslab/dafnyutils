@@ -10,24 +10,16 @@ Unless stated otherwise, a stream write failure makes the final status 1.
 
 ### Implementation
 
-[`ComputeBasenameValue`](../bench/utils/basename/Impl/BasenameCore.dfy) scans backward
-past trailing slashes, then backward to the preceding slash. Empty input gives
-an empty basename; an all-slash path gives `/`.
-`RemoveSuffixIfNeeded` removes a matching, nonempty suffix only when something
-would remain. `BuildRunOutput` selects single-operand or multiple-operand
-processing and appends newline or NUL separators. Missing operands and excess
-operands in single-name mode produce diagnostics and status 1; normal output
-has status 0 before emission.
+[`LastComponent`](../bench/utils/basename/Impl/BasenameCore.dfy) scans backward past trailing slashes, then
+backward to the preceding slash. Empty input gives an empty basename; an all-slash path gives `/`. `Prepare`
+removes the suffix if something remains and makes one part of the report for each operand. Missing operands and
+excess operands in single-name mode produce diagnostics and status 1.
 
 ### Proof idea
 
-[`BasenameRelation` and `SuffixRemovalRelation`](../bench/utils/basename/Spec/BasenameSpec.dfy)
-describe the maximal slash-free final component and permitted suffix removal.
-The proof converts the scan's index bounds into that path decomposition.
-[`RenderSummaryGivesRelation`](../bench/utils/basename/Proof/BasenameProof.dfy) then
-constructs pieces and output boundaries: each operand contributes exactly its
-basename and separator, in order. `RunOutputSummaryGivesRelation` combines this
-with command selection and the error branches.
+[`BasenameRelation`](../bench/core/PathNames.dfy) says that the path is a parent, the name and slashes.
+The loop invariants of `LastComponent` give that split, so no lemma is needed.
+[`OperandPart`](../bench/utils/basename/Spec/BasenameSpec.dfy) adds the suffix rule and the separator.
 
 ## date
 

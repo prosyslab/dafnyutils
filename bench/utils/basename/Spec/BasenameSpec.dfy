@@ -1,143 +1,20 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/StringEscaping.dfy"
 include "BasenameSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/PathNames.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module BasenameSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Utf8 = Utf8Semantics
   import BenchIO
-  import BenchWorld
-  import Schema = BasenameSchema
-  import SE = StringEscaping
+  import CliText
+  import PathNames
+  import StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BasenameSchema
+  import opened BenchWorld
+  import opened Emission
 
-  function IsSlash(ch: char): bool
-  {
-    ch == '/'
-  }
-
-  function OutputSeparator(cmd: Schema.BasenameCmd): string
-  {
-    if cmd.zeroTerminated then ['\0'] else "\n"
-  }
-
-  predicate SlashFree(text: string)
-  {
-    '/' !in text
-  }
-
-  predicate SlashesOnly(text: string)
-  {
-    forall i :: 0 <= i < |text| ==> IsSlash(text[i])
-  }
-
-  ghost predicate MaximalSlashFreeSuffix(text: string, suffix: string)
-  {
-    0 < |suffix| <= |text| &&
-    text[|text| - |suffix|..] == suffix &&
-    SlashFree(suffix) &&
-    (|suffix| == |text| || IsSlash(text[|text| - |suffix| - 1]))
-  }
-
-  ghost predicate BasenameRelation(path: string, base: string)
-  {
-    if |path| == 0 then
-      base == ""
-    else if SlashesOnly(path) then
-      base == "/"
-    else
-      exists trimmed: string, trailing: string ::
-        path == trimmed + trailing &&
-        SlashesOnly(trailing) &&
-        0 < |trimmed| &&
-        !IsSlash(trimmed[|trimmed| - 1]) &&
-        MaximalSlashFreeSuffix(trimmed, base)
-  }
-
-  ghost predicate SuffixRemovalRelation(
-    base: string, suffixText: string, hasSuffix: bool, value: string
-  )
-  {
-    if hasSuffix &&
-       0 < |suffixText| < |base| &&
-       base[|base| - |suffixText|..] == suffixText then
-      value == base[..|base| - |suffixText|]
-    else
-      value == base
-  }
-
-  ghost predicate BasenamePieceRelation(
-    path: string, suffixText: string, hasSuffix: bool, value: string
-  )
-  {
-    exists base: string ::
-      BasenameRelation(path, base) &&
-      SuffixRemovalRelation(base, suffixText, hasSuffix, value)
-  }
-
-  ghost predicate OperandOutputPartition(
-    paths: seq<string>,
-    suffixText: string,
-    hasSuffix: bool,
-    sep: string,
-    out: string,
-    pieces: seq<string>,
-    cuts: seq<nat>
-  )
-  {
-    |pieces| == |paths| &&
-    |cuts| == |paths| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|paths|] == |out| &&
-    (forall i {:trigger cuts[i + 1]} :: 0 <= i < |paths| ==>
-                                          cuts[i] <= cuts[i + 1] <= |out|) &&
-    (forall i {:trigger out[cuts[i]..cuts[i + 1]]} ::
-       0 <= i < |paths| &&
-       cuts[i] <= cuts[i + 1] <= |out| ==>
-         BasenamePieceRelation(paths[i], suffixText, hasSuffix, pieces[i]) &&
-         out[cuts[i]..cuts[i + 1]] == pieces[i] + sep)
-  }
-
-  ghost predicate OperandOutputRelation(
-    paths: seq<string>,
-    suffixText: string,
-    hasSuffix: bool,
-    sep: string,
-    out: string
-  )
-  {
-    exists pieces: seq<string>, cuts: seq<nat> ::
-      OperandOutputPartition(
-        paths, suffixText, hasSuffix, sep, out, pieces, cuts
-      )
-  }
-
-  ghost predicate CommandOutputRelation(cmd: Schema.BasenameCmd, out: string)
-  {
-    var sep := OutputSeparator(cmd);
-    if |cmd.operands| == 0 then
-      out == ""
-    else if cmd.multiple then
-      match cmd.suffix
-      case Some(s) =>
-        OperandOutputRelation(cmd.operands, s, true, sep, out)
-      case None =>
-        OperandOutputRelation(cmd.operands, "", false, sep, out)
-    else if |cmd.operands| == 2 then
-      exists piece: string ::
-        BasenamePieceRelation(cmd.operands[0], cmd.operands[1], true, piece) &&
-        out == piece + sep
-    else
-      exists piece: string ::
-        BasenamePieceRelation(cmd.operands[0], "", false, piece) &&
-        out == piece + sep
-  }
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: basename NAME [SUFFIX]\n"
     + "  or:  basename OPTION... NAME...\n"
@@ -170,7 +47,7 @@ module BasenameSpec {
     + "or available locally via: info '(coreutils) basename invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "basename (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -181,111 +58,54 @@ module BasenameSpec {
     + "Written by David MacKenzie.\n"
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  function MissingOperandText(): Bytes
   {
-    "basename: missing operand\nTry 'basename --help' for more information.\n"
+    "basename: missing operand\n" + CliText.TryHelpText("basename")
   }
 
-  function ExtraOperandPrefix(): BenchWorld.Bytes
+  function ExtraOperandText(operand: string): Bytes
   {
-    "basename: extra operand "
+    "basename: extra operand " + StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" +
+    CliText.TryHelpText("basename")
   }
 
-  function ExtraOperandSuffix(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("basename: write error", 1, AtExit)
+
+  // `suffix` is removed from the end of `name`, unless nothing would remain.
+  function WithoutSuffix(name: string, suffix: string): string
   {
-    "\nTry 'basename --help' for more information.\n"
+    if |suffix| < |name| && name[|name| - |suffix|..] == suffix then name[..|name| - |suffix|] else name
   }
 
-  function ExtraOperandMessageSpec(op: string): BenchWorld.Bytes
+  // What is printed for one operand.
+  ghost predicate OperandPart(path: string, suffix: string, terminator: string, part: Part)
   {
-    ExtraOperandPrefix() + SE.SpecLocaleQuoteBytes(Utf8.Encode(op)) + ExtraOperandSuffix()
+    exists base: string ::
+      PathNames.BasenameRelation(path, base) &&
+      part == Out(Utf8.Encode(WithoutSuffix(base, suffix) + terminator))
   }
 
-  twostate predicate PreparedSpec(raw: Schema.BasenameCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
+  ghost predicate PreparedSpec(raw: BasenameCmdRaw, report: Report)
   {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp then
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if |cmd.operands| == 0 then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + MissingOperandMessageSpec() &&
-      exit == 1
-    else if !cmd.multiple && |cmd.operands| > 2 then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + ExtraOperandMessageSpec(cmd.operands[2]) &&
-      exit == 1
-    else
-      plannedStderr == old(io.stderr()) &&
-      exit == 0 &&
-      exists out: string ::
-        CommandOutputRelation(cmd, out) &&
-        plannedStdout == old(io.stdout()) + Utf8.Encode(out)
+    var operands := raw.operands;
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if operands == [] then report == Rejected(MissingOperandText(), 1)
+      else if !raw.multiple && |operands| > 2 then report == Rejected(ExtraOperandText(operands[2]), 1)
+      else
+        // Without -a and -s, the second operand is the suffix.
+        var paths, suffix := if raw.multiple then operands else operands[..1],
+                             if raw.multiple then raw.suffix else if |operands| == 2 then operands[1] else "";
+        report.exit == 0 && |report.parts| == |paths| &&
+        forall i | 0 <= i < |paths| ::
+          OperandPart(paths[i], suffix, if raw.zeroTerminated then "\0" else "\n", report.parts[i])
   }
 
-  function Emits(raw: Schema.BasenameCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorText(message: string): string
-  {
-    "basename: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.BasenameCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: BasenameCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.BasenameCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

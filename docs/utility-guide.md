@@ -20,7 +20,7 @@ Each utility has three main responsibilities:
   inside Core; others use a separate bridge lemma.
 
 The public entry point in `<Utility>.dfy` must directly ensure `Spec(raw, io,
-exit)`. A helper's `CoreSummary` is an intermediate result, not a replacement
+exit)`. The report that Core returns is an intermediate result, not a replacement
 for this final obligation. For a concrete example, read
 [`Head.HeadBenchmarkItem.RunCore`](../bench/utils/head/Impl/Head.dfy), then
 [`HeadCore`](../bench/utils/head/Impl/HeadCore.dfy),

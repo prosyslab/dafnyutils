@@ -11,7 +11,8 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
-    assert_requested_message_behavior,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -500,29 +501,49 @@ def test_same_input_output_descriptor_placeholder() -> None:
     pytest.skip("requires direct file descriptor redirection support")
 
 
-def test_help_version_dev_full_placeholder() -> None:
-    # Not ported yet: exact generated help/version text and /dev/full write-
-    # failure checks need stdout redirection beyond the current runner.
+# --help and --version print the exact GNU text.
+@pytest.mark.parametrize("option", ["--help", "--version"])
+def test_information_matches_coreutils(tmp_path: Path, option: str) -> None:
     # upstream: coreutils/tests/help/help-version.sh
-    pytest.skip("requires stdout redirection support")
+    assert run_bench_cat([option], tmp_path) == run_system_cat([option], tmp_path)
 
 
-# Version output preserves the exact GNU C-locale authorship bytes and exit behavior.
-def test_version_bytes_match_coreutils(tmp_path: Path) -> None:
-    # upstream: none - repository-local GNU parity regression
-    assert run_bench_cat(["--version"], tmp_path) == run_system_cat(["--version"], tmp_path)
-
-
-def test_help_and_version_exit_successfully() -> None:
+# The run ends at the first output that a full device rejects, so later errors are not reported.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help"],
+        ["--version"],
+        ["file"],
+        ["-n", "file"],
+        ["missing"],
+        ["missing", "file", "missing2"],
+        ["empty", "missing", "file"],
+        ["file", "missing"],
+    ],
+)
+def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
     # upstream: coreutils/tests/help/help-version.sh
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        cwd = Path(tmp_dir)
-        # Exact help/version text is unnecessary here.
-        # We only care that both commands surface the requested output behavior.
-        for args in (["--help"], ["--version"]):
-            ref = run_system_cat(args, cwd)
-            bench = run_bench_cat(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "file").write_bytes(b"one\ntwo\n")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_CAT, BENCH_CAT_DLL, "cat", args, tmp_path, StdoutFailure.FULL
+    )
+
+
+# Usage errors match GNU. An ambiguous name lists the long options in the order of GNU's table.
+@pytest.mark.parametrize(
+    "args",
+    [["--show"], ["--number-"], ["--n"], ["--show-ends=1"], ["-x"], ["-n", "--bogus", "--help"]],
+)
+def test_option_errors_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_result_matches_reference(
+        run_system_cat(args, tmp_path),
+        run_bench_cat(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
 
 
 @pytest.mark.dafny_verify
