@@ -64,7 +64,7 @@ public static partial class IOExtern {
   }
 
   public static BenchWorld._IDirectoryResponse DirectoryCurrentStatus() {
-    GetFileStatus(Sequence<Dafny.Rune>.UnicodeFromString("."), true,
+    GetFileStatusAtCwd(Sequence<Dafny.Rune>.UnicodeFromString("."), true,
       out var ok, out var status, out var err);
     return DirectoryResponse((int)err, status: status);
   }
@@ -233,7 +233,7 @@ public static partial class IOExtern {
   }
 
   public static BenchWorld._IDirectoryResponse DirectoryEntryLstat(ISequence<Dafny.Rune> name) {
-    GetFileStatus(name, false, out var ok, out var status, out var err);
+    GetFileStatusAtCwd(name, false, out var ok, out var status, out var err);
     return DirectoryResponse((int)err, status: status);
   }
 
@@ -1235,6 +1235,7 @@ public static partial class IOExtern {
     content = Sequence<Dafny.Rune>.Empty;
     err = BigInteger.Zero;
     stage = BenchWorld.FileReadStage.create_OpenFailed();
+    if (RefusesOperand(path, true, out err)) return;
     var pathStr = path?.ToVerbatimString(false) ?? string.Empty;
     if (string.IsNullOrEmpty(pathStr) || !IsAbiPath(pathStr)) {
       err = new BigInteger(string.IsNullOrEmpty(pathStr) ? ENOENT : EINVAL);
@@ -1611,6 +1612,13 @@ public static partial class IOExtern {
   public static void ReadLinkTarget(ISequence<Dafny.Rune> path, out bool ok, out ISequence<Dafny.Rune> target, out BigInteger err) {
     ok = false;
     target = Sequence<Dafny.Rune>.Empty;
+    if (RefusesOperand(path, false, out err)) return;
+    ReadLinkTargetAtCwd(path, out ok, out target, out err);
+  }
+
+  public static void ReadLinkTargetAtCwd(ISequence<Dafny.Rune> path, out bool ok, out ISequence<Dafny.Rune> target, out BigInteger err) {
+    ok = false;
+    target = Sequence<Dafny.Rune>.Empty;
     err = new BigInteger(0);
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
@@ -1631,6 +1639,7 @@ public static partial class IOExtern {
   public static void PathExists(ISequence<Dafny.Rune> path, bool followSymlink, out bool exists, out BigInteger err) {
     exists = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -1653,6 +1662,7 @@ public static partial class IOExtern {
   ) {
     ok = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -1743,6 +1753,7 @@ public static partial class IOExtern {
     ok = false;
     mode = 0;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -1761,6 +1772,7 @@ public static partial class IOExtern {
     ok = false;
     isSymlink = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -1777,6 +1789,7 @@ public static partial class IOExtern {
 
   public static void CreateFile(ISequence<Dafny.Rune> path, out bool ok, out BigInteger err) {
     ok = false;
+    if (RefusesOperand(path, false, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     var fd = open(pathStr, O_WRONLY | O_CREAT | O_NONBLOCK | O_NOCTTY, DefaultCreateMode);
     if (fd < 0) {
@@ -1813,6 +1826,7 @@ public static partial class IOExtern {
     ok = false;
     committed = BigInteger.Zero;
     stage = BenchWorld.FileWriteStage.create_WriteOpenFailed();
+    if (RefusesOperand(path, false, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     var text = data?.ToVerbatimString(false) ?? string.Empty;
     var bytes = Encoding.Latin1.GetBytes(text);
@@ -1843,6 +1857,7 @@ public static partial class IOExtern {
   public static void CreateSymlink(ISequence<Dafny.Rune> path, ISequence<Dafny.Rune> target, out bool ok, out BigInteger err) {
     ok = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, false, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (!TryPublicPath(target, out var targetStr, out err, allowEmpty: true)) return;
     var rc = symlink(targetStr, pathStr);
@@ -1855,6 +1870,18 @@ public static partial class IOExtern {
   }
 
   public static void GetFileStatus(
+      ISequence<Dafny.Rune> path,
+      bool followSymlink,
+      out bool ok,
+      out BenchWorld._IFileStatus status,
+      out BigInteger err) {
+    ok = false;
+    status = BenchWorld.FileStatus.Default();
+    if (RefusesOperand(path, true, out err)) return;
+    GetFileStatusAtCwd(path, followSymlink, out ok, out status, out err);
+  }
+
+  public static void GetFileStatusAtCwd(
       ISequence<Dafny.Rune> path,
       bool followSymlink,
       out bool ok,
@@ -1990,6 +2017,7 @@ public static partial class IOExtern {
   public static void DeletePath(ISequence<Dafny.Rune> path, out bool ok, out BigInteger err) {
     ok = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, false, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -2016,6 +2044,46 @@ public static partial class IOExtern {
     return true;
   }
 
+  // A path call resolves a relative operand from a named working directory, or
+  // leaves removed directories with ".." (InodeFileSystemData in World.dfy). The
+  // model has no path for a removed directory and claims nothing about a working
+  // directory that is unreachable, so the adapter answers those operands itself
+  // with ENOENT. `opensDirectory` marks calls that can succeed on a directory;
+  // the other calls fail on a removed directory with the errno of the kernel.
+  // Descriptor-relative calls on the live directory do not come through here.
+  private static bool RefusesOperand(
+      ISequence<Dafny.Rune> path, bool opensDirectory, out BigInteger err) {
+    err = BigInteger.Zero;
+    var text = path?.ToVerbatimString(false) ?? string.Empty;
+    if (text.Length == 0 || text[0] == '/' || !IsAbiPath(text)) return false;
+    if (!WorkingDirectoryIsUnreachable()
+        && !(opensDirectory && NamesRemovedDirectory(text))) return false;
+    err = new BigInteger(ENOENT);
+    return true;
+  }
+
+  // getcwd fails with ENOENT for a removed directory and for one that still
+  // exists outside the root, for example in a detached mount.
+  private static bool WorkingDirectoryIsUnreachable() {
+    var pointer = getcwd(IntPtr.Zero, UIntPtr.Zero);
+    if (pointer != IntPtr.Zero) {
+      free(pointer);
+      return false;
+    }
+    if (Marshal.GetLastPInvokeError() != ENOENT) return false;
+    return !(TryStatPath(".", true, out var status, out _) && status.st_nlink == 0);
+  }
+
+  // Only "." and ".." can end at a removed directory: it has no other entry.
+  // A removed directory has the link count 0.
+  private static bool NamesRemovedDirectory(string path) {
+    foreach (var part in path.Split('/')) {
+      if (part.Length != 0 && part != "." && part != "..") return false;
+    }
+    return TryStatPath(path, true, out var status, out _)
+      && StatIsDirectory(status) && status.st_nlink == 0;
+  }
+
   private static void BoolResultFromNative(int result, out bool ok, out BigInteger err) {
     ok = result == 0;
     var nativeErr = ok ? 0 : Marshal.GetLastPInvokeError();
@@ -2024,6 +2092,10 @@ public static partial class IOExtern {
 
   public static void CreateDirectory(
       ISequence<Dafny.Rune> path, uint mode, out bool ok, out BigInteger err) {
+    if (RefusesOperand(path, false, out err)) {
+      ok = false;
+      return;
+    }
     if (!TryPublicPath(path, out var pathText, out err)) {
       ok = false;
       return;
@@ -2033,6 +2105,10 @@ public static partial class IOExtern {
 
   public static void RemoveDirectory(
       ISequence<Dafny.Rune> path, out bool ok, out BigInteger err) {
+    if (RefusesOperand(path, false, out err)) {
+      ok = false;
+      return;
+    }
     if (!TryPublicPath(path, out var pathText, out err)) {
       ok = false;
       return;
@@ -2046,6 +2122,10 @@ public static partial class IOExtern {
       bool followSource,
       out bool ok,
       out BigInteger err) {
+    if (RefusesOperand(source, false, out err) || RefusesOperand(target, false, out err)) {
+      ok = false;
+      return;
+    }
     // Let native link select errno when an empty operand competes with another path error.
     if (!TryPublicPath(source, out var sourceText, out err, allowEmpty: true) ||
         !TryPublicPath(target, out var targetText, out err, allowEmpty: true)) {
@@ -2059,6 +2139,10 @@ public static partial class IOExtern {
 
   public static void UnlinkPath(
       ISequence<Dafny.Rune> path, out bool ok, out BigInteger err) {
+    if (RefusesOperand(path, false, out err)) {
+      ok = false;
+      return;
+    }
     if (!TryPublicPath(path, out var pathText, out err)) {
       ok = false;
       return;
@@ -2071,6 +2155,10 @@ public static partial class IOExtern {
       BigInteger size,
       out bool ok,
       out BigInteger err) {
+    if (RefusesOperand(path, false, out err)) {
+      ok = false;
+      return;
+    }
     if (!TryPublicPath(path, out var pathText, out err) ||
         size < BigInteger.Zero || size > new BigInteger(long.MaxValue)) {
       ok = false;
@@ -2088,6 +2176,10 @@ public static partial class IOExtern {
       BigInteger minor,
       out bool ok,
       out BigInteger err) {
+    if (RefusesOperand(path, false, out err)) {
+      ok = false;
+      return;
+    }
     if (!TryPublicPath(path, out var pathText, out err) ||
         major < BigInteger.Zero || major > new BigInteger(uint.MaxValue) ||
         minor < BigInteger.Zero || minor > new BigInteger(uint.MaxValue)) {
@@ -2150,6 +2242,10 @@ public static partial class IOExtern {
       syncAll();
       ok = true;
       err = BigInteger.Zero;
+      return;
+    }
+    if (RefusesOperand(target.dtor_path, true, out err)) {
+      ok = false;
       return;
     }
     if (mode.is_SyncAllFilesystems ||
@@ -2266,6 +2362,12 @@ public static partial class IOExtern {
   }
 
   public static void SetFileMode(ISequence<Dafny.Rune> path, bool followSymlink, uint mode, out bool ok, out BigInteger err) {
+    ok = false;
+    if (RefusesOperand(path, true, out err)) return;
+    SetFileModeAtCwd(path, followSymlink, mode, out ok, out err);
+  }
+
+  public static void SetFileModeAtCwd(ISequence<Dafny.Rune> path, bool followSymlink, uint mode, out bool ok, out BigInteger err) {
     ok = false;
     err = new BigInteger(0);
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
@@ -2394,6 +2496,7 @@ public static partial class IOExtern {
     ok = false;
     handle = new BigInteger(0);
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -2500,6 +2603,7 @@ public static partial class IOExtern {
     ok = false;
     resolvedPath = Sequence<Dafny.Rune>.Empty;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -2632,6 +2736,7 @@ public static partial class IOExtern {
     ok = false;
     isDir = false;
     err = new BigInteger(0);
+    if (RefusesOperand(path, true, out err)) return;
     if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
     if (string.IsNullOrEmpty(pathStr)) {
       err = new BigInteger(ENOENT);
@@ -2647,6 +2752,7 @@ public static partial class IOExtern {
 
   public static void RenamePath(ISequence<Dafny.Rune> source, ISequence<Dafny.Rune> target, out bool ok, out BigInteger err) {
     ok = false;
+    if (RefusesOperand(source, false, out err) || RefusesOperand(target, false, out err)) return;
     if (!TryPublicPath(source, out var sourceStr, out err, allowEmpty: true) ||
         !TryPublicPath(target, out var targetStr, out err, allowEmpty: true)) return;
     var rc = rename(sourceStr, targetStr);
@@ -2680,6 +2786,11 @@ namespace BenchIO {
 
     public Results._IResult<Dafny.ISequence<Dafny.Rune>, BenchWorld._IIOError> ReadLink(ISequence<Dafny.Rune> path) {
       IOExtern.ReadLinkTarget(path, out var ok, out var target, out var errCode);
+      return ReadLinkResult(ok, target, errCode);
+    }
+
+    private static Results._IResult<Dafny.ISequence<Dafny.Rune>, BenchWorld._IIOError> ReadLinkResult(
+        bool ok, ISequence<Dafny.Rune> target, BigInteger errCode) {
       if (ok) {
         return Results.Result<Dafny.ISequence<Dafny.Rune>, BenchWorld._IIOError>.create_Ok(target);
       }
@@ -2885,7 +2996,8 @@ namespace BenchIO {
     }
 
     public Results._IResult<Dafny.ISequence<Dafny.Rune>, BenchWorld._IIOError> ReadLinkAtCwd(Dafny.ISequence<Dafny.Rune> path) {
-      return ReadLink(path);
+      IOExtern.ReadLinkTargetAtCwd(path, out var ok, out var target, out var errCode);
+      return ReadLinkResult(ok, target, errCode);
     }
 
     private void NativeGetFileStatusAtDir(BigInteger parent, Dafny.ISequence<Dafny.Rune> path, bool followSymlink, out bool ok, out BenchWorld._IFileStatus status, out BigInteger err) {
@@ -2909,11 +3021,11 @@ namespace BenchIO {
     }
 
     private void NativeGetFileStatusAtCwd(Dafny.ISequence<Dafny.Rune> path, bool followSymlink, out bool ok, out BenchWorld._IFileStatus status, out BigInteger err) {
-      IOExtern.GetFileStatus(path, followSymlink, out ok, out status, out err);
+      IOExtern.GetFileStatusAtCwd(path, followSymlink, out ok, out status, out err);
     }
 
     private void NativeSetFileModeAtCwd(Dafny.ISequence<Dafny.Rune> path, bool followSymlink, uint mode, out bool ok, out BigInteger err) {
-      IOExtern.SetFileMode(path, followSymlink, mode, out ok, out err);
+      IOExtern.SetFileModeAtCwd(path, followSymlink, mode, out ok, out err);
     }
 
     private void NativeOpenDirAtCwd(Dafny.ISequence<Dafny.Rune> path, bool includeDots, out bool ok, out BigInteger handle, out BigInteger err) {

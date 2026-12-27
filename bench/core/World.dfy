@@ -386,6 +386,7 @@ module BenchWorld {
   {
     before.namespace == after.namespace &&
     before.cwd == after.cwd &&
+    before.removedChain == after.removedChain &&
     before.inodes.Keys == after.inodes.Keys &&
     forall id | id in before.inodes.Keys ::
       before.inodes[id].hostKey == after.inodes[id].hostKey &&
@@ -419,6 +420,7 @@ module BenchWorld {
   {
     before.namespace == after.namespace &&
     before.cwd == after.cwd &&
+    before.removedChain == after.removedChain &&
     before.inodes.Keys == after.inodes.Keys &&
     forall id | id in before.inodes.Keys ::
       before.inodes[id].hostKey == after.inodes[id].hostKey &&
@@ -837,12 +839,21 @@ module BenchWorld {
     children: map<string, InodeTree>
   )
 
+  // Where a relative operand continues when the working directory has no name:
+  // `levels` removed directories lie between it and `survivor`, the first
+  // directory above them that still has a name. levels == 0 stands for a
+  // directory about which the model claims nothing; the adapter rejects every
+  // relative operand of an unreachable working directory.
+  datatype RemovedDirectoryChain = RemovedDirectoryChain(survivor: Path, levels: nat)
+
   // `cwd` is the absolute, normalized path of the process working directory.
   // It is "" when that directory has no name, for example after its removal.
+  // `removedChain` has a meaning only while `cwd` is "".
   datatype InodeFileSystemData = InodeFileSystemData(
     namespace: InodeTree,
     inodes: map<InodeId, InodeRecord>,
-    cwd: Path
+    cwd: Path,
+    removedChain: RemovedDirectoryChain
   )
 
   // The absolute spelling of a path operand. A relative operand starts at the
@@ -878,6 +889,27 @@ module BenchWorld {
   function RemainingWorkingDirectory(cwd: Path, removed: seq<string>): Path
   {
     if PathSegments(cwd) == removed then "" else cwd
+  }
+
+  // Removing the working directory, or the survivor above it, makes the chain of
+  // removed directories one longer. ".." of a removed directory stays its old parent.
+  function RemainingRemovedChain(
+    cwd: Path, chain: RemovedDirectoryChain, removed: seq<string>
+  ): RemovedDirectoryChain
+  {
+    if cwd != "" && PathSegments(cwd) == removed then
+      RemovedDirectoryChain(ParentPath(cwd), 1)
+    else if cwd == "" && chain.levels > 0 && PathSegments(chain.survivor) == removed then
+      RemovedDirectoryChain(ParentPath(chain.survivor), chain.levels + 1)
+    else
+      chain
+  }
+
+  function RenamedRemovedChain(
+    chain: RemovedDirectoryChain, source: seq<string>, target: seq<string>
+  ): RemovedDirectoryChain
+  {
+    chain.(survivor := RenamedWorkingDirectory(chain.survivor, source, target))
   }
 
   function InodeTreeId(tree: InodeTree): InodeId
@@ -1012,7 +1044,8 @@ module BenchWorld {
             ),
             DirectoryKind
           )],
-      "/"
+      "/",
+      RemovedDirectoryChain("", 0)
     )
   }
 
@@ -1317,7 +1350,8 @@ module BenchWorld {
       fs.inodes[id := FreshInodeRecord(
         key, node, ownership, storage
       )],
-      fs.cwd
+      fs.cwd,
+      fs.removedChain
     )
   }
 
@@ -1386,7 +1420,8 @@ module BenchWorld {
         else
           fs.inodes[id := InodeRecordAfterUnlink(fs.inodes[id])];
       InodeFileSystemData(
-        namespace, inodes, RemainingWorkingDirectory(fs.cwd, segments)
+        namespace, inodes, RemainingWorkingDirectory(fs.cwd, segments),
+        RemainingRemovedChain(fs.cwd, fs.removedChain, segments)
       )
   }
 
@@ -1485,6 +1520,9 @@ module BenchWorld {
                     withoutTarget.inodes,
                     RenamedWorkingDirectory(
                       withoutTarget.cwd, sourceSegments, targetSegments
+                    ),
+                    RenamedRemovedChain(
+                      withoutTarget.removedChain, sourceSegments, targetSegments
                     )
                   )
   }

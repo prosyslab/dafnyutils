@@ -41,6 +41,7 @@ module IOContract {
     reveals CreateSymlinkFailureErrFields, CreateSymlinkContractFields, CreateSymlinkWithCredentialsContractFields, DeletePathFailureErrFields, DeletePathContractFields
     reveals DeletePathWithChangeTimeContractFields, AppliedModeFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields, SetTimesTargetOk
     reveals ObservedAppliedModeFields, AppliedModeResultFields, CwdAppliedModeFields
+    reveals SegmentsAboveRemovedFields, WalkRootFields, WalkSegmentsFields, PositionRemovedChainFields
     reveals ValidTimestampNanoseconds, TimestampUpdateMatchesFields, ObservedFileTimesResultFields, FileTimesResultFields, FileTimeStatusFields, TrustedSetFileTimesContractFields
     reveals TimestampUpdateValidFields, StdoutTimestampUpdateFields, SetStdoutTimesContractFields, ValidLeafName, EntryForNode
     reveals InodeTreeChildNodeFields, DirectoryEntriesForTreeFields, DirectoryEntriesForPathFields, DirectoryEntriesIncludingDotsForPathFields, OpenDirOutcomeFields
@@ -567,6 +568,37 @@ module IOContract {
     |path| > 0 && path[|path| - 1] == '/'
   }
 
+  // The segments left after leaving a chain of `levels` removed directories.
+  // "." stays, ".." leaves one level, and a removed directory has no other name.
+  // An operand that ends inside the chain names a removed directory, for which
+  // the model has no path; the adapter rejects such an operand with ENOENT.
+  ghost function SegmentsAboveRemovedFields(segments: seq<string>, levels: nat): IOResult<seq<string>>
+    requires levels > 0
+    decreases |segments|
+  {
+    if |segments| == 0 then Result.Err(NoSuchFile)
+    else if segments[0] == "." then SegmentsAboveRemovedFields(segments[1..], levels)
+    else if segments[0] != ".." then Result.Err(NoSuchFile)
+    else if levels == 1 then Result.Ok(segments[1..])
+    else SegmentsAboveRemovedFields(segments[1..], levels - 1)
+  }
+
+  // The directory from which the walk of an operand starts, and the segments it
+  // still has to walk from there.
+  ghost function WalkRootFields(fs: FileSystem, path: Path): Path
+  {
+    if IsAbsolutePath(path) then "/"
+    else if fs.cwd != "" then fs.cwd
+    else fs.removedChain.survivor
+  }
+
+  ghost function WalkSegmentsFields(fs: FileSystem, path: Path, segments: seq<string>): IOResult<seq<string>>
+  {
+    if IsAbsolutePath(path) || fs.cwd != "" then Result.Ok(segments)
+    else if fs.removedChain.levels == 0 then Result.Err(NoSuchFile)
+    else SegmentsAboveRemovedFields(segments, fs.removedChain.levels)
+  }
+
   ghost function ResolvePathThroughSymlinkComponentsWithVisitedFields(
     fs: FileSystem,
     path: Path,
@@ -579,17 +611,20 @@ module IOContract {
     if fuel == 0 then
       Result.Err(InvalidPath)
     else
-      ResolveRawSymlinkSegmentsFields(
-        fs,
-        RawPathSegmentsFields(path),
-        0,
-        if IsAbsolutePath(path) then "/" else fs.cwd,
-        seen,
-        fuel,
-        followTerminalSymlink,
-        false,
-        HasTrailingSlash(path)
-      )
+      match WalkSegmentsFields(fs, path, RawPathSegmentsFields(path))
+      case Err(error) => Result.Err(error)
+      case Ok(segments) =>
+        ResolveRawSymlinkSegmentsFields(
+          fs,
+          segments,
+          0,
+          WalkRootFields(fs, path),
+          seen,
+          fuel,
+          followTerminalSymlink,
+          false,
+          HasTrailingSlash(path)
+        )
   }
 
   function RawPathSegmentsFields(path: Path): seq<string>
@@ -1212,40 +1247,31 @@ module IOContract {
     assert SYMLINK_MAX_DEPTH > 0 by {
       reveal SYMLINK_MAX_DEPTH;
     }
-    assert ResolveRawSymlinkSegmentsFields(
-        before,
-        RawPathSegmentsFields(path),
-        0,
-        if IsAbsolutePath(path) then "/" else before.cwd,
-        {},
-        SYMLINK_MAX_DEPTH,
-        follow,
-        false,
-        HasTrailingSlash(path)
-      ) == Result.Ok(beforeTarget) by {
+    var walk := WalkSegmentsFields(before, path, RawPathSegmentsFields(path));
+    var root := WalkRootFields(before, path);
+    assert walk == WalkSegmentsFields(after, path, RawPathSegmentsFields(path)) &&
+           root == WalkRootFields(after, path) by {
+      reveal WalkSegmentsFields(), WalkRootFields(), FileSystemTopologyUnchangedExceptMode();
+    }
+    assert walk.Ok? &&
+           ResolveRawSymlinkSegmentsFields(
+             before, walk.v, 0, root, {}, SYMLINK_MAX_DEPTH, follow, false,
+             HasTrailingSlash(path)) == Result.Ok(beforeTarget) by {
       reveal ResolvePathThroughSymlinkComponentsFields();
       reveal ResolvePathThroughSymlinkComponentsWithVisitedFields();
     }
     assert ResolveRawSymlinkSegmentsFields(
-        after,
-        RawPathSegmentsFields(path),
-        0,
-        if IsAbsolutePath(path) then "/" else after.cwd,
-        {},
-        SYMLINK_MAX_DEPTH,
-        follow,
-        false,
-        HasTrailingSlash(path)
-      ) == Result.Ok(afterTarget) by {
+        after, walk.v, 0, root, {}, SYMLINK_MAX_DEPTH, follow, false,
+        HasTrailingSlash(path)) == Result.Ok(afterTarget) by {
       reveal ResolvePathThroughSymlinkComponentsFields();
       reveal ResolvePathThroughSymlinkComponentsWithVisitedFields();
     }
     ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
       before,
       after,
-      RawPathSegmentsFields(path),
+      walk.v,
       0,
-      if IsAbsolutePath(path) then "/" else before.cwd,
+      root,
       {},
       SYMLINK_MAX_DEPTH,
       follow,
@@ -1975,8 +2001,6 @@ module IOContract {
   {
     if path == "" then
       Result.Err(InvalidPath)
-    else if !IsAbsolutePath(path) && fs.cwd == "" then
-      Result.Err(NoSuchFile)
     else if HasTrailingSlash(path) ||
             HasRawTerminalSpecialFields(path)
     then
@@ -1988,49 +2012,53 @@ module IOContract {
       else
         var child := segments[|segments| - 1];
         var parentSegments := segments[..|segments| - 1];
-        var root := if IsAbsolutePath(path) then "/" else fs.cwd;
-        if |parentSegments| == 0 then
-          Result.Ok(AppendPath(root, child))
-        else
-          match ResolveRawSymlinkSegmentsFields(
-              fs,
-              parentSegments,
-              0,
-              root,
-              {},
-              SYMLINK_MAX_DEPTH,
-              true,
-              false,
-              true
-            )
-          case Ok(resolvedParent) =>
-            if FsContainsPath(fs, resolvedParent) then
-              match FsNodeAt(fs, resolvedParent)
-              case Directory(_, _, _) => Result.Ok(AppendPath(resolvedParent, child))
-              case _ => Result.Err(NotDirectory)
-            else
-              Result.Err(NoSuchFile)
-          case Err(e) => Result.Err(e)
+        var root := WalkRootFields(fs, path);
+        match WalkSegmentsFields(fs, path, parentSegments)
+        case Err(error) => Result.Err(error)
+        case Ok(walked) =>
+          if |walked| == 0 then
+            Result.Ok(AppendPath(root, child))
+          else
+            match ResolveRawSymlinkSegmentsFields(
+                fs,
+                walked,
+                0,
+                root,
+                {},
+                SYMLINK_MAX_DEPTH,
+                true,
+                false,
+                true
+              )
+            case Ok(resolvedParent) =>
+              if FsContainsPath(fs, resolvedParent) then
+                match FsNodeAt(fs, resolvedParent)
+                case Directory(_, _, _) => Result.Ok(AppendPath(resolvedParent, child))
+                case _ => Result.Err(NotDirectory)
+              else
+                Result.Err(NoSuchFile)
+            case Err(e) => Result.Err(e)
   }
 
   ghost function ResolvePathForCreateFields(fs: FileSystem, path: Path): IOResult<Path>
   {
     if path == "" then
       Result.Err(InvalidPath)
-    else if !IsAbsolutePath(path) && fs.cwd == "" then
-      Result.Err(NoSuchFile)
     else
-      ResolveRawSymlinkSegmentsFields(
-        fs,
-        RawPathSegmentsFields(path),
-        0,
-        if IsAbsolutePath(path) then "/" else fs.cwd,
-        {},
-        SYMLINK_MAX_DEPTH,
-        true,
-        true,
-        HasTrailingSlash(path)
-      )
+      match WalkSegmentsFields(fs, path, RawPathSegmentsFields(path))
+      case Err(error) => Result.Err(error)
+      case Ok(segments) =>
+        ResolveRawSymlinkSegmentsFields(
+          fs,
+          segments,
+          0,
+          WalkRootFields(fs, path),
+          {},
+          SYMLINK_MAX_DEPTH,
+          true,
+          true,
+          HasTrailingSlash(path)
+        )
   }
 
   ghost function CreateFileFailureErrFields(fs: FileSystem, path: Path): int
@@ -2386,7 +2414,8 @@ module IOContract {
     requires FsContainsPath(before, target)
   {
     var id := FsIdAt(before, target);
-    after.namespace == before.namespace && after.cwd == before.cwd && after.inodes.Keys == before.inodes.Keys &&
+    after.namespace == before.namespace && after.cwd == before.cwd && after.removedChain == before.removedChain &&
+    after.inodes.Keys == before.inodes.Keys &&
     (forall other | other in before.inodes && other != id :: after.inodes[other] == before.inodes[other]) &&
     StoredContentsEffectFields(before.inodes[id], contents, after.inodes[id])
   }
@@ -3115,7 +3144,8 @@ module IOContract {
     fs: FileSystem, handles: map<int, DirHandleState>, origins: map<int, FileSystem>, handle: int
   )
   {
-    handle in handles ==> handle in origins && origins[handle].(cwd := fs.cwd) == fs
+    handle in handles ==>
+      handle in origins && origins[handle].(cwd := fs.cwd, removedChain := fs.removedChain) == fs
   }
 
   // A handle determines whether dot entries are included. Known native kinds
@@ -3840,7 +3870,7 @@ module IOContract {
       InodeTreeCanInsert(before.inodes, before.namespace, PathSegments(target)) &&
       after.namespace == InodeTreeSetSubtreeSegments(
         before.namespace, PathSegments(target), InodeTreeNode(id, map[])) &&
-      after.cwd == before.cwd &&
+      after.cwd == before.cwd && after.removedChain == before.removedChain &&
       after.inodes.Keys == before.inodes.Keys + {id} &&
       (forall oldId | oldId in before.inodes ::
          if oldId != parentId then
@@ -3913,6 +3943,7 @@ module IOContract {
       id != parentId &&
       after.namespace == InodeTreeRemoveSegments(before.namespace, PathSegments(target)) &&
       after.cwd == RemainingWorkingDirectory(before.cwd, PathSegments(target)) &&
+      after.removedChain == RemainingRemovedChain(before.cwd, before.removedChain, PathSegments(target)) &&
       after.inodes.Keys == (if InodeNamespaceRefCount(before.namespace, id) == 1
                             then before.inodes.Keys - {id} else before.inodes.Keys) &&
       (forall oldId | oldId in after.inodes ::
@@ -3950,7 +3981,8 @@ module IOContract {
         var id := FsIdAt(before,existing);
         var parentId := FsIdAt(before,ParentPath(destination));
         after.namespace == InodeTreeSetSubtreeSegments(before.namespace,PathSegments(destination),InodeTreeNode(id,map[])) &&
-        after.cwd == before.cwd && after.inodes.Keys == before.inodes.Keys &&
+        after.cwd == before.cwd && after.removedChain == before.removedChain &&
+        after.inodes.Keys == before.inodes.Keys &&
         (forall oldId | oldId in before.inodes ::
            if oldId == id then
              var prior := before.inodes[id];
@@ -3987,6 +4019,7 @@ module IOContract {
     case Ok(target) =>
       FsContainsPath(before, target) && FsNodeAt(before, target).Regular? &&
       after.namespace == before.namespace && after.cwd == before.cwd &&
+      after.removedChain == before.removedChain &&
       after.inodes.Keys == before.inodes.Keys &&
       var id := FsIdAt(before, target);
       after.inodes[id].node.Regular? &&
@@ -4060,6 +4093,7 @@ module IOContract {
   ghost predicate FailedFilesystemEffectFields(before: FileSystem, after: FileSystem)
   {
     before.namespace == after.namespace && before.cwd == after.cwd &&
+    before.removedChain == after.removedChain &&
     before.inodes.Keys == after.inodes.Keys &&
     (forall id | id in before.inodes ::
        if before.inodes[id].node.Symlink? then
@@ -4132,7 +4166,7 @@ module IOContract {
     (!result.ok ==> FilesystemFailureErrnoFields(request, result.err)) &&
     (request.FilesystemQuery? || request.FilesystemSync? ==> result.postFs == request.preFs) &&
     (request.FilesystemCreateSpecialNode? || request.FilesystemSetTimes? ==>
-       result.postFs.cwd == request.preFs.cwd) &&
+       result.postFs.cwd == request.preFs.cwd && result.postFs.removedChain == request.preFs.removedChain) &&
     (request.FilesystemCreate? ==>
        if result.ok then
          CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs)
@@ -5267,10 +5301,11 @@ module IOContract {
   }
 
   lemma MovedWorkingDirectoryValid(fs: FileSystem, topology: LiveDirectoryTopology,
-                                   position: DirectoryPosition)
+                                   position: DirectoryPosition, chain: RemovedDirectoryChain)
     requires LiveDirectoryTopologyFields(fs,topology)
     requires position in topology.nodes
-    ensures ValidInodeFileSystemData(fs.(cwd := DirectoryPositionPathFields(topology,position)))
+    ensures ValidInodeFileSystemData(
+              fs.(cwd := DirectoryPositionPathFields(topology,position), removedChain := chain))
   {
     hide *;
     reveal DirectoryPositionPathFields(), ValidInodeFileSystemData(), InodeNamespaceWellFormed();
@@ -5295,6 +5330,23 @@ module IOContract {
     if |pathname| == 1 then pathname[0] else ""
   }
 
+  // The removed directories between a position and the nearest named directory
+  // above it, along the parent links of the live topology.
+  ghost function PositionRemovedChainFields(
+    topology: LiveDirectoryTopology, position: DirectoryPosition
+  ): RemovedDirectoryChain
+    decreases if position in topology.nodes then topology.nodes[position].depth else 0
+  {
+    if position !in topology.nodes then RemovedDirectoryChain("", 0)
+    else
+      var node := topology.nodes[position];
+      if |node.pathname| == 1 then RemovedDirectoryChain(node.pathname[0], 0)
+      else if node.parent in topology.nodes && topology.nodes[node.parent].depth < node.depth then
+        var above := PositionRemovedChainFields(topology, node.parent);
+        RemovedDirectoryChain(above.survivor, above.levels + 1)
+      else RemovedDirectoryChain("", 0)
+  }
+
   // Changing the directory changes only the working directory of the model.
   ghost function DirectoryNextFileSystemFields(request: DirectoryRequest,
                                                response: DirectoryResponse): (after: FileSystem)
@@ -5306,8 +5358,11 @@ module IOContract {
       assert LiveDirectoryTopologyFields(request.fs,request.topology) && position in request.topology.nodes by {
         reveal DirectoryRequestFields(), LiveDirectoryTopologyFields(), LiveDirectoryCapabilitiesFields();
       }
-      MovedWorkingDirectoryValid(request.fs,request.topology,position);
-      request.fs.(cwd := DirectoryPositionPathFields(request.topology,position))
+      var name := DirectoryPositionPathFields(request.topology,position);
+      var chain := if name != "" then request.fs.removedChain
+                   else PositionRemovedChainFields(request.topology,position);
+      MovedWorkingDirectoryValid(request.fs,request.topology,position,chain);
+      request.fs.(cwd := name, removedChain := chain)
     else request.fs
   }
 
@@ -6094,7 +6149,7 @@ module IOContract {
   }
 
   ghost function ModeChangedFilesystemFields(fs:FileSystem,key:HostInodeKey,mode:bv32,now:int):(after:FileSystem)
-    ensures after.namespace==fs.namespace && after.cwd==fs.cwd
+    ensures after.namespace==fs.namespace && after.cwd==fs.cwd && after.removedChain==fs.removedChain
     ensures after.inodes==ModeChangedRecordsFields(fs.inodes,key,mode,now)
     ensures FileSystemTopologyUnchangedExceptMode(fs,after)
   {
@@ -8434,10 +8489,10 @@ module IOContract {
       requires InodeSegmentsDisjoint(source, target)
       requires InodeTreeCanInsert(fs.inodes, fs.namespace, target)
       requires InodeFsLookupTreeSegments(fs.inodes, fs.namespace, source) == Result.Ok(subtree)
-      requires result == InodeFileSystemData(
-                           InodeTreeRemoveSegments(
-                             InodeTreeSetSubtreeSegments(fs.namespace, target, subtree), source),
-                           fs.inodes, RenamedWorkingDirectory(fs.cwd, source, target))
+      requires result.namespace == InodeTreeRemoveSegments(
+                                     InodeTreeSetSubtreeSegments(fs.namespace, target, subtree), source)
+      requires result.inodes == fs.inodes
+      requires result.cwd == RenamedWorkingDirectory(fs.cwd, source, target)
       ensures RenamedWorkingDirectoryFields(result)
     {
       reveal WorkingDirectoryValid();
