@@ -597,6 +597,7 @@ public static partial class IOExtern {
   private const int O_APPEND = 0x400;
   private const int SEEK_SET = 0;
   private const int SEEK_CUR = 1;
+  private const int SEEK_END = 2;
   private const int O_WRONLY = 0x1;
   private const int O_RDONLY = 0x0;
   private const int O_CREAT = 0x40;
@@ -1197,6 +1198,30 @@ public static partial class IOExtern {
     }
   }
 
+  // Identity and next offset of standard input or output. In append mode the
+  // next write goes to the end of the file, whatever the current offset is.
+  public static void GetStandardFile(
+      BenchWorld._IStandardStream stream,
+      out BenchWorld._IStandardFile file,
+      out BigInteger err) {
+    file = BenchWorld.StandardFile.Default();
+    var handle = stream.is_StandardInput ? BigInteger.Zero : BigInteger.One;
+    FstatCapability(handle, out var status, out var statErr, out _);
+    err = new BigInteger(statErr);
+    if (statErr != 0) return;
+    var whence = SEEK_CUR;
+    if (stream.is_StandardOutput) {
+      GetCapabilityFlags(handle, out var flags, out var flagsErr, out _);
+      if (flagsErr == 0 && (flags & O_APPEND) != 0) whence = SEEK_END;
+    }
+    SeekCapability(handle, 0, whence, out var position, out var seekErr, out _);
+    file = BenchWorld.StandardFile.create_StandardFile(
+      status.dtor_kind, status.dtor_hostKey,
+      seekErr != 0 || position < 0
+        ? BenchWorld.StreamPosition.create_Unseekable()
+        : BenchWorld.StreamPosition.create_AtOffset(new BigInteger(position)));
+  }
+
   private static bool StatIsDirectory(Stat statResult) {
     return (statResult.st_mode & S_IFMT) == S_IFDIR;
   }
@@ -1619,40 +1644,6 @@ public static partial class IOExtern {
   }
 
 
-  public static void GetFileTimes(ISequence<Dafny.Rune> path, bool followSymlink, out bool ok, out BigInteger atimeSec, out BigInteger atimeNsec, out BigInteger mtimeSec, out BigInteger mtimeNsec, out bool isDir, out bool isSymlink, out BigInteger device, out BigInteger inode, out BigInteger linkCount, out BigInteger err) {
-    ok = false;
-    isDir = false;
-    isSymlink = false;
-    err = new BigInteger(0);
-    atimeSec = new BigInteger(0);
-    atimeNsec = new BigInteger(0);
-    mtimeSec = new BigInteger(0);
-    mtimeNsec = new BigInteger(0);
-    device = new BigInteger(0);
-    inode = new BigInteger(0);
-    linkCount = new BigInteger(0);
-    if (!TryPublicPath(path, out var pathStr, out err, allowEmpty: true)) return;
-    if (string.IsNullOrEmpty(pathStr)) {
-      err = new BigInteger(ENOENT);
-      return;
-    }
-    if (!TryStatPath(pathStr, followSymlink, out var statResult, out var statErr)) {
-      err = new BigInteger(statErr);
-      return;
-    }
-    ok = true;
-    isDir = StatIsDirectory(statResult);
-    isSymlink = (statResult.st_mode & S_IFMT) == S_IFLNK;
-    device = new BigInteger(statResult.st_dev);
-    inode = new BigInteger(statResult.st_ino);
-    linkCount = new BigInteger(statResult.st_nlink);
-    atimeSec = new BigInteger(statResult.st_atim.tv_sec);
-    atimeNsec = new BigInteger(statResult.st_atim.tv_nsec);
-    mtimeSec = new BigInteger(statResult.st_mtim.tv_sec);
-    mtimeNsec = new BigInteger(statResult.st_mtim.tv_nsec);
-  }
-
-
   private static void SetPathTimes(
     ISequence<Dafny.Rune> path,
     bool followSymlink,
@@ -1690,7 +1681,10 @@ public static partial class IOExtern {
     if (!TryToLong(atimeSec, out var atimeSecValue)
         || !TryToLong(atimeNsec, out var atimeNsecValue)
         || !TryToLong(mtimeSec, out var mtimeSecValue)
-        || !TryToLong(mtimeNsec, out var mtimeNsecValue)) {
+        || !TryToLong(mtimeNsec, out var mtimeNsecValue)
+        // utimensat reads UTIME_NOW and UTIME_OMIT out of larger values.
+        || atimeNsecValue < 0 || atimeNsecValue > 999999999
+        || mtimeNsecValue < 0 || mtimeNsecValue > 999999999) {
       ok = false;
       err = new BigInteger(EINVAL);
       return;
@@ -2202,7 +2196,8 @@ public static partial class IOExtern {
       return true;
     }
     value = default;
-    if (!TryToLong(update.dtor_sec, out var sec) || !TryToLong(update.dtor_nsec, out var nsec)) {
+    if (!TryToLong(update.dtor_sec, out var sec) || !TryToLong(update.dtor_nsec, out var nsec)
+        || nsec < 0 || nsec > 999999999) {
       return false;
     }
     value = BuildExactTimespec(sec, nsec);
@@ -2698,6 +2693,11 @@ namespace BenchIO {
       IOExtern.ReadStdinChunk(limit, out data, out err);
     }
 
+    private void NativeGetStandardFile(BenchWorld._IStandardStream stream,
+        out BenchWorld._IStandardFile file, out BigInteger err) {
+      IOExtern.GetStandardFile(stream, out file, out err);
+    }
+
     private void NativeWriteStdout(
         Dafny.ISequence<Dafny.Rune> b,
           out BigInteger committed,
@@ -2778,11 +2778,6 @@ namespace BenchIO {
 
     private void NativeSetFileModificationTimeNow(Dafny.ISequence<Dafny.Rune> path, bool followSymlink, out bool ok, out BigInteger err) {
       IOExtern.SetFileModificationTimeNow(path, followSymlink, out ok, out err);
-    }
-
-
-    private void NativeGetFileTimes(Dafny.ISequence<Dafny.Rune> path, bool followSymlink, out bool ok, out BigInteger atimeSec, out BigInteger atimeNsec, out BigInteger mtimeSec, out BigInteger mtimeNsec, out bool isDir, out bool isSymlink, out BigInteger device, out BigInteger inode, out BigInteger linkCount, out BigInteger err) {
-      IOExtern.GetFileTimes(path, followSymlink, out ok, out atimeSec, out atimeNsec, out mtimeSec, out mtimeNsec, out isDir, out isSymlink, out device, out inode, out linkCount, out err);
     }
 
 

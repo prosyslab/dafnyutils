@@ -104,7 +104,20 @@ module SecurityModel {
     fs: FileSystem, security: FilesystemSecurityContext
   ): InodeFileSystemData
   {
-    InodeFileSystemData(fs.namespace, DirectorySearchInodes(fs.inodes, security))
+    fs.(inodes := DirectorySearchInodes(fs.inodes, security))
+  }
+
+  lemma SearchLookupUnchanged(
+    inodes: map<InodeId, InodeRecord>, tree: InodeTree, segments: seq<string>,
+    security: FilesystemSecurityContext
+  )
+    ensures InodeFsLookupTreeSegments(DirectorySearchInodes(inodes, security), tree, segments) ==
+            InodeFsLookupTreeSegments(inodes, tree, segments)
+    decreases |segments|
+  {
+    if tree.id in inodes && |segments| > 0 && segments[0] in tree.children {
+      SearchLookupUnchanged(inodes, tree.children[segments[0]], segments[1..], security);
+    }
   }
 
   lemma DirectorySearchDataValid(fs: FileSystem, security: FilesystemSecurityContext)
@@ -149,6 +162,10 @@ module SecurityModel {
         assert 0 < fs.inodes[id].links.count;
         assert InodeNamespaceRefCount(fs.namespace, id) <= fs.inodes[id].links.count;
       }
+    }
+    assert WorkingDirectoryValid(viewed) by {
+      SearchLookupUnchanged(fs.inodes, fs.namespace, PathSegments(fs.cwd), security);
+      reveal WorkingDirectoryValid();
     }
     assert viewed.namespace.id in viewed.inodes;
     assert viewed.inodes[viewed.namespace.id].node.Directory?;

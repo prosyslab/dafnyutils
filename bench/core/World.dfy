@@ -9,20 +9,35 @@ module BenchWorld {
   type RawByte = value: char | (value as int) < 256 witness '\0'
   type RawBytes = seq<RawByte>
 
+  /** What standard input still holds and the moment of the next input call. Every
+    *  read of standard input or of a file advances `moment`, so two calls never
+    *  share one request: a pipe, a terminal or a device may answer differently. */
+  datatype InputState = InputState(bytes: Bytes, moment: nat)
+
   // Request-bound logical stream results. Library adapters may perform several
   // native reads or writes, but successful prefixes and the terminal errno stay
   // observable to utility code.
+  datatype StandardStream = StandardInput | StandardOutput
+
+  // The file behind a standard descriptor. `position` is the offset of the next
+  // byte read from standard input or written to standard output: the end of the
+  // file in append mode.
+  datatype StreamPosition = Unseekable | AtOffset(offset: nat)
+  datatype StandardFile = StandardFile(kind: FileKind, hostKey: HostInodeKey, position: StreamPosition)
+
   datatype TrustedStreamRequest =
-    | StreamReadFile(preFs: FileSystem, path: Path)
-    | StreamOpenReadFile(preFs: FileSystem, path: Path)
-    | StreamReadStdinChunk(preStdin: Bytes, limit: nat)
+    | StreamReadFile(preFs: FileSystem, preInput: InputState, path: Path)
+    | StreamOpenReadFile(preFs: FileSystem, preInput: InputState, path: Path)
+    | StreamReadStdinChunk(preInput: InputState, limit: nat)
+    | StreamStandardFile(preInput: InputState, preStdout: Bytes, stream: StandardStream)
     | StreamWriteStdout(preStdout: Bytes, requested: Bytes)
     | StreamWriteStderr(preStderr: Bytes, requested: Bytes)
 
   datatype TrustedStreamResult =
     | StreamReadFileResult(data: Bytes, err: int, stage: FileReadStage)
-    | StreamReadStdinResult(data: Bytes, remaining: Bytes, err: int)
+    | StreamReadStdinResult(data: Bytes, postInput: InputState, err: int)
     | StreamWriteResult(committed: nat, postOutput: Bytes, err: int)
+    | StreamStandardFileResult(file: StandardFile, err: int)
 
   datatype FileReadStage = ReadSucceeded | OpenFailed | ReadFailed | CloseFailed
   datatype FileWriteStage = WriteSucceeded | WriteOpenFailed | WriteFailed | WriteCloseFailed
@@ -138,12 +153,12 @@ module BenchWorld {
     | FilesystemTruncate(preFs: FileSystem, path: Path, size: nat, now: int)
     | FilesystemWrite(
         preFs: FileSystem, path: Path, data: Bytes, now: int,
-        props: map<string, string>, credentials: ProcessCredentials,
+        umask: bv32, credentials: ProcessCredentials,
         requestedCreateMode: bv32
       )
     | FilesystemAppend(
         preFs: FileSystem, path: Path, data: Bytes, now: int,
-        props: map<string, string>, credentials: ProcessCredentials
+        umask: bv32, credentials: ProcessCredentials
       )
     | FilesystemCreateSpecialNode(
         preFs: FileSystem,
@@ -161,15 +176,6 @@ module BenchWorld {
     ok: bool,
     err: int,
     postFs: FileSystem,
-    atimeSec: int,
-    atimeNsec: int,
-    mtimeSec: int,
-    mtimeNsec: int,
-    isDir: bool,
-    isSymlink: bool,
-    device: int,
-    inode: int,
-    linkCount: int,
     writeCommitted: nat,
     writeStage: FileWriteStage
   )
@@ -187,7 +193,7 @@ module BenchWorld {
     | StatusRequest(ordinal: nat, preFs: FileSystem, path: Path, follow: bool)
     | MetadataQueryRequest(preFs: FileSystem, path: Path, follow: bool, kind: MetadataQueryKind)
     | ReadLinkRequest(preFs: FileSystem, path: Path)
-    | ResolveIdentityRequest(preFs: FileSystem, cwd: Path, path: Path)
+    | ResolveIdentityRequest(preFs: FileSystem, path: Path)
     | CreateSymlinkRequest(preFs: FileSystem, now: int, path: Path, target: Path)
     | DeletePathRequest(preFs: FileSystem, path: Path)
     | SetModeRequest(preFs: FileSystem, now: int, path: Path, follow: bool, mode: bv32)
@@ -221,7 +227,6 @@ module BenchWorld {
   const DEFAULT_FILE_MODE: bv32 := 420 as bv32
   const CREATE_FILE_MODE: bv32 := 438 as bv32
   const DEFAULT_SYMLINK_MODE: bv32 := 511 as bv32
-  const DEFAULT_UMASK: bv32 := 18 as bv32
   const OWNER_EXECUTE_MODE_BIT: bv32 := 64 as bv32
   const SET_GROUP_ID_MODE_BIT: bv32 := 1024 as bv32
   const SYMLINK_MAX_DEPTH: nat := 40
@@ -237,14 +242,6 @@ module BenchWorld {
     case Directory(mode, _, _) => NormalizeMode(mode)
     case Symlink(_, mode, _, _) => NormalizeMode(mode)
     case Inaccessible(_) => 0 as bv32
-  }
-
-  function FixtureOwnerCanSearch(node: FsNode): bool
-  {
-    match node
-    case Directory(mode, _, _) =>
-      (NormalizeMode(mode) & OWNER_EXECUTE_MODE_BIT) != 0 as bv32
-    case _ => false
   }
 
   function NodeTimes(node: FsNode): FileTimes
@@ -351,23 +348,6 @@ module BenchWorld {
     ((x % BV32_MOD + BV32_MOD) % BV32_MOD) as bv32
   }
 
-  function ParsedUmaskFromProps(props: map<string, string>): bv32
-  {
-    if !("umask" in props) then
-      DEFAULT_UMASK
-    else
-      var raw := props["umask"];
-      var text :=
-        if |raw| > 2 && raw[0] == '0' && (raw[1] == 'o' || raw[1] == 'O') then
-          raw[2..]
-        else
-          raw;
-      if |text| == 0 || !AllOctalDigits(text, 0) then
-        DEFAULT_UMASK
-      else
-        NormalizeMode(ToBv32(OctalValue(text, 0, 0)))
-  }
-
   predicate NodeShapeUnchangedExceptMode(before: FsNode, after: FsNode)
   {
     match (before, after)
@@ -402,6 +382,7 @@ module BenchWorld {
   )
   {
     before.namespace == after.namespace &&
+    before.cwd == after.cwd &&
     before.inodes.Keys == after.inodes.Keys &&
     forall id | id in before.inodes.Keys ::
       before.inodes[id].hostKey == after.inodes[id].hostKey &&
@@ -434,6 +415,7 @@ module BenchWorld {
   )
   {
     before.namespace == after.namespace &&
+    before.cwd == after.cwd &&
     before.inodes.Keys == after.inodes.Keys &&
     forall id | id in before.inodes.Keys ::
       before.inodes[id].hostKey == after.inodes[id].hostKey &&
@@ -773,11 +755,11 @@ module BenchWorld {
     StorageInfo(NodeStorageSize(node), 0, DEFAULT_IO_BLOCK_BYTES)
   }
 
+  // The reported size is not tied to the content: files and links of a kernel
+  // file system such as /proc report size zero. Each write states the new size.
   predicate InodeStorageConsistent(record: InodeRecord)
   {
-    0 < record.storage.preferredIoBlockBytes &&
-    (record.node.Regular? || record.node.Symlink? ==>
-       record.storage.size == NodeStorageSize(record.node))
+    0 < record.storage.preferredIoBlockBytes
   }
 
   predicate InodeKindConsistent(record: InodeRecord)
@@ -791,42 +773,13 @@ module BenchWorld {
       record.kind != DirectoryKind && record.kind != SymlinkKind
   }
 
+  // Changes of mode or times. The size stays as reported.
   function InodeRecordWithNode(
     record: InodeRecord,
     node: FsNode
   ): InodeRecord
   {
-    InodeRecord(
-      record.hostKey,
-      node,
-      record.links,
-      record.ownership,
-      if node.Regular? || node.Symlink? then
-        StorageInfo(
-          NodeStorageSize(node),
-          record.storage.allocatedBlocks,
-          record.storage.preferredIoBlockBytes
-        )
-      else
-        record.storage,
-      record.kind
-    )
-  }
-
-  function InodeRecordWithNodeAndStorage(
-    record: InodeRecord,
-    node: FsNode,
-    storage: StorageInfo
-  ): InodeRecord
-  {
-    InodeRecord(
-      record.hostKey,
-      node,
-      record.links,
-      record.ownership,
-      storage,
-      record.kind
-    )
+    record.(node := node)
   }
 
   function FreshInodeRecord(
@@ -899,10 +852,48 @@ module BenchWorld {
     children: map<string, InodeTree>
   )
 
+  // `cwd` is the absolute, normalized path of the process working directory.
+  // It is "" when that directory has no name, for example after its removal.
   datatype InodeFileSystemData = InodeFileSystemData(
     namespace: InodeTree,
-    inodes: map<InodeId, InodeRecord>
+    inodes: map<InodeId, InodeRecord>,
+    cwd: Path
   )
+
+  // The absolute spelling of a path operand. A relative operand starts at the
+  // working directory, and "" names that directory itself. The result is not
+  // absolute when the working directory has no name.
+  function FsAbsolutePath(fs: InodeFileSystemData, path: Path): Path
+  {
+    if IsAbsolutePath(path) then path
+    else if path == "" then fs.cwd
+    else AppendPath(fs.cwd, path)
+  }
+
+  // Components of an operand from the root, with "." and ".." removed lexically.
+  function FsSegments(fs: InodeFileSystemData, path: Path): seq<string>
+  {
+    PathSegments(FsAbsolutePath(fs, path))
+  }
+
+  // The working directory follows its own object. Renaming the directory or one
+  // of its ancestors changes the name of the working directory.
+  function RenamedWorkingDirectory(
+    cwd: Path, source: seq<string>, target: seq<string>
+  ): Path
+  {
+    var segments := PathSegments(cwd);
+    if IsAbsolutePath(cwd) && |source| <= |segments| && segments[..|source|] == source then
+      BuildPath(true, target + segments[|source|..])
+    else
+      cwd
+  }
+
+  // A removed working directory has no name.
+  function RemainingWorkingDirectory(cwd: Path, removed: seq<string>): Path
+  {
+    if PathSegments(cwd) == removed then "" else cwd
+  }
 
   function InodeTreeId(tree: InodeTree): InodeId
   {
@@ -1005,11 +996,24 @@ module BenchWorld {
     (forall id :: id in data.inodes ==>
                     InodeStorageConsistent(data.inodes[id]) &&
                     InodeKindConsistent(data.inodes[id])) &&
-    InodeValidLinkObservations(data)
+    InodeValidLinkObservations(data) &&
+    WorkingDirectoryValid(data)
   }
 
-  function DefaultInodeFileSystemData(): InodeFileSystemData
+  opaque predicate WorkingDirectoryValid(data: InodeFileSystemData)
   {
+    data.cwd != "" ==>
+      IsAbsolutePath(data.cwd) && NormalizePath(data.cwd) == data.cwd &&
+      var found := InodeFsLookupTreeSegments(
+                     data.inodes, data.namespace, PathSegments(data.cwd)
+                   );
+      found.Ok? && data.inodes[found.v.id].node.Directory?
+  }
+
+  function DefaultInodeFileSystemData(): (data: InodeFileSystemData)
+    ensures ValidInodeFileSystemData(data)
+  {
+    reveal WorkingDirectoryValid();
     var id := InodeId(0);
     InodeFileSystemData(
       InodeTreeNode(id, map[]),
@@ -1022,7 +1026,8 @@ module BenchWorld {
               Directory(493 as bv32, DEFAULT_FILE_TIMES, map[])
             ),
             DirectoryKind
-          )]
+          )],
+      "/"
     )
   }
 
@@ -1063,9 +1068,12 @@ module BenchWorld {
     ensures InodeFsLookupId(fs, path).Ok? ==>
               InodeFsLookupId(fs, path).v in fs.inodes
   {
-    match InodeFsLookupTreeSegments(fs.inodes, fs.namespace, PathSegments(path))
-    case Ok(tree) => Ok(tree.id)
-    case Err(e) => Err(e)
+    if !IsAbsolutePath(FsAbsolutePath(fs, path)) then
+      Err(NoSuchFile)
+    else
+      match InodeFsLookupTreeSegments(fs.inodes, fs.namespace, FsSegments(fs, path))
+      case Ok(tree) => Ok(tree.id)
+      case Err(e) => Err(e)
   }
 
   function InodeFsLookupNode(
@@ -1196,31 +1204,7 @@ module BenchWorld {
     else
       var id := InodeFsLookupId(fs, path).v;
       var priorRecord := fs.inodes[id];
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithNode(priorRecord, node)]
-      )
-  }
-
-  ghost function InodeFsUpdateNodeAndStorage(
-    fs: InodeFileSystemData,
-    path: Path,
-    node: FsNode,
-    storage: StorageInfo
-  ): InodeFileSystemData
-  {
-    if !InodeFsContainsPath(fs, path) then
-      fs
-    else if !InodeSameNodeKind(InodeFsNodeAt(fs, path), node) then
-      fs
-    else
-      var id := InodeFsLookupId(fs, path).v;
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithNodeAndStorage(
-          fs.inodes[id], node, storage
-        )]
-      )
+      fs.(inodes := fs.inodes[id := InodeRecordWithNode(priorRecord, node)])
   }
 
   function InodeFsRefreshDirectoryStorage(
@@ -1232,12 +1216,10 @@ module BenchWorld {
     if id !in fs.inodes || !fs.inodes[id].node.Directory? then
       fs
     else
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithStorage(
-          fs.inodes[id], storage
-        )]
-      )
+      fs.(inodes :=
+      fs.inodes[id := InodeRecordWithStorage(
+        fs.inodes[id], storage
+      )])
   }
 
   function InodeFsIncrementRecordLinks(
@@ -1248,10 +1230,8 @@ module BenchWorld {
     if id !in fs.inodes then
       fs
     else
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithIncrementedLinks(fs.inodes[id])]
-      )
+      fs.(inodes :=
+      fs.inodes[id := InodeRecordWithIncrementedLinks(fs.inodes[id])])
   }
 
   function InodeFsDecrementRecordLinks(
@@ -1262,10 +1242,8 @@ module BenchWorld {
     if id !in fs.inodes then
       fs
     else
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithDecrementedLinks(fs.inodes[id])]
-      )
+      fs.(inodes :=
+      fs.inodes[id := InodeRecordWithDecrementedLinks(fs.inodes[id])])
   }
 
   ghost function InodeFsTouchPathModificationAndChangeTimestamp(
@@ -1305,13 +1283,11 @@ module BenchWorld {
     if id !in fs.inodes then
       fs
     else
-      InodeFileSystemData(
-        fs.namespace,
-        fs.inodes[id := InodeRecordWithNode(
-          fs.inodes[id],
-          WithNodeChangeTime(fs.inodes[id].node, now, 0)
-        )]
-      )
+      fs.(inodes :=
+      fs.inodes[id := InodeRecordWithNode(
+        fs.inodes[id],
+        WithNodeChangeTime(fs.inodes[id].node, now, 0)
+      )])
   }
 
   ghost function InodeFsTouchParentModificationAndChangeTimestamp(
@@ -1345,7 +1321,8 @@ module BenchWorld {
     node: FsNode
   )
   {
-    InodeTreeCanInsert(fs.inodes, fs.namespace, PathSegments(path))
+    IsAbsolutePath(FsAbsolutePath(fs, path)) &&
+    InodeTreeCanInsert(fs.inodes, fs.namespace, FsSegments(fs, path))
   }
 
   ghost function InodeFsInsertFreshData(
@@ -1361,12 +1338,13 @@ module BenchWorld {
     InodeFileSystemData(
       InodeTreeSetSubtreeSegments(
         fs.namespace,
-        PathSegments(path),
+        FsSegments(fs, path),
         InodeTreeNode(id, map[])
       ),
       fs.inodes[id := FreshInodeRecord(
         key, node, ownership, storage
-      )]
+      )],
+      fs.cwd
     )
   }
 
@@ -1413,13 +1391,14 @@ module BenchWorld {
     path: Path
   ): InodeFileSystemData
   {
-    if !InodeTreeCanRemove(
-         fs.inodes, fs.namespace, PathSegments(path)
-       ) then
+    var segments := FsSegments(fs, path);
+    if !IsAbsolutePath(FsAbsolutePath(fs, path)) ||
+       !InodeTreeCanRemove(fs.inodes, fs.namespace, segments)
+    then
       fs
     else
       var lookup := InodeFsLookupTreeSegments(
-                      fs.inodes, fs.namespace, PathSegments(path)
+                      fs.inodes, fs.namespace, segments
                     );
       var removedTree :=
         match lookup
@@ -1427,13 +1406,15 @@ module BenchWorld {
         case Err(_) => fs.namespace;
       var id := removedTree.id;
       var namespace :=
-        InodeTreeRemoveSegments(fs.namespace, PathSegments(path));
+        InodeTreeRemoveSegments(fs.namespace, segments);
       var inodes :=
         if InodeNamespaceRefCount(fs.namespace, id) == 1 then
           fs.inodes - {id}
         else
           fs.inodes[id := InodeRecordAfterUnlink(fs.inodes[id])];
-      InodeFileSystemData(namespace, inodes)
+      InodeFileSystemData(
+        namespace, inodes, RemainingWorkingDirectory(fs.cwd, segments)
+      )
   }
 
   predicate InodeSameObject(
@@ -1453,28 +1434,31 @@ module BenchWorld {
     target: Path
   ): InodeFileSystemData
   {
+    var sourceSegments := FsSegments(fs, source);
+    var targetSegments := FsSegments(fs, target);
     if InodeSameObject(fs, source, target) then
       fs
-    else if |PathSegments(source)| == 0 ||
-            |PathSegments(target)| == 0 ||
+    else if |sourceSegments| == 0 ||
+            |targetSegments| == 0 ||
+            !IsAbsolutePath(FsAbsolutePath(fs, target)) ||
             !InodeFsContainsPath(fs, source) ||
             !InodeFsContainsPath(fs, ParentPath(target)) ||
             !InodeFsNodeAt(fs, ParentPath(target)).Directory?
     then
       fs
-    else if |PathSegments(source)| < |PathSegments(target)| &&
-            PathSegments(target)[..|PathSegments(source)|] ==
-            PathSegments(source)
+    else if |sourceSegments| < |targetSegments| &&
+            targetSegments[..|sourceSegments|] ==
+            sourceSegments
       then
         fs
-      else if |PathSegments(target)| < |PathSegments(source)| &&
-              PathSegments(source)[..|PathSegments(target)|] ==
-              PathSegments(target)
+      else if |targetSegments| < |sourceSegments| &&
+              sourceSegments[..|targetSegments|] ==
+              targetSegments
         then
           fs
         else if InodeFsContainsPath(fs, target) &&
                 |InodeFsLookupTreeSegments(
-                  fs.inodes, fs.namespace, PathSegments(target)
+                  fs.inodes, fs.namespace, targetSegments
                 ).v.children| > 0
           then
             fs
@@ -1486,7 +1470,7 @@ module BenchWorld {
             else
               var sourceTree :=
                 InodeFsLookupTreeSegments(
-                  fs.inodes, fs.namespace, PathSegments(source)
+                  fs.inodes, fs.namespace, sourceSegments
                 ).v;
               var withoutTarget :=
                 if InodeFsContainsPath(fs, target) then
@@ -1496,34 +1480,40 @@ module BenchWorld {
               if !InodeTreeCanInsert(
                    withoutTarget.inodes,
                    withoutTarget.namespace,
-                   PathSegments(target)
+                   targetSegments
                  ) then
                 fs
               else if InodeFsLookupTreeSegments(
                         withoutTarget.inodes,
                         withoutTarget.namespace,
-                        PathSegments(source)
+                        sourceSegments
                       ) != Ok(sourceTree) then
                 fs
               else
                 var movedNamespace :=
                   InodeTreeSetSubtreeSegments(
                     withoutTarget.namespace,
-                    PathSegments(target),
+                    targetSegments,
                     sourceTree
                   );
                 if InodeFsLookupTreeSegments(
                      withoutTarget.inodes,
                      movedNamespace,
-                     PathSegments(source)
+                     sourceSegments
                    ) != Ok(sourceTree) then
                   fs
                 else
                   var resultNamespace :=
                     InodeTreeRemoveSegments(
-                      movedNamespace, PathSegments(source)
+                      movedNamespace, sourceSegments
                     );
-                  InodeFileSystemData(resultNamespace, withoutTarget.inodes)
+                  InodeFileSystemData(
+                    resultNamespace,
+                    withoutTarget.inodes,
+                    RenamedWorkingDirectory(
+                      withoutTarget.cwd, sourceSegments, targetSegments
+                    )
+                  )
   }
 
   // A directory position is a mount-aware location, independent of st_dev/st_ino.
@@ -1543,10 +1533,10 @@ module BenchWorld {
   datatype LiveDirectoryTopology = LiveDirectoryTopology(
     root: DirectoryPosition, nodes: map<DirectoryPosition, LiveDirectoryNode>,
     ghost objects: map<HostInodeKey, InodeRecord>)
-  // Native relative lookups use this authenticated current position. The hint
-  // remains provenance for legacy specifications and is never a fallback path.
+  // The position of the working directory in the live topology. Operations use it
+  // for a directory without a name, and for descriptor-relative movement.
   datatype CwdContext = CwdContext(
-    hint: Path, topology: LiveDirectoryTopology, position: DirectoryPosition,
+    topology: LiveDirectoryTopology, position: DirectoryPosition,
     ordinal: nat, ghost capabilities: map<int,DirectoryCapabilityState> := map[],
     ghost legacyHandles: map<int,DirHandleState> := map[],
     ghost legacyOrigins: map<int,FileSystem> := map[])
@@ -1570,7 +1560,7 @@ module BenchWorld {
     operation: DirectoryOperation, ordinal: nat, fs: FileSystem,
     topology: LiveDirectoryTopology, position: DirectoryPosition,
     capabilities: map<int, DirectoryCapabilityState>, handle: int,
-    fd: int, name: string, statusOrdinal: nat, cwdHint: Path,
+    fd: int, name: string, statusOrdinal: nat,
     ghost occupiedLegacyHandles: set<int> := {})
   datatype DirectoryResponse = DirectoryResponse(
     err: int, path: Path, status: FileStatus, handle: int, fd: int,

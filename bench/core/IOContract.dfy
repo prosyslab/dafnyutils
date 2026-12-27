@@ -12,74 +12,73 @@ module IOContract {
     provides StreamObservationAdmitsRequest, TimeParseObservationAdmitsRequest
     reveals AtCwdPathFields, AtDirPathFields, AtDirHandleAppliesFields, DirectoryParentAnchorCurrentFields, DirectoryParentAnchorForRequestFields
     reveals ResolvePathAtDirForMetadataFields, GetFileStatusAtDirResultFields, GetFileStatusAtDirStructureContractFields, OpenDirAtDirFailureErrFields, SetModeAtDirCanSucceedFields
-    reveals LookupAtDirFailureErrnosFields, SetFileModeAtDirTargetContractFields, OpenDirAtDirTargetContractFields, SetModeCanSucceedFields, MetadataFailureErrnosFields
-    reveals NativeStatusFailureErrnosFields, NativeRequestHasInvalidAbiPath, NativeFailureErrnosFields, NativeRequestCanSucceedFields, ValidNativeFailureObservation
+    reveals SetFileModeAtDirTargetContractFields, OpenDirAtDirTargetContractFields, SetModeCanSucceedFields
+    reveals NativeRequestHasInvalidAbiPath, NativeErrnoFields, PathFailureErrnoFields, UnknownParentFields, AdapterRejectsFields, AdapterErrnoFields, NativeFailureErrnoFields, NativeRequestCanSucceedFields, ValidNativeFailureObservation
     reveals NativeFailureWitness, ValidNativeFailureObservations, ObservedNativeStatusResultFields, ObservedNativeStatusAtCwdResultFields, ObservedNativeFileStatusAtCwdContractFields
-    reveals ObservedNativeStatusAtDirResultFields, ObservedNativeFileStatusAtDirContractFields, NativeFailureContractFields, GetCwdResultFields, GetUmaskResultFields
+    reveals ObservedNativeStatusAtDirResultFields, ObservedNativeFileStatusAtDirContractFields, NativeFailureContractFields
     reveals GetEnvContractFields, EnvironmentKey, ValidEnvironment, Environment, EnvEntriesRepresentEnv
     reveals GetEnvironmentContractFields, GetLoginNameContractFields, TrustedTimeParseResultFields, ParseTimestampContractFields, ParseDateContractFields
     reveals ResolvePathThroughSymlinkComponentsFields, HasTrailingSlash, ResolvePathThroughSymlinkComponentsWithVisitedFields, RawPathSegmentsFields, HasRawTerminalSpecialFields
     reveals IsNonRootRawEntryPathFields, ResolvePathThroughSymlinkExactWithVisitedFields, DirectNoFollowResultFields, TerminalNoFollowResultFields, ResolveRawSymlinkSegmentsFields
-    reveals ResolvePathThroughSymlinkSegmentsWithVisitedFields, ResolvePathThroughSymlinkSegmentsWithTrailingFields, ResolvePathForMetadataFields, ModeledReadFileResultFields, BytesPrefix
+    reveals ResolvePathForMetadataFields, ModeledReadFileResultFields, BytesPrefix
     reveals FileReadResultFromOutcome, ResultErrno, ResultValue, ReadResultData, ReadResultStage
     reveals WriteResultCommitted, WriteResultStage, ParsedResultValue, IOErrorIsDirectory, IOErrorIsReadFailure
     reveals ReadFailureData, StreamReadResultFromOutcome, StreamWriteResultFromOutcome, ObservedReadStdinResultFields, ObservedReadStdinRemainingFields
-    reveals ReadStdinChunkSpec, ObservedReadStdinChunkResultFields, ObservedReadStdinChunkRemainingFields
-    reveals StdinReadChunkSize, ReadStdinPositiveChunkFields, ReadStdinPrefixFields, ReadStdinTerminalErrFields
-    reveals ReadStdinPartitionFields, ReadStdinOutcomeFields
-    provides ReadStdinPartitionPropertiesFields, ReadStdinPrefixAgreementFields, ReadStdinPartitionDeterministicFields, ReadStdinPrefixAppendFields, ReadStdinDerivedOutcomeFields
+    reveals StandardFileSpec, ObservedStandardFileResultFields, ReadStdinChunkSpec, ObservedReadStdinChunkResultFields, ObservedReadStdinChunkRemainingFields
+    reveals StdinReadChunkSize, ReadStdinOutcomeFields, InputAfterFileRead, ReadsRegularFileFields
     reveals ObservedReadFileResultFields, TrustedReadFileContractFields, ObservedOpenReadFileResultFields, TrustedOpenReadFileContractFields, TrustedReadStdinWithOutcomeContractFields
-    reveals TrustedWriteWithOutcomeFields, TrustedWriteStdoutWithOutcomeContractFields, TrustedWriteStderrWithOutcomeContractFields, ReadLinkResultFields, AfterReadStdinFields
-    reveals ReadStdinAllFields, AfterAppendStdoutFields, AppendStdoutFields, AfterAppendStderrFields, AppendStderrFields
-    reveals IOErrorErrno, MetadataFailureErrFields, OpenDirFailureErrFields, PathExistsContractFields, TrustedFilesystemQueryContractFields
+    reveals TrustedWriteWithOutcomeFields, TrustedWriteStdoutWithOutcomeContractFields, TrustedWriteStderrWithOutcomeContractFields, ReadLinkResultFields
+    reveals AfterAppendStdoutFields, AppendStdoutFields, AfterAppendStderrFields, AppendStderrFields
+    reveals IOErrorErrno, MetadataFailureErrFields, OpenDirFailureErrFields, PathExistsContractFields
     reveals TrustedPathExistsContractFields, TrustedCreateFileContractFields, TrustedFilesystemEffectContractFields, TrustedFilesystemSyncContractFields, GetFileModeContractFields
     reveals GetFileStatusResultFields, FileStatusObservationFields, ObservedFileStatusResultFields, ObservedFileStatusContractFields, ObservedNativeFileStatusContractFields
-    reveals FileStatusStructureContractFields, GetFileStatusContractFields, IsDirectoryContractFields, IsDirectoryStrictContractFields, IsSymlinkContractFields
+    reveals FileStatusStructureContractFields, IsDirectoryContractFields, IsDirectoryStrictContractFields, IsSymlinkContractFields
     reveals ResolvePathForCreateNoFollowTerminalFields, ResolvePathForCreateFields, CreateFileFailureErrFields, FreshInsertionAtTimestampFields, FreshInsertionFields
     reveals DirectoryStorageObservationFields, RefreshParentDirectoryStorageFields, CreationOwnershipFields, CreatedPathOwnershipFields, CreatedRegularModeFields
     reveals CreatedRegularRequestedModeFields, CreatedRegularOwnershipFields, CreateFileContractFields, CreateFileWithCredentialsContractFields, FsWithoutPath
-    reveals DeleteFsWithMetadataFields, WriteFileFailureErrFields, CompletedWriteFileEffectFields, WriteOpenFailureErrnosFields, WriteFileOutcomeFields
+    reveals DeleteFsWithMetadataFields, WriteFileFailureErrFields, CompletedWriteFileEffectFields, StoredContentsEffectFields, ExistingWriteEffectFields, WriteFileOutcomeFields
     reveals WriteFileContractFields, WriteFileWithCredentialsContractFields, ExistingAppendEffectFields, CompletedAppendEffectFields, AppendFileContractFields
     reveals CreateSymlinkFailureErrFields, CreateSymlinkContractFields, CreateSymlinkWithCredentialsContractFields, DeletePathFailureErrFields, DeletePathContractFields
-    reveals DeletePathWithChangeTimeContractFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields, SetTimesTargetOk
-    reveals ValidTimestampNanoseconds, TimestampUpdateMatchesFields, GetFileTimesContractFields, SetFileTimesContractFields, TrustedSetFileTimesContractFields
+    reveals DeletePathWithChangeTimeContractFields, AppliedModeFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields, SetTimesTargetOk
+    reveals ValidTimestampNanoseconds, TimestampUpdateMatchesFields, ObservedFileTimesResultFields, FileTimesResultFields, FileTimeStatusFields, TrustedSetFileTimesContractFields
     reveals TimestampUpdateValidFields, StdoutTimestampUpdateFields, SetStdoutTimesContractFields, ValidLeafName, EntryForNode
     reveals InodeTreeChildNodeFields, DirectoryEntriesForTreeFields, DirectoryEntriesForPathFields, DirectoryEntriesIncludingDotsForPathFields, OpenDirOutcomeFields
     reveals OpenDirContractFields, ResolvePathIdentityContractFields, DirectoryEntryKindForFileKind, DirectoryEntryKindMatchesEntry, DirectoryEntryKindMatchesFilesystemFields
     reveals DirectoryDotEntryMatchesFilesystemFields, ReadDirContractFields, ReadDirInodeFields, GetOpenDirectoryStatusContractFields, CloseDirContractFields
     reveals HasPathPrefix, ResolvePathForRenameNoFollowTerminalFields, ResolvePathForRenameDestinationFields, HasNoDescendants, RenameKindCompatible
-    reveals RenameFs, RenameDirectoryParentLinksFields, RefreshRenameParentStorageFields, RenameFsWithMetadataFields, RenameFailureErrnosFields
+    reveals RenameFs, RenameDirectoryParentLinksFields, RefreshRenameParentStorageFields, RenameFsWithMetadataFields
     reveals RenamePathContractFields, RenamePathWithChangeTimeContractFields, CLocaleErrnoTextResult, QuoteafPathResult, QuoteArgumentResult
     reveals ReadFileSpec, OpenReadFileSpec, ObservedReadLinkResultFields, ObservedReadLinkAtCwdResultFields, ReadLinkAtCwdSpec
-    reveals ReadLinkSpec, ReadStdinAllSpec, ReadStdinSpec, AppendStdoutSpec, AppendStderrSpec
+    reveals ReadLinkSpec, ReadStdinSpec, AppendStdoutSpec, AppendStderrSpec
     reveals WriteStdoutSpec, WriteStderrSpec, GetCLocaleErrnoTextSpec, QuoteafPathSpec, QuoteArgumentSpec
     reveals GetEnvSpec, GetEnvironmentSpec, GetLoginNameSpec, NowSpec, ParseTimestampSpec
     reveals ParseDateSpec, PathExistsSpec, CreateFileSpec, WriteFileSpec, AppendFileSpec
     reveals CreateSymlinkSpec, DeletePathSpec, ResolveDirectoryCreationPathFields, DirectoryCreationEffectFields, TraversalRecordEffectFields
     reveals ParentDirectoryEffectFields, EntryRemovalEffectFields, HardLinkEffectFields, TruncatedContentsFields, TruncationEffectFields
-    reveals NativeLookupFaultErrnos, NativeMutationFaultErrnos, LookupFailureErrnosFields, HardLinkFailureErrnosFields, EntryRemovalFailureErrnosFields
-    reveals FilesystemRequestHasInvalidAbiPath, FilesystemFailureErrnosFields, FailedFilesystemEffectFields, FilesystemRequestCanSucceedFields, FilesystemQueryShapeFields
+    reveals SetTimesEffectFields, SpecialNodeFileKind, SpecialNodeCreationEffectFields, EntryCreationEffectFields, OpenDirectoryUnchangedFields
+    reveals FilesystemRequestHasInvalidAbiPath, FilesystemFailureErrnoFields, FailedFilesystemEffectFields, FilesystemRequestCanSucceedFields
     reveals ValidFilesystemObservation, FilesystemFailureWitness, ValidFilesystemObservations, CreateDirectorySpec, RemoveDirectorySpec
     reveals CreateHardLinkSpec, UnlinkPathSpec, TruncateFileSpec, CreateSpecialNodeSpec, SyncSpec
-    reveals SetFileTimesNowSpec, SetFileAccessTimeNowSpec, SetFileModificationTimeNowSpec, GetFileTimesSpec, SetFileTimesSpec
+    reveals SetFileTimesNowSpec, SetFileAccessTimeNowSpec, SetFileModificationTimeNowSpec, SetFileTimesSpec
     reveals SetStdoutTimesNowSpec, SetStdoutAccessTimeNowSpec, SetStdoutModificationTimeNowSpec, SetStdoutTimesSpec, GetFileModeSpec
     reveals GetFileStatusAtDirSpec, SetFileModeAtDirSpec, OpenDirAtDirSpec, GetFileStatusAtCwdSpec, SetFileModeAtCwdSpec
     reveals OpenDirAtCwdSpec, CapabilityStatusObservationPathFields, ObservedOpenDirectoryCapabilityResultFields, GetOpenDirectoryCapabilityStatusSpec, GetFileStatusSpec
     reveals SetFileModeSpec, GetUmaskSpec, OpenDirSpec, ResolvePathIdentitySpec, ReadDirSpec
     reveals GetOpenDirectoryStatusSpec, CloseDirSpec, IsDirectorySpec, IsSymlinkSpec, RenamePathSpec
     reveals FilesystemObjectRecordsFields, LiveObjectRecordsFields, LiveRecordStatusFields, LiveDirectoryTopologyFields, DirectoryCapabilityNamesFields
-    reveals DirectoryCapabilityAnchorCurrentFields, DirectoryCapabilityReadCurrentFields, DirectoryOperationCapabilitiesCurrentFields, LiveDirectoryCapabilitiesFields, DirectoryOperationErrnos
+    reveals DirectoryCapabilityAnchorCurrentFields, DirectoryCapabilityReadCurrentFields, DirectoryOperationCapabilitiesCurrentFields, LiveDirectoryCapabilitiesFields
     reveals DirectoryRequestFields, DirectoryStatusSameStructure, DirectoryResponseFields, DirectoryOperationSpec, DirectoryPathResultFields
     reveals DirectoryStatusResultFields, DirectoryHandleResultFields, DirectoryDescriptorResultFields, DirectoryReadResultFields, DirectoryUnitResultFields
     reveals DirectoryModelFields, DirectoryStateFields, DefaultLiveDirectoryTopology, DefaultDirectoryResponse, DefaultDirectoryState
     reveals ValidDirectoryState, DirectoryResources, DirectoryResourcesFields, DirectoryResourcesFromLegacy, ValidDirectoryResources
-    reveals DirectoryResourcesReplaceLegacy, DirectoryResourcesReplaceLive, DirectoryStateRequestFields, DirectoryNextPositionFields, DirectoryNextCapabilitiesFields
+    provides MovedWorkingDirectoryValid
+    reveals DirectoryResourcesReplaceLegacy, DirectoryResourcesReplaceLive, DirectoryStateRequestFields, DirectoryPositionPathFields, DirectoryNextPositionFields, DirectoryNextCapabilitiesFields, DirectoryNextFileSystemFields, WorkingDirectoryAgreesFields
     reveals DirectoryNextStateFields, DirectoryResourcesNextStateFields, DirectoryStateAtSnapshotFields, SimpleSegments, NamedDirectoryEntriesFields
     reveals FreshPosition, Extends, AddNamedDirectoryFields, ExtendNamedDirectoryTopologyFields, ExtendTopologyDomainFields
     reveals ExtendDirectoryModelFields, DirectoryStateAtExpandedSnapshotFields, CanonicalExistingPathFields, ModeChangedRecordFields, ModeChangedRecordsFields
     reveals ModeChangedStatusFields, ModeChangedEntryFields, ModeChangedDirectoryFields, ModeChangedTopologyFields, ModeChangedFilesystemFields
     reveals CwdContextReadStepFields, DirectoryParentAnchorForContextRequestFields, UnknownDirectoryParentErrnoFields, ResolvePathAtDirContextForMetadataFields, GetFileStatusAtDirContextResultFields
-    reveals CwdStatusObservationPathFields, AtDirContextStatusObservationPathFields, CwdLookupFailureErrnosFields, AtDirContextLookupFailureErrnosFields, CwdResolvedModeCanSucceedFields
+    reveals CwdStatusObservationPathFields, AtDirContextStatusObservationPathFields, CwdResolvedModeCanSucceedFields
     reveals CwdResolvedOpenFailureErrFields, GetFileStatusAtCwdStructureContractFields, GetFileStatusAtDirContextStructureContractFields, SetFileModeFromCwdTargetContractFields, CwdOpenedTopologyFields
     reveals CwdOpenedPositionFields, OpenDirFromCwdTargetContractFields, GetOpenDirectoryCapabilityResultFields, DirectoryRequestForContextFields, ContextOperationSpec
     reveals DirectoryResourcesContextViewFields, DirectoryResourcesAdvanceFields, DirectoryResourcesOpenedFields, DirectoryResourcesModeFields, CwdContextFields
@@ -88,7 +87,7 @@ module IOContract {
     provides BuiltSegmentsFields, CanonicalPathFields, CwdModeContextValidityFields, DirectoryStateAdmitsRequest
     provides DirectoryTransitionOwnershipFields, DirectoryTransitionStateFields, KernelLookupTreeWellFormed, LeafNameFields
     provides LookupPrefix, LookupSegmentsSimple, ModeChangedFilesystemValid, NamedDirectoryChildFields
-    provides NamedDirectorySnapshotFields, NativeFailureDomainContainsError, RootDirectoryNamedEntryFields, RootDirectorySnapshotFields
+    provides NamedDirectorySnapshotFields, RootDirectoryNamedEntryFields, RootDirectorySnapshotFields
 
   import Errno = Errnos
   import Result = Results
@@ -194,15 +193,6 @@ module IOContract {
     case Ok(target) => follow || !FsNodeAt(fs, target).Symlink?
   }
 
-  ghost function LookupAtDirFailureErrnosFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, parent: int, path: Path, follow: bool): set<int>
-  {
-    NativeLookupFaultErrnos +
-    (match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, follow)
-     case Err(error) => {IOErrorErrno(error)}
-     case Ok(_) => {})
-  }
-
   ghost predicate SetFileModeAtDirTargetContractFields(
     fs: FileSystem, handles: map<int, DirHandleState>, now: int, after: FileSystem,
     parent: int, path: Path, follow: bool, mode: bv32, ok: bool, err: int)
@@ -244,20 +234,6 @@ module IOContract {
     case Ok(target) => FsContainsPath(fs, target) && (follow || !FsNodeAt(fs, target).Symlink?)
   }
 
-  ghost function MetadataFailureErrnosFields(fs: FileSystem, path: Path, follow: bool): set<int>
-  {
-    if (0 as char) in path then {Errno.EINVAL}
-    else LookupFailureErrnosFields(fs, path, follow) + {Errno.EOVERFLOW}
-  }
-
-  ghost function NativeStatusFailureErrnosFields(fs: FileSystem, path: Path, follow: bool): set<int>
-  {
-    MetadataFailureErrnosFields(fs, path, follow) +
-    (match GetFileStatusResultFields(fs, path, follow)
-     case Ok(_) => {}
-     case Err(error) => {IOErrorErrno(error)})
-  }
-
   function NativeRequestHasInvalidAbiPath(request: NativeFailureRequest): bool
   {
     if request.CapabilityStatusRequest? || request.StdoutTimesRequest? || request.OpenDirectoryStatusRequest? || request.ReadDirectoryRequest? || request.CloseDirectoryRequest? then false
@@ -266,78 +242,54 @@ module IOContract {
     else (0 as char) in request.path
   }
 
-  ghost function NativeFailureErrnosFields(request: NativeFailureRequest): set<int>
+  // Which errno a failed call returns is up to the kernel, the mounted file
+  // system and the driver: the order of their checks is not a contract. The
+  // model therefore only says what libc guarantees for every failed call.
+  predicate NativeErrnoFields(err: int)
   {
-    if NativeRequestHasInvalidAbiPath(request) then {Errno.EINVAL} else
+    0 < err <= 4095
+  }
+
+  // The adapter itself rejects a path that a C string cannot represent.
+  predicate PathFailureErrnoFields(path: Path, err: int)
+  {
+    if (0 as char) in path then err == Errno.EINVAL else NativeErrnoFields(err)
+  }
+
+  // Requests that the adapter answers itself, without a system call.
+  ghost predicate AdapterRejectsFields(request: NativeFailureRequest)
+  {
+    NativeRequestHasInvalidAbiPath(request) ||
     match request
-    case StatusAtDirRequest(_, fs, context, handle, path, follow) =>
-      AtDirContextLookupFailureErrnosFields(fs,context,handle,path,follow)
-    case SetModeAtDirRequest(fs, _, context, handle, path, follow, _) =>
-      if path == "" then {Errno.ENOENT}
-      else if !IsAbsolutePath(path) && handle !in context.capabilities && handle !in context.legacyHandles then
-        {UnknownDirectoryParentErrnoFields(handle)}
-      else AtDirContextLookupFailureErrnosFields(fs,context,handle,path,follow) +
-           NativeMutationFaultErrnos + {Errno.EOPNOTSUPP}
-    case OpenDirectoryAtDirRequest(fs, context, handle, path, _) =>
-      if path == "" then {Errno.ENOENT}
-      else if !IsAbsolutePath(path) && handle !in context.capabilities && handle !in context.legacyHandles then
-        {UnknownDirectoryParentErrnoFields(handle)}
-      else AtDirContextLookupFailureErrnosFields(fs,context,handle,path,true) +
-           {Errno.ENFILE,Errno.EMFILE} +
-           (if CwdResolvedOpenFailureErrFields(fs,context,
-                                               ResolvePathAtDirContextForMetadataFields(fs,context,handle,path,true)) == 0 then {}
-            else {CwdResolvedOpenFailureErrFields(fs,context,
-                                                  ResolvePathAtDirContextForMetadataFields(fs,context,handle,path,true))})
-    case StatusAtCwdRequest(_, fs, context, path, follow) =>
-      CwdLookupFailureErrnosFields(fs,context,path,follow)
-    case ReadLinkAtCwdRequest(fs, context, path) =>
-      if path == "" then {Errno.ENOENT}
-      else CwdLookupFailureErrnosFields(fs,context,path,false) +
-           (if ReadLinkFromCwdContextResultFields(fs,context,path).Ok? then {} else {Errno.EINVAL})
-    case SetModeAtCwdRequest(fs, context, _, path, follow, _) =>
-      if path == "" then {Errno.ENOENT}
-      else CwdLookupFailureErrnosFields(fs,context,path,follow) + NativeMutationFaultErrnos + {Errno.EOPNOTSUPP}
-    case OpenDirectoryAtCwdRequest(fs, context, path, _) =>
-      if path == "" then {Errno.ENOENT}
-      else CwdLookupFailureErrnosFields(fs,context,path,true) + {Errno.ENFILE,Errno.EMFILE} +
-           (if CwdResolvedOpenFailureErrFields(fs,context,
-                                               ResolvePathAtCwdForMetadataFields(fs,context,path,true)) == 0 then {}
-            else {CwdResolvedOpenFailureErrFields(fs,context,
-                                                  ResolvePathAtCwdForMetadataFields(fs,context,path,true))})
-    case CapabilityStatusRequest(_, fs, context, handle) =>
-      if handle !in context.capabilities then {Errno.EBADF}
-      else NativeLookupFaultErrnos + {Errno.EBADF,Errno.EINTR,Errno.EOVERFLOW,Errno.ENOSYS} +
-           (match GetOpenDirectoryCapabilityResultFields(fs,context,handle)
-            case Err(error) => {IOErrorErrno(error)}
-            case Ok(_) => {})
-    case StatusRequest(_, fs, path, follow) => NativeStatusFailureErrnosFields(fs, path, follow)
-    case MetadataQueryRequest(fs, path, follow, _) => MetadataFailureErrnosFields(fs, path, follow)
-    case ReadLinkRequest(fs, path) =>
-      MetadataFailureErrnosFields(fs, path, false) +
-      (if ReadLinkResultFields(fs, path).Ok? then {} else {Errno.EINVAL})
-    case ResolveIdentityRequest(fs, cwd, path) =>
-      MetadataFailureErrnosFields(fs, if IsAbsolutePath(path) then path else AppendPath(BuildPath(true, PathSegments(cwd)), path), true)
-    case CreateSymlinkRequest(fs, _, path, target) =>
-      NativeLookupFaultErrnos + NativeMutationFaultErrnos +
-      (if CreateSymlinkFailureErrFields(fs, path, target) == 0 then {}
-       else {CreateSymlinkFailureErrFields(fs, path, target)})
-    case DeletePathRequest(fs, path) => EntryRemovalFailureErrnosFields(fs, path, false)
-    case SetModeRequest(fs, _, path, follow, _) =>
-      MetadataFailureErrnosFields(fs, path, follow) + NativeMutationFaultErrnos + {Errno.EOPNOTSUPP}
-    case RenameRequest(fs, _, source, target) => RenameFailureErrnosFields(fs, source, target)
-    case StdoutTimesRequest(before, _, _, _) =>
-      {Errno.EBADF, Errno.EINVAL, Errno.EPERM, Errno.EACCES, Errno.EIO, Errno.EROFS, Errno.ENOMEM, Errno.EOVERFLOW} +
-      (if before.StdoutTimestampUnavailable? && before.err > 0 then {before.err} else {})
-    case OpenDirectoryStatusRequest(_, fs, handles, handle) =>
-      if handle in handles then NativeStatusFailureErrnosFields(fs, handles[handle].path, true) + {Errno.EBADF, Errno.EINTR, Errno.ENOSYS}
-      else {Errno.EINVAL}
-    case OpenDirectoryRequest(fs, _, path, _) =>
-      NativeLookupFaultErrnos + {Errno.ENFILE, Errno.EMFILE} +
-      (if OpenDirFailureErrFields(fs, path) == 0 then {} else {OpenDirFailureErrFields(fs, path)})
-    case ReadDirectoryRequest(_, handles, handle) =>
-      if handle in handles then {Errno.EIO, Errno.EBADF, Errno.EINTR, Errno.EOVERFLOW} else {Errno.EINVAL}
-    case CloseDirectoryRequest(handles, handle) =>
-      if handle in handles then {Errno.EBADF, Errno.EINTR, Errno.EIO} else {Errno.EINVAL}
+    case SetModeAtDirRequest(_, _, context, handle, path, _, _) => UnknownParentFields(context, handle, path)
+    case OpenDirectoryAtDirRequest(_, context, handle, path, _) => UnknownParentFields(context, handle, path)
+    case CapabilityStatusRequest(_, _, context, handle) => handle !in context.capabilities
+    case OpenDirectoryStatusRequest(_, _, handles, handle) => handle !in handles
+    case ReadDirectoryRequest(_, handles, handle) => handle !in handles
+    case CloseDirectoryRequest(handles, handle) => handle !in handles
+    case _ => false
+  }
+
+  function AdapterErrnoFields(request: NativeFailureRequest): (err: int)
+    ensures NativeErrnoFields(err)
+  {
+    if NativeRequestHasInvalidAbiPath(request) then Errno.EINVAL
+    else
+      match request
+      case SetModeAtDirRequest(_, _, _, handle, _, _, _) => UnknownDirectoryParentErrnoFields(handle)
+      case OpenDirectoryAtDirRequest(_, _, handle, _, _) => UnknownDirectoryParentErrnoFields(handle)
+      case CapabilityStatusRequest(_, _, _, _) => Errno.EBADF
+      case _ => Errno.EINVAL
+  }
+
+  ghost predicate NativeFailureErrnoFields(request: NativeFailureRequest, err: int)
+  {
+    NativeErrnoFields(err) && (AdapterRejectsFields(request) ==> err == AdapterErrnoFields(request))
+  }
+
+  ghost predicate UnknownParentFields(context: CwdContext, handle: int, path: Path)
+  {
+    path != "" && !IsAbsolutePath(path) && handle !in context.capabilities && handle !in context.legacyHandles
   }
 
   ghost predicate NativeRequestCanSucceedFields(request: NativeFailureRequest)
@@ -366,9 +318,7 @@ module IOContract {
     case StatusRequest(_, fs, path, follow) => GetFileStatusResultFields(fs, path, follow).Ok?
     case MetadataQueryRequest(fs, path, follow, _) => ResolvePathForMetadataFields(fs, path, follow).Ok?
     case ReadLinkRequest(fs, path) => ReadLinkResultFields(fs, path).Ok?
-    case ResolveIdentityRequest(fs, cwd, path) =>
-      path != "" && ResolvePathForMetadataFields(fs,
-                                                 if IsAbsolutePath(path) then path else AppendPath(BuildPath(true, PathSegments(cwd)), path), true).Ok?
+    case ResolveIdentityRequest(fs, path) => ResolvePathForMetadataFields(fs, path, true).Ok?
     case CreateSymlinkRequest(fs, _, path, target) =>
       !HasTrailingSlash(path) && !HasRawTerminalSpecialFields(path) && CreateSymlinkFailureErrFields(fs, path, target) == 0
     case DeletePathRequest(fs, path) => !HasTrailingSlash(path) && DeletePathFailureErrFields(fs, path) == 0
@@ -378,7 +328,7 @@ module IOContract {
       (match ResolvePathForRenameNoFollowTerminalFields(fs, source)
        case Err(_) => false
        case Ok(resolvedSource) =>
-         match ResolvePathForRenameDestinationFields(fs, target)
+         match ResolvePathForRenameDestinationFields(fs, target, FsNodeAt(fs, resolvedSource).Directory?)
          case Err(_) => false
          case Ok(resolvedTarget) =>
            InodeSameObject(fs, resolvedSource, resolvedTarget) ||
@@ -394,51 +344,16 @@ module IOContract {
 
   ghost predicate ValidNativeFailureObservation(request: NativeFailureRequest, err: int)
   {
-    0 <= err && (if err == 0 then NativeRequestCanSucceedFields(request) else err in NativeFailureErrnosFields(request))
-  }
-
-  lemma NativeFailureDomainContainsError(request: NativeFailureRequest)
-    ensures Errno.EIO in NativeFailureErrnosFields(request) || Errno.EINVAL in NativeFailureErrnosFields(request) ||
-            Errno.ENOENT in NativeFailureErrnosFields(request) || Errno.EBADF in NativeFailureErrnosFields(request)
-  {
-    hide *;
-    reveal NativeFailureErrnosFields(), NativeRequestHasInvalidAbiPath(), MetadataFailureErrnosFields(), NativeStatusFailureErrnosFields();
-    reveal LookupFailureErrnosFields(), EntryRemovalFailureErrnosFields(), RenameFailureErrnosFields();
-    reveal NativeLookupFaultErrnos, NativeMutationFaultErrnos, LookupAtDirFailureErrnosFields();
-    reveal CwdLookupFailureErrnosFields(), AtDirContextLookupFailureErrnosFields(), UnknownDirectoryParentErrnoFields();
-    if !NativeRequestHasInvalidAbiPath(request) {
-      match request
-      case StatusAtDirRequest(_, _, _, _, _, _) =>
-      case SetModeAtDirRequest(_, _, _, _, _, _, _) =>
-      case OpenDirectoryAtDirRequest(_, _, _, _, _) =>
-      case StatusAtCwdRequest(_, _, _, _, _) =>
-      case ReadLinkAtCwdRequest(_, _, _) =>
-      case SetModeAtCwdRequest(_, _, _, _, _, _) =>
-      case OpenDirectoryAtCwdRequest(_, _, _, _) =>
-      case CapabilityStatusRequest(_, _, _, _) =>
-      case StatusRequest(_, _, _, _) =>
-      case MetadataQueryRequest(_, _, _, _) =>
-      case ReadLinkRequest(_, _) =>
-      case ResolveIdentityRequest(_, _, _) =>
-      case CreateSymlinkRequest(_, _, _, _) =>
-      case DeletePathRequest(_, _) =>
-      case SetModeRequest(_, _, _, _, _) =>
-      case RenameRequest(_, _, _, _) =>
-      case StdoutTimesRequest(_, _, _, _) =>
-      case OpenDirectoryStatusRequest(_, _, _, _) =>
-      case OpenDirectoryRequest(_, _, _, _) =>
-      case ReadDirectoryRequest(_, _, _) =>
-      case CloseDirectoryRequest(_, _) =>
-    }
+    if err == 0 then NativeRequestCanSucceedFields(request)
+    else NativeFailureErrnoFields(request, err)
   }
 
   ghost function NativeFailureWitness(request: NativeFailureRequest): (err: int)
     ensures ValidNativeFailureObservation(request, err)
   {
-    NativeFailureDomainContainsError(request);
-    if Errno.EIO in NativeFailureErrnosFields(request) then Errno.EIO
-    else if Errno.EINVAL in NativeFailureErrnosFields(request) then Errno.EINVAL
-    else if Errno.ENOENT in NativeFailureErrnosFields(request) then Errno.ENOENT else Errno.EBADF
+    hide *;
+    reveal ValidNativeFailureObservation(), NativeFailureErrnoFields(), NativeErrnoFields();
+    AdapterErrnoFields(request)
   }
 
   type ValidNativeFailureObservations = observations: ((NativeFailureRequest) -> int) |
@@ -511,13 +426,9 @@ module IOContract {
     ValidNativeFailureObservation(request, err) && err == observations(request)
   }
 
-  function GetCwdResultFields(cwd: Path): Path { cwd }
 
 
 
-
-
-  function GetUmaskResultFields(props: map<string, string>): bv32 { ParsedUmaskFromProps(props) }
 
   predicate GetEnvContractFields(env: map<string, string>, key: string, r: IOResult<string>)
   {
@@ -669,7 +580,7 @@ module IOContract {
         fs,
         RawPathSegmentsFields(path),
         0,
-        if IsAbsolutePath(path) then "/" else "",
+        if IsAbsolutePath(path) then "/" else fs.cwd,
         seen,
         fuel,
         followTerminalSymlink,
@@ -841,11 +752,11 @@ module IOContract {
               )
   {
     FileSystemTopologyLookupSegmentsFields(
-      before, after, PathSegments(path)
+      before, after, FsSegments(before, path)
     );
     reveal FsContainsPath(), FsLookupNode(), FsNodeAt();
     reveal InodeFsContainsPath(), InodeFsLookupNode(),
-           InodeFsLookupId(), FsLookupSegments();
+           InodeFsLookupId(), FsSegments(), FsAbsolutePath(), FsLookupSegments();
     if FsContainsPath(before, path) {
       var id := InodeFsLookupId(before, path).v;
       reveal FileSystemTopologyUnchangedExceptMode();
@@ -869,10 +780,10 @@ module IOContract {
     FileSystemTopologyLookupSegmentsFields(
       before,
       after,
-      PathSegments(path)
+      FsSegments(before, path)
     );
     reveal DirectNoFollowResultFields(), TerminalNoFollowResultFields();
-    reveal FsLookupNode(), InodeFsLookupNode(), InodeFsLookupId();
+    reveal FsLookupNode(), InodeFsLookupNode(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
     if FsContainsPath(before, path) {
       reveal FileSystemTopologyUnchangedExceptMode();
       reveal NodeShapeUnchangedExceptMode();
@@ -945,10 +856,6 @@ module IOContract {
               allowMissingTerminal,
               requireDirectory || HasTrailingSlash(target)
             )
-    else if FsContainsPath(fs, current) &&
-            FsNodeAt(fs, current).Directory? &&
-            !FixtureOwnerCanSearch(FsNodeAt(fs, current)) then
-      Result.Err(PermissionDenied)
     else if segs[i] == "." || segs[i] == ".." then
       match TerminalNoFollowResultFields(fs, current)
       case Err(error) => Result.Err(error)
@@ -1250,118 +1157,6 @@ module IOContract {
     }
   }
 
-  ghost function ResolvePathThroughSymlinkSegmentsWithVisitedFields(
-    fs: FileSystem,
-    segs: seq<string>,
-    i: nat,
-    current: Path,
-    seen: set<Path>,
-    fuel: nat,
-    followTerminalSymlink: bool
-  ): IOResult<Path>
-    requires 0 <= i <= |segs|
-  {
-    ResolvePathThroughSymlinkSegmentsWithTrailingFields(
-      fs,
-      segs,
-      i,
-      current,
-      seen,
-      fuel,
-      followTerminalSymlink,
-      false
-    )
-  }
-
-  ghost function ResolvePathThroughSymlinkSegmentsWithTrailingFields(
-    fs: FileSystem,
-    segs: seq<string>,
-    i: nat,
-    current: Path,
-    seen: set<Path>,
-    fuel: nat,
-    followTerminalSymlink: bool,
-    requireDirectory: bool
-  ): IOResult<Path>
-    requires 0 <= i <= |segs|
-    decreases fuel, |segs| - i
-  {
-    if fuel == 0 then
-      Result.Err(InvalidPath)
-    else if i >= |segs| then
-      if current in seen then
-        Result.Err(InvalidPath)
-      else if current == "" then
-        Result.Err(NoSuchFile)
-      else
-        match DirectNoFollowResultFields(fs, current)
-        case Err(error) => Result.Err(error)
-        case Ok(_) =>
-          match FsNodeAt(fs, current)
-          case Regular(_, _, _, _) =>
-            if requireDirectory then Result.Err(NotDirectory) else Result.Ok(current)
-          case Directory(_, _, _) => Result.Ok(current)
-          case Inaccessible(_) => Result.Err(PermissionDenied)
-          case Symlink(target, _, _, _) =>
-            if !followTerminalSymlink && !requireDirectory then
-              Result.Ok(current)
-            else
-              var resolvedTarget := ResolveSymlinkTarget(current, target);
-              ResolvePathThroughSymlinkSegmentsWithTrailingFields(
-                fs,
-                PathSegments(resolvedTarget),
-                0,
-                if IsAbsolutePath(resolvedTarget) then "/" else "",
-                seen + {current},
-                fuel - 1,
-                followTerminalSymlink,
-                requireDirectory || HasTrailingSlash(target)
-              )
-    else
-      var next := AppendPath(current, segs[i]);
-      if next in seen then
-        Result.Err(InvalidPath)
-      else
-        match DirectNoFollowResultFields(fs, next)
-        case Err(error) => Result.Err(error)
-        case Ok(_) =>
-          match FsNodeAt(fs, next)
-          case Regular(_, _, _, _) =>
-            if i + 1 == |segs| && !requireDirectory then
-              Result.Ok(next)
-            else
-              Result.Err(NotDirectory)
-          case Directory(_, _, _) =>
-            ResolvePathThroughSymlinkSegmentsWithTrailingFields(
-              fs,
-              segs,
-              i + 1,
-              next,
-              seen,
-              fuel,
-              followTerminalSymlink,
-              requireDirectory
-            )
-          case Inaccessible(_) => Result.Err(PermissionDenied)
-          case Symlink(target, _, _, _) =>
-            if i + 1 == |segs| && !followTerminalSymlink && !requireDirectory then
-              Result.Ok(next)
-            else
-              var resolvedTarget := ResolveSymlinkTarget(next, target);
-              var remaining := segs[i + 1..];
-              var restarted := PathSegments(resolvedTarget) + remaining;
-              ResolvePathThroughSymlinkSegmentsWithTrailingFields(
-                fs,
-                restarted,
-                0,
-                if IsAbsolutePath(resolvedTarget) then "/" else "",
-                seen + {next},
-                fuel - 1,
-                followTerminalSymlink,
-                requireDirectory || (|remaining| == 0 && HasTrailingSlash(target))
-              )
-  }
-
   ghost function ResolvePathForMetadataFields(fs: FileSystem, path: Path, followSymlink: bool): (result: IOResult<Path>)
     ensures result.Ok? ==>
               FsContainsPath(fs, result.v) && !FsNodeAt(fs, result.v).Inaccessible?
@@ -1418,7 +1213,7 @@ module IOContract {
         before,
         RawPathSegmentsFields(path),
         0,
-        if IsAbsolutePath(path) then "/" else "",
+        if IsAbsolutePath(path) then "/" else before.cwd,
         {},
         SYMLINK_MAX_DEPTH,
         follow,
@@ -1432,7 +1227,7 @@ module IOContract {
         after,
         RawPathSegmentsFields(path),
         0,
-        if IsAbsolutePath(path) then "/" else "",
+        if IsAbsolutePath(path) then "/" else after.cwd,
         {},
         SYMLINK_MAX_DEPTH,
         follow,
@@ -1447,7 +1242,7 @@ module IOContract {
       after,
       RawPathSegmentsFields(path),
       0,
-      if IsAbsolutePath(path) then "/" else "",
+      if IsAbsolutePath(path) then "/" else before.cwd,
       {},
       SYMLINK_MAX_DEPTH,
       follow,
@@ -1559,265 +1354,135 @@ module IOContract {
     else Result.Err(StreamFailure(err, message, [], committed))
   }
 
-  // One bounded native read: short successes are allowed, failures consume no
-  // bytes, and an empty successful read denotes EOF for finite captured stdin.
+  // One bounded read of standard input. A failure consumes no byte. An empty
+  // success is an end of file; a terminal may deliver more bytes after it.
   ghost function ObservedReadStdinChunkResultFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult,
     limit: nat
   ): IOResult<Bytes>
   {
-    match observations(StreamReadStdinChunk(beforeStdin, limit))
+    match observations(StreamReadStdinChunk(before, limit))
     case StreamReadStdinResult(data, _, err) =>
       StreamReadResultFromOutcome(data, err, CLocaleErrnoTextResult(err))
     case _ => Result.Err(Other("invalid bounded stdin observation"))
   }
 
   ghost function ObservedReadStdinChunkRemainingFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult,
     limit: nat
-  ): Bytes
+  ): InputState
   {
-    match observations(StreamReadStdinChunk(beforeStdin, limit))
-    case StreamReadStdinResult(_, remaining, _) => remaining
-    case _ => beforeStdin
+    match observations(StreamReadStdinChunk(before, limit))
+    case StreamReadStdinResult(_, after, _) => after
+    case _ => before
   }
 
+  // Asking again gives the same answer until the command reads or writes a byte.
+  ghost predicate StandardFileSpec(
+    input: InputState, stdout: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    stream: StandardStream, file: StandardFile, err: int
+  )
+  {
+    observations(StreamStandardFile(input, stdout, stream)) == StreamStandardFileResult(file, err) &&
+    (err == 0 || NativeErrnoFields(err))
+  }
+
+  ghost function ObservedStandardFileResultFields(
+    input: InputState, stdout: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    stream: StandardStream
+  ): IOResult<StandardFile>
+  {
+    match observations(StreamStandardFile(input, stdout, stream))
+    case StreamStandardFileResult(file, err) =>
+      if err == 0 then Result.Ok(file) else Result.Err(NativeFailure(err, CLocaleErrnoTextResult(err)))
+    case _ => Result.Err(NativeFailure(Errno.EINVAL, CLocaleErrnoTextResult(Errno.EINVAL)))
+  }
+
+  // `before.bytes` is what the calls up to the next end of file will deliver.
   ghost predicate ReadStdinChunkSpec(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    afterStdin: Bytes, limit: nat, data: Bytes, err: int
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult,
+    after: InputState, limit: nat, data: Bytes, err: int
   )
   {
     0 < limit <= 9223372036854775806 &&
-    observations(StreamReadStdinChunk(beforeStdin, limit)) ==
-    StreamReadStdinResult(data, afterStdin, err) &&
-    0 <= err && |data| <= limit && data + afterStdin == beforeStdin &&
+    observations(StreamReadStdinChunk(before, limit)) == StreamReadStdinResult(data, after, err) &&
+    0 <= err && |data| <= limit && after.moment == before.moment + 1 &&
     (err != 0 ==> data == []) &&
-    (err == 0 && data == [] ==> afterStdin == [])
+    (if err == 0 && data == [] then before.bytes == []
+     else before.bytes == data + after.bytes)
   }
 
-  // Whole-stdin reads are derived from exact fixed-size chunk observations.
-  // Cuts describe a finite byte partition, independent of the wrapper's loop.
   const StdinReadChunkSize: nat := 64 * 1024
 
-  ghost predicate ReadStdinPositiveChunkFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    start: nat, stop: nat
-  )
-  {
-    start < stop <= |beforeStdin| &&
-    ReadStdinChunkSpec(beforeStdin[start..], observations, beforeStdin[stop..],
-                       StdinReadChunkSize, beforeStdin[start..stop], 0)
-  }
-
-  ghost predicate ReadStdinPrefixFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    cuts: seq<nat>
-  )
-  {
-    0 < |cuts| && cuts[0] == 0 && |cuts| <= cuts[|cuts| - 1] + 1 &&
-    (forall i: nat | i < |cuts| :: cuts[i] <= |beforeStdin|) &&
-    (forall i: nat | i + 1 < |cuts| ::
-       ReadStdinPositiveChunkFields(beforeStdin, observations, cuts[i], cuts[i + 1]))
-  }
-
-  ghost function ReadStdinTerminalErrFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    position: nat
-  ): int
-    requires position <= |beforeStdin|
-  {
-    ResultErrno(ObservedReadStdinChunkResultFields(
-                  beforeStdin[position..], observations, StdinReadChunkSize))
-  }
-
-  ghost predicate ReadStdinPartitionFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    cuts: seq<nat>
-  )
-  {
-    ReadStdinPrefixFields(beforeStdin, observations, cuts) &&
-    var position := cuts[|cuts| - 1];
-    ReadStdinChunkSpec(beforeStdin[position..], observations, beforeStdin[position..],
-                       StdinReadChunkSize, [], ReadStdinTerminalErrFields(beforeStdin, observations, position))
-  }
-
-  lemma ReadStdinPartitionPropertiesFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    cuts: seq<nat>
-  )
-    requires ReadStdinPartitionFields(beforeStdin, observations, cuts)
-    ensures 0 <= ReadStdinTerminalErrFields(beforeStdin, observations, cuts[|cuts| - 1])
-    ensures beforeStdin[..cuts[|cuts| - 1]] + beforeStdin[cuts[|cuts| - 1]..] == beforeStdin
-    ensures ReadStdinTerminalErrFields(beforeStdin, observations, cuts[|cuts| - 1]) == 0 ==>
-              beforeStdin[cuts[|cuts| - 1]..] == []
-  {
-  }
-
+  // Reading to the end of file: the first chunk, then everything after it.
+  // The last case is unreachable for a valid provider.
   ghost function ReadStdinOutcomeFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult
-  ): (outcome: (bool, Bytes, Bytes, int))
-    ensures outcome.0 <==> exists cuts: seq<nat> :: ReadStdinPartitionFields(beforeStdin, observations, cuts)
-    ensures outcome.0 ==> exists cuts: seq<nat> ::
-                ReadStdinPartitionFields(beforeStdin, observations, cuts) &&
-                outcome == (true, beforeStdin[..cuts[|cuts| - 1]], beforeStdin[cuts[|cuts| - 1]..],
-                            ReadStdinTerminalErrFields(beforeStdin, observations, cuts[|cuts| - 1]))
-    ensures !outcome.0 ==> outcome == (false, [], beforeStdin, 0)
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult
+  ): (outcome: (Bytes, InputState, int))
+    decreases |before.bytes|
   {
-    if exists cuts: seq<nat> :: ReadStdinPartitionFields(beforeStdin, observations, cuts) then
-      var cuts: seq<nat> :| ReadStdinPartitionFields(beforeStdin, observations, cuts);
-      var position := cuts[|cuts| - 1];
-      (true, beforeStdin[..position], beforeStdin[position..],
-       ReadStdinTerminalErrFields(beforeStdin, observations, position))
-    else
-      (false, [], beforeStdin, 0)
+    match observations(StreamReadStdinChunk(before, StdinReadChunkSize))
+    case StreamReadStdinResult(data, after, err) =>
+      if err != 0 || data == [] || |before.bytes| <= |after.bytes| then (data, after, err)
+      else
+        var rest := ReadStdinOutcomeFields(after, observations);
+        (data + rest.0, rest.1, rest.2)
+    case _ => ([], before, Errno.EIO)
   }
 
   ghost function ObservedReadStdinResultFields(
-    beforeStdin: Bytes,
-    observations: (TrustedStreamRequest) -> TrustedStreamResult
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult
   ): IOResult<Bytes>
   {
-    var outcome := ReadStdinOutcomeFields(beforeStdin, observations);
-    if outcome.0 then StreamReadResultFromOutcome(outcome.1, outcome.3, CLocaleErrnoTextResult(outcome.3))
-    else Result.Err(Other("invalid stdin observation"))
+    var outcome := ReadStdinOutcomeFields(before, observations);
+    StreamReadResultFromOutcome(outcome.0, outcome.2, CLocaleErrnoTextResult(outcome.2))
   }
 
   ghost function ObservedReadStdinRemainingFields(
-    beforeStdin: Bytes,
-    observations: (TrustedStreamRequest) -> TrustedStreamResult
-  ): Bytes
+    before: InputState, observations: (TrustedStreamRequest) -> TrustedStreamResult
+  ): InputState
   {
-    ReadStdinOutcomeFields(beforeStdin, observations).2
+    ReadStdinOutcomeFields(before, observations).1
   }
 
-  lemma ReadStdinPrefixAgreementFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    first: seq<nat>, second: seq<nat>, index: nat
-  )
-    requires ReadStdinPrefixFields(beforeStdin, observations, first)
-    requires ReadStdinPrefixFields(beforeStdin, observations, second)
-    requires index < |first| && index < |second|
-    ensures first[index] == second[index]
-    decreases index
+  /** The input state after one file read or probe. Standard input keeps its bytes. */
+  function InputAfterFileRead(before: InputState): InputState
   {
-    if index > 0 {
-      ReadStdinPrefixAgreementFields(beforeStdin, observations, first, second, index - 1);
-      assert ReadStdinPositiveChunkFields(beforeStdin, observations, first[index - 1], first[index]);
-      assert ReadStdinPositiveChunkFields(beforeStdin, observations, second[index - 1], second[index]);
-      assert beforeStdin[first[index - 1]..first[index]] == beforeStdin[second[index - 1]..second[index]];
-      assert first[index] - first[index - 1] == second[index] - second[index - 1];
-    }
+    before.(moment := before.moment + 1)
   }
 
-  lemma ReadStdinPartitionDeterministicFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    first: seq<nat>, second: seq<nat>
-  )
-    requires ReadStdinPartitionFields(beforeStdin, observations, first)
-    requires ReadStdinPartitionFields(beforeStdin, observations, second)
-    ensures |first| == |second|
-    ensures first[|first| - 1] == second[|second| - 1]
-    ensures ReadStdinTerminalErrFields(beforeStdin, observations, first[|first| - 1]) ==
-            ReadStdinTerminalErrFields(beforeStdin, observations, second[|second| - 1])
+  // The kind of the file that a read-only open of `path` reaches.
+  ghost predicate ReadsRegularFileFields(fs: FileSystem, path: Path)
   {
-    var index := (if |first| <= |second| then |first| else |second|) - 1;
-    ReadStdinPrefixAgreementFields(beforeStdin, observations, first, second, index);
-    if |first| < |second| {
-      assert ReadStdinPositiveChunkFields(beforeStdin, observations, second[index], second[index + 1]);
-      assert beforeStdin[second[index]..second[index + 1]] == [];
-      assert false;
-    } else if |second| < |first| {
-      assert ReadStdinPositiveChunkFields(beforeStdin, observations, first[index], first[index + 1]);
-      assert beforeStdin[first[index]..first[index + 1]] == [];
-      assert false;
-    }
-  }
-
-  lemma ReadStdinPrefixAppendFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    cuts: seq<nat>, chunk: Bytes, remaining: Bytes
-  )
-    requires ReadStdinPrefixFields(beforeStdin, observations, cuts)
-    requires chunk != []
-    requires ReadStdinChunkSpec(beforeStdin[cuts[|cuts| - 1]..], observations,
-                                remaining, StdinReadChunkSize, chunk, 0)
-    ensures ReadStdinPrefixFields(beforeStdin, observations, cuts + [cuts[|cuts| - 1] + |chunk|])
-    ensures chunk == beforeStdin[cuts[|cuts| - 1]..cuts[|cuts| - 1] + |chunk|]
-    ensures remaining == beforeStdin[cuts[|cuts| - 1] + |chunk|..]
-  {
-    var start := cuts[|cuts| - 1];
-    var stop := start + |chunk|;
-    var next := cuts + [stop];
-    assert beforeStdin[start..] == chunk + remaining;
-    assert stop <= |beforeStdin|;
-    assert chunk == beforeStdin[start..stop];
-    assert remaining == beforeStdin[stop..];
-    assert ReadStdinPositiveChunkFields(beforeStdin, observations, start, stop);
-    forall i: nat | i < |next|
-      ensures next[i] <= |beforeStdin|
-    {
-      if i < |cuts| { assert next[i] == cuts[i]; }
-      else { assert i == |cuts|; }
-    }
-    forall i: nat | i + 1 < |next|
-      ensures ReadStdinPositiveChunkFields(beforeStdin, observations, next[i], next[i + 1])
-    {
-      if i + 1 < |cuts| {
-        assert next[i] == cuts[i] && next[i + 1] == cuts[i + 1];
-      } else {
-        assert i == |cuts| - 1;
-      }
-    }
-  }
-
-  lemma ReadStdinDerivedOutcomeFields(
-    beforeStdin: Bytes, observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    cuts: seq<nat>, err: int
-  )
-    requires ReadStdinPrefixFields(beforeStdin, observations, cuts)
-    requires ReadStdinChunkSpec(beforeStdin[cuts[|cuts| - 1]..], observations,
-                                beforeStdin[cuts[|cuts| - 1]..], StdinReadChunkSize, [], err)
-    ensures ReadStdinSpec(beforeStdin, observations, beforeStdin[cuts[|cuts| - 1]..],
-                          beforeStdin[..cuts[|cuts| - 1]], err)
-    ensures ObservedReadStdinResultFields(beforeStdin, observations) ==
-            StreamReadResultFromOutcome(beforeStdin[..cuts[|cuts| - 1]], err, CLocaleErrnoTextResult(err))
-    ensures ObservedReadStdinRemainingFields(beforeStdin, observations) == beforeStdin[cuts[|cuts| - 1]..]
-  {
-    var position := cuts[|cuts| - 1];
-    assert ReadStdinTerminalErrFields(beforeStdin, observations, position) == err;
-    assert ReadStdinPartitionFields(beforeStdin, observations, cuts);
-    ReadStdinPartitionPropertiesFields(beforeStdin, observations, cuts);
-    var outcome := ReadStdinOutcomeFields(beforeStdin, observations);
-    assert outcome.0;
-    var selected: seq<nat> :| ReadStdinPartitionFields(beforeStdin, observations, selected) &&
-                              outcome == (true, beforeStdin[..selected[|selected| - 1]], beforeStdin[selected[|selected| - 1]..],
-                                          ReadStdinTerminalErrFields(beforeStdin, observations, selected[|selected| - 1]));
-    ReadStdinPartitionDeterministicFields(beforeStdin, observations, cuts, selected);
-    assert outcome == (true, beforeStdin[..position], beforeStdin[position..], err);
+    match ResolvePathThroughSymlinkComponentsFields(fs, path, true)
+    case Err(_) => false
+    case Ok(target) => FsContainsPath(fs, target) && fs.inodes[FsIdAt(fs, target)].kind == RegularKind
   }
 
   ghost function ObservedReadFileResultFields(
-    fs: FileSystem,
+    fs: FileSystem, input: InputState,
     observations: (TrustedStreamRequest) -> TrustedStreamResult,
     path: Path
   ): IOResult<Bytes>
   {
-    match observations(StreamReadFile(fs, path))
+    match observations(StreamReadFile(fs, input, path))
     case StreamReadFileResult(data, err, stage) =>
       FileReadResultFromOutcome(data, err, stage, CLocaleErrnoTextResult(err))
     case _ => Result.Err(NoSuchFile)
   }
 
+  // A regular file delivers its stored bytes. A FIFO, a terminal or another
+  // device delivers whatever it has at this moment.
   ghost predicate TrustedReadFileContractFields(
     observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    fs: FileSystem,
+    fs: FileSystem, input: InputState,
     path: Path,
     data: Bytes,
     err: int,
     stage: FileReadStage
   )
   {
-    match observations(StreamReadFile(fs, path))
+    match observations(StreamReadFile(fs, input, path))
     case StreamReadFileResult(observedData, observedErr, observedStage) =>
       data == observedData && err == observedErr && stage == observedStage &&
       0 <= err && (err == 0 <==> stage == ReadSucceeded) &&
@@ -1827,19 +1492,20 @@ module IOContract {
          ModeledReadFileResultFields(fs, path) == Result.Err(IsDirectory)) &&
       (match ModeledReadFileResultFields(fs, path)
        case Ok(contents) =>
-         BytesPrefix(data, contents) && (err == 0 ==> data == contents)
+         ReadsRegularFileFields(fs, path) ==>
+           BytesPrefix(data, contents) && (err == 0 ==> data == contents)
        case Err(_) => data == [] && err != 0)
     case _ => false
   }
 
   // A read-only open followed by close observes access failures without reading data.
   ghost function ObservedOpenReadFileResultFields(
-    fs: FileSystem,
+    fs: FileSystem, input: InputState,
     observations: (TrustedStreamRequest) -> TrustedStreamResult,
     path: Path
   ): IOResult<Bytes>
   {
-    match observations(StreamOpenReadFile(fs, path))
+    match observations(StreamOpenReadFile(fs, input, path))
     case StreamReadFileResult(data, err, stage) =>
       FileReadResultFromOutcome(data, err, stage, CLocaleErrnoTextResult(err))
     case _ => Result.Err(NoSuchFile)
@@ -1847,14 +1513,14 @@ module IOContract {
 
   ghost predicate TrustedOpenReadFileContractFields(
     observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    fs: FileSystem,
+    fs: FileSystem, input: InputState,
     path: Path,
     data: Bytes,
     err: int,
     stage: FileReadStage
   )
   {
-    match observations(StreamOpenReadFile(fs, path))
+    match observations(StreamOpenReadFile(fs, input, path))
     case StreamReadFileResult(observedData, observedErr, observedStage) =>
       data == observedData && err == observedErr && stage == observedStage &&
       data == [] && 0 <= err && (err == 0 <==> stage == ReadSucceeded) &&
@@ -1866,19 +1532,18 @@ module IOContract {
     case _ => false
   }
 
-  // Compatibility name: this relation is derived entirely from chunk observations.
+  // At an end of file the bytes read are all that was available; after an
+  // error the unread bytes stay available.
   ghost predicate TrustedReadStdinWithOutcomeContractFields(
     observations: (TrustedStreamRequest) -> TrustedStreamResult,
-    beforeStdin: Bytes,
-    afterStdin: Bytes,
+    before: InputState,
+    after: InputState,
     data: Bytes,
     err: int
   )
   {
-    0 <= err && data + afterStdin == beforeStdin && (err == 0 ==> afterStdin == []) &&
-    exists cuts: seq<nat> :: ReadStdinPartitionFields(beforeStdin, observations, cuts) &&
-                             data == beforeStdin[..cuts[|cuts| - 1]] && afterStdin == beforeStdin[cuts[|cuts| - 1]..] &&
-                             err == ReadStdinTerminalErrFields(beforeStdin, observations, cuts[|cuts| - 1])
+    0 <= err && (data, after, err) == ReadStdinOutcomeFields(before, observations) &&
+    (if err == 0 then data == before.bytes else before.bytes == data + after.bytes)
   }
 
   ghost predicate TrustedWriteWithOutcomeFields(
@@ -1896,8 +1561,7 @@ module IOContract {
       committed <= |requested| && 0 <= err &&
       afterOutput == beforeOutput + requested[..committed] &&
       (err == 0 ==> committed == |requested|)
-    case StreamReadFileResult(_, _, _) => false
-    case StreamReadStdinResult(_, _, _) => false
+    case _ => false
   }
 
   ghost predicate TrustedWriteStdoutWithOutcomeContractFields(
@@ -1935,19 +1599,21 @@ module IOContract {
   ghost predicate ValidStreamObservation(request: TrustedStreamRequest, observed: TrustedStreamResult)
   {
     match request
-    case StreamReadFile(fs, path) =>
+    case StreamReadFile(fs, input, path) =>
       observed.StreamReadFileResult? &&
       TrustedReadFileContractFields((_: TrustedStreamRequest) => observed,
-                                    fs, path, observed.data, observed.err, observed.stage)
-    case StreamOpenReadFile(fs, path) =>
+                                    fs, input, path, observed.data, observed.err, observed.stage)
+    case StreamOpenReadFile(fs, input, path) =>
       observed.StreamReadFileResult? &&
       TrustedOpenReadFileContractFields((_: TrustedStreamRequest) => observed,
-                                        fs, path, observed.data, observed.err, observed.stage)
+                                        fs, input, path, observed.data, observed.err, observed.stage)
     case StreamReadStdinChunk(before, limit) =>
       0 < limit <= 9223372036854775806 ==>
         observed.StreamReadStdinResult? &&
         ReadStdinChunkSpec(before, (_: TrustedStreamRequest) => observed,
-                           observed.remaining, limit, observed.data, observed.err)
+                           observed.postInput, limit, observed.data, observed.err)
+    case StreamStandardFile(_, _, _) =>
+      observed.StreamStandardFileResult? && (observed.err == 0 || NativeErrnoFields(observed.err))
     case StreamWriteStdout(before, requested) =>
       observed.StreamWriteResult? &&
       TrustedWriteWithOutcomeFields(observed, before, observed.postOutput,
@@ -1969,9 +1635,11 @@ module IOContract {
     ensures ValidStreamObservation(request, observed)
   {
     match request
-    case StreamReadFile(_, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
-    case StreamOpenReadFile(_, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
-    case StreamReadStdinChunk(before, _) => StreamReadStdinResult([], before, Errno.EIO)
+    case StreamReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
+    case StreamOpenReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
+    case StreamReadStdinChunk(before, _) => StreamReadStdinResult([], InputAfterFileRead(before), Errno.EIO)
+    case StreamStandardFile(_, _, _) =>
+      StreamStandardFileResult(StandardFile(RegularKind, HostInodeKey(0, 0), Unseekable), Errno.EIO)
     case StreamWriteStdout(before, _) => StreamWriteResult(0, before, Errno.EIO)
     case StreamWriteStderr(before, _) => StreamWriteResult(0, before, Errno.EIO)
   }
@@ -1983,19 +1651,23 @@ module IOContract {
   // The observation's fields construct an outcome of each unchanged full Spec.
   lemma StreamObservationAdmitsRequest(observations: ValidStreamObservations, request: TrustedStreamRequest)
     ensures match request
-            case StreamReadFile(fs, path) =>
+            case StreamReadFile(fs, input, path) =>
               var observed := observations(request);
               observed.StreamReadFileResult? &&
-              ReadFileSpec(fs, observations, path, observed.data, observed.err, observed.stage)
-            case StreamOpenReadFile(fs, path) =>
+              ReadFileSpec(fs, input, observations, path, observed.data, observed.err, observed.stage)
+            case StreamOpenReadFile(fs, input, path) =>
               var observed := observations(request);
               observed.StreamReadFileResult? &&
-              OpenReadFileSpec(fs, observations, path, observed.data, observed.err, observed.stage)
+              OpenReadFileSpec(fs, input, observations, path, observed.data, observed.err, observed.stage)
             case StreamReadStdinChunk(before, limit) =>
               var observed := observations(request);
               0 < limit <= 9223372036854775806 ==>
                 observed.StreamReadStdinResult? &&
-                ReadStdinChunkSpec(before, observations, observed.remaining, limit, observed.data, observed.err)
+                ReadStdinChunkSpec(before, observations, observed.postInput, limit, observed.data, observed.err)
+            case StreamStandardFile(before, stdout, stream) =>
+              var observed := observations(request);
+              observed.StreamStandardFileResult? &&
+              StandardFileSpec(before, stdout, observations, stream, observed.file, observed.err)
             case StreamWriteStdout(before, requested) =>
               var observed := observations(request);
               observed.StreamWriteResult? &&
@@ -2019,10 +1691,6 @@ module IOContract {
         Result.Err(NoSuchFile)
     case Err(e) => Result.Err(e)
   }
-
-  function AfterReadStdinFields(beforeStdin: Bytes): Bytes { [] }
-
-  predicate ReadStdinAllFields(beforeStdin: Bytes, afterStdin: Bytes, b: Bytes) { b == beforeStdin && afterStdin == AfterReadStdinFields(beforeStdin) }
 
   function AfterAppendStdoutFields(beforeStdout: Bytes, b: Bytes): Bytes { beforeStdout + b }
 
@@ -2075,40 +1743,6 @@ module IOContract {
               case Ok(resolved) => FsContainsPath(fs, resolved)) &&
     err == (if found then 0
             else MetadataFailureErrFields(fs, path, followSymlink))
-  }
-
-  ghost predicate TrustedFilesystemQueryContractFields(
-    observations: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-    fs: FileSystem,
-    path: Path,
-    followSymlink: bool,
-    ok: bool,
-    atimeSec: int,
-    atimeNsec: int,
-    mtimeSec: int,
-    mtimeNsec: int,
-    isDir: bool,
-    isSymlink: bool,
-    device: int,
-    inode: int,
-    linkCount: int,
-    err: int
-  )
-  {
-    var observed := observations(FilesystemQuery(fs, path, followSymlink));
-    ValidFilesystemObservation(FilesystemQuery(fs, path, followSymlink), observed) &&
-    observed.postFs == fs &&
-    ok == observed.ok &&
-    err == observed.err &&
-    (ok ==> (atimeSec == observed.atimeSec &&
-             atimeNsec == observed.atimeNsec &&
-             mtimeSec == observed.mtimeSec &&
-             mtimeNsec == observed.mtimeNsec &&
-             isDir == observed.isDir &&
-             isSymlink == observed.isSymlink &&
-             device == observed.device &&
-             inode == observed.inode &&
-             linkCount == observed.linkCount))
   }
 
   ghost predicate TrustedPathExistsContractFields(
@@ -2171,7 +1805,7 @@ module IOContract {
   ghost predicate GetFileModeContractFields(fs: FileSystem, path: Path, followSymlink: bool, ok: bool, mode: bv32, err: int)
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> err in NativeStatusFailureErrnosFields(fs, path, followSymlink)) &&
+    (!ok ==> PathFailureErrnoFields(path, err)) &&
     (ok ==>
        match ResolvePathForMetadataFields(fs, path, followSymlink)
        case Ok(resolved) =>
@@ -2256,42 +1890,11 @@ module IOContract {
   )
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> err in NativeStatusFailureErrnosFields(fs, path, followSymlink)) &&
+    (!ok ==> PathFailureErrnoFields(path, err)) &&
     (ok ==>
        match GetFileStatusResultFields(fs, path, followSymlink)
        case Ok(expected) => status.(times := expected.times) == expected
        case Err(_) => false)
-  }
-
-  lemma ObservedFileStatusImpliesStructure(
-    observations: StatusTimeObservations,
-    ordinal: nat,
-    fs: FileSystem,
-    path: Path,
-    followSymlink: bool,
-    ok: bool,
-    status: FileStatus,
-    err: int
-  )
-    requires ObservedFileStatusContractFields(
-               observations, ordinal, fs, path, followSymlink, ok, status, err)
-    requires ok || 0 < err
-    ensures FileStatusStructureContractFields(fs, path, followSymlink, ok, status, err)
-  {
-  }
-
-  ghost predicate GetFileStatusContractFields(
-    fs: FileSystem,
-    path: Path,
-    followSymlink: bool,
-    ok: bool,
-    status: FileStatus,
-    err: int
-  )
-  {
-    match GetFileStatusResultFields(fs, path, followSymlink)
-    case Ok(expected) => ok && FileStatusObservationFields(expected, status) && err == 0
-    case Err(error) => !ok && err == IOErrorErrno(error)
   }
 
   // A mode observation is a projection of the single stat observation.
@@ -2336,38 +1939,10 @@ module IOContract {
     }
   }
 
-  // These are ghost consequences of stat fields, not executable convenience calls.
-  lemma FileStatusImpliesMetadata(
-    fs: FileSystem, path: Path, followSymlink: bool,
-    ok: bool, status: FileStatus, err: int
-  )
-    requires GetFileStatusContractFields(fs, path, followSymlink, ok, status, err)
-    requires ok || 0 < err
-    ensures ok ==> PathExistsContractFields(fs, path, followSymlink, ok, err)
-    ensures IsDirectoryStrictContractFields(
-              fs, path, followSymlink, ok, status.kind == DirectoryKind, err)
-    ensures !followSymlink ==>
-              IsSymlinkContractFields(fs, path, ok, status.kind == SymlinkKind, err)
-    ensures GetFileTimesContractFields(
-              fs, path, followSymlink, ok,
-              status.times.atimeSec, status.times.atimeNsec,
-              status.times.mtimeSec, status.times.mtimeNsec,
-              status.kind == DirectoryKind, status.kind == SymlinkKind,
-              status.hostKey.device, status.hostKey.inode, status.linkCount, err)
-  {
-    var resolved := ResolvePathForMetadataFields(fs, path, followSymlink);
-    if ok && resolved.Ok? {
-      var id := FsIdAt(fs, resolved.v);
-      assert fs.inodes[id].links.LinkCountKnown?;
-      assert FsNodeAt(fs, resolved.v) == fs.inodes[id].node;
-      assert InodeKindConsistent(fs.inodes[id]);
-    }
-  }
-
   ghost predicate IsDirectoryContractFields(fs: FileSystem, path: Path, followSymlink: bool, ok: bool, isDir: bool, err: int)
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> err in NativeStatusFailureErrnosFields(fs, path, followSymlink)) &&
+    (!ok ==> PathFailureErrnoFields(path, err)) &&
     (ok ==>
        match ResolvePathForMetadataFields(fs, path, followSymlink)
        case Ok(resolved) =>
@@ -2383,7 +1958,7 @@ module IOContract {
   ghost predicate IsSymlinkContractFields(fs: FileSystem, path: Path, ok: bool, isSymlink: bool, err: int)
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> err in NativeStatusFailureErrnosFields(fs, path, false)) &&
+    (!ok ==> PathFailureErrnoFields(path, err)) &&
     (ok ==>
        match ResolvePathForMetadataFields(fs, path, false)
        case Ok(resolved) =>
@@ -2391,10 +1966,14 @@ module IOContract {
        case Err(_) => false)
   }
 
+  // Nothing can be created below a working directory that has no name, because
+  // Linux only removes empty directories and refuses new entries in them.
   ghost function ResolvePathForCreateNoFollowTerminalFields(fs: FileSystem, path: Path): IOResult<Path>
   {
     if path == "" then
       Result.Err(InvalidPath)
+    else if !IsAbsolutePath(path) && fs.cwd == "" then
+      Result.Err(NoSuchFile)
     else if HasTrailingSlash(path) ||
             HasRawTerminalSpecialFields(path)
     then
@@ -2406,7 +1985,7 @@ module IOContract {
       else
         var child := segments[|segments| - 1];
         var parentSegments := segments[..|segments| - 1];
-        var root := if IsAbsolutePath(path) then "/" else "";
+        var root := if IsAbsolutePath(path) then "/" else fs.cwd;
         if |parentSegments| == 0 then
           Result.Ok(AppendPath(root, child))
         else
@@ -2435,12 +2014,14 @@ module IOContract {
   {
     if path == "" then
       Result.Err(InvalidPath)
+    else if !IsAbsolutePath(path) && fs.cwd == "" then
+      Result.Err(NoSuchFile)
     else
       ResolveRawSymlinkSegmentsFields(
         fs,
         RawPathSegmentsFields(path),
         0,
-        if IsAbsolutePath(path) then "/" else "",
+        if IsAbsolutePath(path) then "/" else fs.cwd,
         {},
         SYMLINK_MAX_DEPTH,
         true,
@@ -2589,7 +2170,7 @@ module IOContract {
 
   ghost predicate CreatedRegularModeFields(
     fs: FileSystem,
-    props: map<string, string>,
+    umask: bv32,
     path: Path,
     ok: bool,
     fs2: FileSystem
@@ -2605,13 +2186,13 @@ module IOContract {
           FsContainsPath(fs2, target) &&
           NodeMode(FsNodeAt(fs2, target)) == NormalizeMode(
             CREATE_FILE_MODE &
-            (ParsedUmaskFromProps(props) ^ ALL_MODE_BITS)
+            (umask ^ ALL_MODE_BITS)
           )
   }
 
   ghost predicate CreatedRegularRequestedModeFields(
     fs: FileSystem,
-    props: map<string, string>,
+    umask: bv32,
     path: Path,
     ok: bool,
     fs2: FileSystem,
@@ -2628,7 +2209,7 @@ module IOContract {
           FsContainsPath(fs2, target) &&
           NodeMode(FsNodeAt(fs2, target)) == NormalizeMode(
             requestedMode &
-            (ParsedUmaskFromProps(props) ^ ALL_MODE_BITS)
+            (umask ^ ALL_MODE_BITS)
           )
   }
 
@@ -2703,7 +2284,7 @@ module IOContract {
   ghost predicate CreateFileWithCredentialsContractFields(
     fs: FileSystem,
     now: int,
-    props: map<string, string>,
+    umask: bv32,
     credentials: ProcessCredentials,
     path: Path,
     ok: bool,
@@ -2715,13 +2296,13 @@ module IOContract {
     CreatedRegularOwnershipFields(
       fs, credentials, path, ok, fs2
     ) &&
-    CreatedRegularModeFields(fs, props, path, ok, fs2)
+    CreatedRegularModeFields(fs, umask, path, ok, fs2)
   }
 
   lemma CreateFileWithCredentialsImpliesLegacy(
     fs: FileSystem,
     now: int,
-    props: map<string, string>,
+    umask: bv32,
     credentials: ProcessCredentials,
     path: Path,
     ok: bool,
@@ -2729,7 +2310,7 @@ module IOContract {
     fs2: FileSystem
   )
     requires CreateFileWithCredentialsContractFields(
-               fs, now, props, credentials, path, ok, err, fs2
+               fs, now, umask, credentials, path, ok, err, fs2
              )
     ensures CreateFileContractFields(fs, now, path, ok, err, fs2)
   {
@@ -2781,6 +2362,32 @@ module IOContract {
           0
   }
 
+  // Storing `contents` in an existing inode. Linux may clear set-ID bits and
+  // decides the allocated blocks. A device, a FIFO or a socket consumes the
+  // bytes: they do not become its content.
+  ghost predicate StoredContentsEffectFields(prior: InodeRecord, contents: Bytes, observed: InodeRecord)
+  {
+    prior.node.Regular? && observed.node.Regular? &&
+    observed.hostKey == prior.hostKey && observed.links == prior.links &&
+    observed.ownership == prior.ownership && observed.kind == prior.kind &&
+    observed.node.ext == prior.node.ext &&
+    (observed.node.mode & (1023 as bv32)) == (prior.node.mode & (1023 as bv32)) &&
+    (observed.node.mode & (3072 as bv32) & (prior.node.mode ^ ALL_MODE_BITS)) == (0 as bv32) &&
+    observed.node.times.atimeSec == prior.node.times.atimeSec &&
+    observed.node.times.atimeNsec == prior.node.times.atimeNsec &&
+    (prior.kind == RegularKind ==>
+       observed.node.data == contents && observed.storage.size == |contents|)
+  }
+
+  ghost predicate ExistingWriteEffectFields(before: FileSystem, target: Path, contents: Bytes, after: FileSystem)
+    requires FsContainsPath(before, target)
+  {
+    var id := FsIdAt(before, target);
+    after.namespace == before.namespace && after.cwd == before.cwd && after.inodes.Keys == before.inodes.Keys &&
+    (forall other | other in before.inodes && other != id :: after.inodes[other] == before.inodes[other]) &&
+    StoredContentsEffectFields(before.inodes[id], contents, after.inodes[id])
+  }
+
   ghost predicate CompletedWriteFileEffectFields(
     fs: FileSystem, now: int, path: Path, data: Bytes, fs2: FileSystem
   )
@@ -2790,23 +2397,7 @@ module IOContract {
     match ResolvePathForCreateFields(fs, path)
     case Ok(target) =>
       if FsContainsPath(fs, target) then
-        match FsNodeAt(fs, target)
-        case Regular(_, _, _, _) =>
-          exists allocatedBlocks: nat, ioBlockBytes: nat ::
-            0 < ioBlockBytes &&
-            fs2 == InodeFsUpdateNodeAndStorage(
-              fs,
-              target,
-              WithNodeModificationAndChangeTime(
-                ToRegularNode(FsNodeAt(fs, target), data),
-                now,
-                0
-              ),
-              StorageInfo(
-                |data|, allocatedBlocks, ioBlockBytes
-              )
-            )
-        case _ => false
+        ExistingWriteEffectFields(fs, target, data, fs2)
       else
         exists id: InodeId, key: HostInodeKey, createMode: bv32 ::
           FreshInsertionFields(
@@ -2826,14 +2417,6 @@ module IOContract {
     case Err(_) => false
   }
 
-  ghost function WriteOpenFailureErrnosFields(fs: FileSystem, path: Path): set<int>
-  {
-    if (0 as char) in path then {Errno.EINVAL} else
-    NativeLookupFaultErrnos + NativeMutationFaultErrnos + {Errno.ENFILE, Errno.EMFILE} +
-    (if WriteFileFailureErrFields(fs, path) == 0 then {}
-     else {WriteFileFailureErrFields(fs, path)})
-  }
-
   ghost predicate WriteFileOutcomeFields(
     fs: FileSystem, now: int, path: Path, data: Bytes, append: bool,
     ok: bool, err: int, committed: nat, stage: FileWriteStage, fs2: FileSystem
@@ -2842,14 +2425,11 @@ module IOContract {
     0 <= err && (ok <==> err == 0) && (ok <==> stage == WriteSucceeded) &&
     committed <= |data| &&
     (if stage == WriteOpenFailed then
-       !ok && committed == 0 && err in WriteOpenFailureErrnosFields(fs, path) &&
+       !ok && committed == 0 && PathFailureErrnoFields(path, err) &&
        FailedFilesystemEffectFields(fs, fs2)
      else
-       (stage == WriteFailed ==> (committed < |data| &&
-                                  err in {Errno.EIO, Errno.EBADF, Errno.EFBIG, Errno.ENOSPC, Errno.EROFS, Errno.EPIPE, Errno.EDQUOT})) &&
-       (stage == WriteCloseFailed ==> (committed == |data| &&
-                                       err in {Errno.EINTR, Errno.EIO, Errno.EBADF, Errno.ENOSPC, Errno.EDQUOT})) &&
-       (stage == WriteSucceeded ==> committed == |data|) &&
+       (!ok ==> NativeErrnoFields(err)) &&
+       (if stage == WriteFailed then committed < |data| else committed == |data|) &&
        (if append then CompletedAppendEffectFields(fs, now, path, data[..committed], fs2)
         else CompletedWriteFileEffectFields(fs, now, path, data[..committed], fs2)))
   }
@@ -2866,7 +2446,7 @@ module IOContract {
   ghost predicate WriteFileWithCredentialsContractFields(
     fs: FileSystem,
     now: int,
-    props: map<string, string>,
+    umask: bv32,
     credentials: ProcessCredentials,
     path: Path,
     data: Bytes,
@@ -2879,12 +2459,10 @@ module IOContract {
     CreatedRegularOwnershipFields(
       fs, credentials, path, ok, fs2
     ) &&
-    CreatedRegularModeFields(fs, props, path, ok, fs2)
+    CreatedRegularModeFields(fs, umask, path, ok, fs2)
   }
 
-  // Opening an existing regular file for append does not touch it at EOF when
-  // no bytes are supplied. A nonempty append updates only the referent inode;
-  // the native observation supplies host-specific mode and timestamp effects.
+  // Opening an existing file for append does not touch it when no bytes are supplied.
   ghost predicate ExistingAppendEffectFields(
     fs: FileSystem,
     target: Path,
@@ -2893,23 +2471,10 @@ module IOContract {
   )
     requires FsContainsPath(fs, target)
   {
-    if |data| == 0 then
-      fs2 == fs
+    if |data| == 0 then fs2 == fs
     else
-      var id := FsIdAt(fs, target);
-      fs2.namespace == fs.namespace &&
-      fs2.inodes.Keys == fs.inodes.Keys &&
-      (forall other :: other in fs.inodes && other != id ==>
-                         fs2.inodes[other] == fs.inodes[other]) &&
-      fs2.inodes[id].hostKey == fs.inodes[id].hostKey &&
-      fs2.inodes[id].links == fs.inodes[id].links &&
-      fs2.inodes[id].ownership == fs.inodes[id].ownership &&
-      fs2.inodes[id].kind == fs.inodes[id].kind &&
-      fs2.inodes[id].storage.size == fs.inodes[id].storage.size + |data| &&
-      (match (fs.inodes[id].node, fs2.inodes[id].node)
-       case (Regular(oldData, _, _, _), Regular(newData, _, _, _)) =>
-         newData == oldData + data
-       case _ => false)
+      FsNodeAt(fs, target).Regular? &&
+      ExistingWriteEffectFields(fs, target, FsNodeAt(fs, target).data + data, fs2)
   }
 
   ghost predicate CompletedAppendEffectFields(
@@ -2937,7 +2502,7 @@ module IOContract {
   lemma WriteFileWithCredentialsImpliesLegacy(
     fs: FileSystem,
     now: int,
-    props: map<string, string>,
+    umask: bv32,
     credentials: ProcessCredentials,
     path: Path,
     data: Bytes,
@@ -2946,7 +2511,7 @@ module IOContract {
     fs2: FileSystem
   )
     requires WriteFileWithCredentialsContractFields(
-               fs, now, props, credentials, path, data, ok, err, fs2
+               fs, now, umask, credentials, path, data, ok, err, fs2
              )
     ensures WriteFileContractFields(fs, now, path, data, ok, err, fs2)
   {
@@ -2979,7 +2544,7 @@ module IOContract {
   )
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> fs2 == fs && err in NativeFailureErrnosFields(CreateSymlinkRequest(fs, now, path, target))) &&
+    (!ok ==> fs2 == fs && NativeFailureErrnoFields(CreateSymlinkRequest(fs, now, path, target), err)) &&
     (ok ==>
        target != "" &&
        !HasTrailingSlash(path) &&
@@ -3058,7 +2623,7 @@ module IOContract {
   ghost predicate DeletePathContractFields(fs: FileSystem, path: Path, ok: bool, err: int, fs2: FileSystem)
   {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> fs2 == fs && err in NativeFailureErrnosFields(DeletePathRequest(fs, path))) &&
+    (!ok ==> fs2 == fs && NativeFailureErrnoFields(DeletePathRequest(fs, path), err)) &&
     (ok ==>
        err == 0 &&
        match ResolvePathForMetadataFields(fs, path, false)
@@ -3111,14 +2676,22 @@ module IOContract {
   {
   }
 
+  // chmod succeeds but drops set-group-ID when the caller is not in the group
+  // of the file. Every other requested bit is applied.
+  predicate AppliedModeFields(requested: bv32, applied: bv32)
+  {
+    NormalizeMode(applied) == NormalizeMode(requested) ||
+    NormalizeMode(applied) == NormalizeMode(requested) & (3071 as bv32)
+  }
+
   predicate SetModeTargetOk(before: FsNode, after: FsNode, desired: bv32, allowSuccessNoChange: bool)
   {
     if after == before then
-      allowSuccessNoChange || NodeMode(before) == NormalizeMode(desired)
+      allowSuccessNoChange || AppliedModeFields(desired, NodeMode(before))
     else
       !allowSuccessNoChange &&
       NodeShapeUnchangedExceptMode(before, after) &&
-      NodeMode(after) == NormalizeMode(desired)
+      AppliedModeFields(desired, NodeMode(after))
   }
 
   ghost predicate SetFileModeContractFields(
@@ -3133,7 +2706,7 @@ module IOContract {
   {
     FileSystemTopologyUnchangedExceptMode(fs, fs2) &&
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> fs2 == fs && err in NativeFailureErrnosFields(SetModeRequest(fs, 0, path, followSymlink, mode))) &&
+    (!ok ==> fs2 == fs && NativeFailureErrnoFields(SetModeRequest(fs, 0, path, followSymlink, mode), err)) &&
     (ok ==>
        err == 0 &&
        match ResolvePathForMetadataFields(fs, path, followSymlink)
@@ -3178,13 +2751,14 @@ module IOContract {
          if !followSymlink && FsNodeAt(fs, target).Symlink? then
            fs2 == fs
          else
-           fs2 == FsSetPath(
-             fs,
-             target,
-             WithNodeChangeTime(
-               WithNodeMode(FsNodeAt(fs, target), mode), now, 0
-             )
-           ))
+           exists applied: bv32 | AppliedModeFields(mode, applied) ::
+             fs2 == FsSetPath(
+               fs,
+               target,
+               WithNodeChangeTime(
+                 WithNodeMode(FsNodeAt(fs, target), applied), now, 0
+               )
+             ))
   }
 
   lemma SetFileModeWithChangeTimeImpliesLegacy(
@@ -3239,96 +2813,33 @@ module IOContract {
       afterSec == sec && afterNsec == nsec
   }
 
-  ghost predicate GetFileTimesContractFields(
-    fs: FileSystem,
-    path: Path,
-    followSymlink: bool,
-    ok: bool,
-    atimeSec: int,
-    atimeNsec: int,
-    mtimeSec: int,
-    mtimeNsec: int,
-    isDir: bool,
-    isSymlink: bool,
-    device: int,
-    inode: int,
-    linkCount: int,
-    err: int
-  )
+  // The access time can move at any read, so the times belong to one ordered
+  // status observation. The identity comes from the file system.
+  ghost function ObservedFileTimesResultFields(
+    observations: StatusTimeObservations, failures: (NativeFailureRequest) -> int,
+    ordinal: nat, fs: FileSystem, path: Path, follow: bool
+  ): IOResult<FileTimeStatus>
   {
-    (!ok ==> err == MetadataFailureErrFields(fs, path, followSymlink)) &&
-    (ok ==>
-       err == 0 &&
-       match ResolvePathForMetadataFields(fs, path, followSymlink)
-       case Ok(resolved) =>
-         FsContainsPath(fs, resolved) &&
-         var id := FsIdAt(fs, resolved);
-         var record := fs.inodes[id];
-         var node := FsNodeAt(fs, resolved);
-         var times := NodeTimes(FsNodeAt(fs, resolved));
-         atimeSec == times.atimeSec &&
-         atimeNsec == times.atimeNsec &&
-         mtimeSec == times.mtimeSec &&
-         mtimeNsec == times.mtimeNsec &&
-         isDir == node.Directory? &&
-         isSymlink == node.Symlink? &&
-         HostInodeKey(device, inode) == record.hostKey &&
-         0 <= linkCount &&
-         record.links == LinkCountKnown(linkCount as nat)
-       case Err(_) => false) &&
-    (match ResolvePathForMetadataFields(fs, path, followSymlink)
-     case Err(_) => !ok
-     case Ok(resolved) => ok == FsContainsPath(fs, resolved))
+    match ObservedNativeStatusResultFields(observations, failures, ordinal, fs, path, follow)
+    case Err(error) => Result.Err(error)
+    case Ok(status) => Result.Ok(FileTimeStatusFields(status))
   }
 
-  ghost predicate SetFileTimesContractFields(
-    fs: FileSystem,
-    now: int,
-    path: Path,
-    followSymlink: bool,
-    atime: TimestampUpdate,
-    mtime: TimestampUpdate,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
+  // The same without the position of the call among the status calls. Utility
+  // specifications use this form.
+  ghost predicate FileTimesResultFields(
+    observations: StatusTimeObservations, failures: (NativeFailureRequest) -> int,
+    fs: FileSystem, path: Path, follow: bool, result: IOResult<FileTimeStatus>
   )
   {
-    FileSystemTopologyUnchangedExceptTimes(fs, fs2) &&
-    (!ok ==> fs2 == fs && err == MetadataFailureErrFields(fs, path, followSymlink)) &&
-    (ok ==>
-       err == 0 &&
-       match ResolvePathForMetadataFields(fs, path, followSymlink)
-       case Ok(target) =>
-         FsContainsPath(fs, target) &&
-         FsContainsPath(fs2, target) &&
-         NodeShapeUnchangedExceptTimes(
-           FsNodeAt(fs, target), FsNodeAt(fs2, target)
-         ) &&
-         var before := NodeTimes(FsNodeAt(fs, target));
-         var after := NodeTimes(FsNodeAt(fs2, target));
-         TimestampUpdateMatchesFields(
-           before.atimeSec, before.atimeNsec,
-           atime,
-           now,
-           after.atimeSec, after.atimeNsec
-         ) &&
-         TimestampUpdateMatchesFields(
-           before.mtimeSec, before.mtimeNsec,
-           mtime,
-           now,
-           after.mtimeSec, after.mtimeNsec
-         ) &&
-         (if atime == Keep && mtime == Keep then
-            after.ctimeSec == before.ctimeSec &&
-            after.ctimeNsec == before.ctimeNsec
-          else
-            after.ctimeSec == now && ValidTimestampNanoseconds(after.ctimeNsec))
-       case Err(_) => false) &&
-    (match ResolvePathForMetadataFields(fs, path, followSymlink)
-     case Err(_) => !ok
-     case Ok(target) =>
-       ok == (FsContainsPath(fs, target) &&
-              TimestampUpdateValidFields(atime) && TimestampUpdateValidFields(mtime)))
+    exists ordinal: nat :: result == ObservedFileTimesResultFields(observations, failures, ordinal, fs, path, follow)
+  }
+
+  function FileTimeStatusFields(status: FileStatus): FileTimeStatus
+  {
+    FileTimeStatus(status.times.atimeSec, status.times.atimeNsec, status.times.mtimeSec, status.times.mtimeNsec,
+                   status.kind == DirectoryKind, status.kind == SymlinkKind,
+                   status.hostKey.device, status.hostKey.inode, status.linkCount)
   }
 
   ghost predicate TrustedSetFileTimesContractFields(
@@ -3391,7 +2902,7 @@ module IOContract {
   )  {
     0 <= err && (ok <==> err == 0) &&
     (!ok ==> after == before &&
-             err in NativeFailureErrnosFields(StdoutTimesRequest(before, now, atime, mtime))) &&
+             NativeFailureErrnoFields(StdoutTimesRequest(before, now, atime, mtime), err)) &&
     (ok ==> before.StdoutTimestampAvailable? &&
             TimestampUpdateValidFields(atime) && TimestampUpdateValidFields(mtime) &&
             exists afterTimes: AccessModificationTimes ::
@@ -3442,10 +2953,10 @@ module IOContract {
     requires FsContainsPath(fs, path)
   {
     var tree := InodeFsLookupTreeSegments(
-                  fs.inodes, fs.namespace, PathSegments(path)
+                  fs.inodes, fs.namespace, FsSegments(fs, path)
                 ).v;
     KernelLookupTreeWellFormed(
-      fs.inodes, fs.namespace, PathSegments(path), tree
+      fs.inodes, fs.namespace, FsSegments(fs, path), tree
     );
     DirectoryEntriesForTreeFields(fs, tree)
   }
@@ -3466,9 +2977,7 @@ module IOContract {
      else if ok then
        err == 0 && OpenDirFailureErrFields(fs,path) == 0
      else
-       err > 0 &&
-       (err == OpenDirFailureErrFields(fs,path) ||
-        err in NativeLookupFaultErrnos + {Errno.ENFILE, Errno.EMFILE}))
+       NativeErrnoFields(err))
   }
 
   ghost predicate OpenDirContractFields(
@@ -3509,16 +3018,14 @@ module IOContract {
   }
 
   ghost predicate ResolvePathIdentityContractFields(
-    fs: FileSystem, cwd: Path, path: Path,
+    fs: FileSystem, path: Path,
     ok: bool, resolvedPath: Path, err: int
   )
   {
-    var absolutePath := if IsAbsolutePath(path) then path
-                        else AppendPath(BuildPath(true, PathSegments(cwd)), path);
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> resolvedPath == "" && err in MetadataFailureErrnosFields(fs, absolutePath, true)) &&
+    (!ok ==> resolvedPath == "" && PathFailureErrnoFields(path, err)) &&
     (ok ==>
-       match ResolvePathForMetadataFields(fs, absolutePath, true)
+       match ResolvePathForMetadataFields(fs, path, true)
        case Err(_) => false
        case Ok(resolved) =>
          resolvedPath == resolved && FsContainsPath(fs, resolved) &&
@@ -3569,6 +3076,16 @@ module IOContract {
     FsContainsPath(fs, parent) && FsNodeAt(fs, parent).Directory? &&
     FsContainsPath(fs, ParentPath(parent)) &&
     FsNodeAt(fs, ParentPath(parent)).Directory?
+  }
+
+  // Which entries readdir returns after the directory has changed is
+  // unspecified, so a handle is read only while the file system is as it was
+  // when the directory was opened. Collect the listing, then change the tree.
+  ghost predicate OpenDirectoryUnchangedFields(
+    fs: FileSystem, handles: map<int, DirHandleState>, origins: map<int, FileSystem>, handle: int
+  )
+  {
+    handle in handles ==> handle in origins && origins[handle].(cwd := fs.cwd) == fs
   }
 
   // A handle determines whether dot entries are included. Known native kinds
@@ -3661,7 +3178,7 @@ module IOContract {
     dirHandles2 == (if handle in dirHandles then dirHandles - {handle} else dirHandles) &&
     0 <= err && (ok <==> err == 0) &&
     (if handle in dirHandles then
-       !ok ==> err in {Errno.EBADF, Errno.EINTR, Errno.EIO}
+       !ok ==> NativeErrnoFields(err)
      else !ok && err == Errno.EINVAL)
   }
 
@@ -3691,16 +3208,21 @@ module IOContract {
         case Inaccessible(_) => Result.Err(PermissionDenied)
   }
 
-  ghost function ResolvePathForRenameDestinationFields(fs: FileSystem, path: Path): IOResult<Path>
+  // Only a directory may be renamed to a name that ends with a slash; for it the
+  // slash has no meaning, so the name need not exist.
+  ghost function ResolvePathForRenameDestinationFields(
+    fs: FileSystem, path: Path, directorySource: bool
+  ): IOResult<Path>
   {
-    match ResolvePathForRenameNoFollowTerminalFields(fs, path)
+    var entry := if directorySource then BuildPath(IsAbsolutePath(path), RawPathSegmentsFields(path)) else path;
+    match ResolvePathForRenameNoFollowTerminalFields(fs, entry)
     case Err(NoSuchFile) =>
-      if HasTrailingSlash(path) ||
-         HasRawTerminalSpecialFields(path)
+      if HasTrailingSlash(entry) ||
+         HasRawTerminalSpecialFields(entry)
       then
         Result.Err(NoSuchFile)
       else
-        ResolvePathForCreateFields(fs, path)
+        ResolvePathForCreateFields(fs, entry)
     case result => result
   }
 
@@ -3708,7 +3230,7 @@ module IOContract {
   {
     FsContainsPath(fs, path) &&
     |InodeFsLookupTreeSegments(
-      fs.inodes, fs.namespace, PathSegments(path)
+      fs.inodes, fs.namespace, FsSegments(fs, path)
     ).v.children| == 0
   }
 
@@ -3848,6 +3370,40 @@ module IOContract {
     )
   }
 
+  // A working directory spelled from looked-up components is a canonical path.
+  lemma RenamedWorkingDirectoryValid(data: InodeFileSystemData)
+    requires InodeTreeWellFormed(data.namespace, data.inodes)
+    requires RenameProof.RenamedWorkingDirectoryFields(data)
+    ensures WorkingDirectoryValid(data)
+  {
+    hide *;
+    reveal RenameProof.RenamedWorkingDirectoryFields(), WorkingDirectoryValid();
+    if data.cwd != "" {
+      var segments :| data.cwd == BuildPath(true, segments) &&
+                      var found := InodeFsLookupTreeSegments(
+                                     data.inodes, data.namespace, segments);
+                      found.Ok? && data.inodes[found.v.id].node.Directory?;
+      var tree := InodeFsLookupTreeSegments(data.inodes, data.namespace, segments).v;
+      LookupSegmentsSimple(data.inodes, data.namespace, segments, tree);
+      BuiltSegmentsFields(segments);
+    }
+  }
+
+  lemma InodeFsRenameResultValid(fs: FileSystem, source: Path, target: Path)
+    requires FsContainsPath(fs, source)
+    ensures ValidInodeFileSystemData(InodeFsRename(fs, source, target))
+  {
+    hide *;
+    reveal FsContainsPath();
+    RenameProof.InodeFsRenameValid(fs, source, target);
+    var candidate := InodeFsRename(fs, source, target);
+    assert InodeTreeWellFormed(candidate.namespace, candidate.inodes) by {
+      reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
+    }
+    RenamedWorkingDirectoryValid(candidate);
+    reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed(), InodeUniqueHostKeys(), InodeValidLinkObservations();
+  }
+
   lemma RenameFsIsInodeFsRename(
     fs: FileSystem,
     source: Path,
@@ -3859,43 +3415,24 @@ module IOContract {
     ensures InodeSameObject(fs, source, target) ==>
               RenameFs(fs, source, target) == fs
   {
-    RenameProof.InodeFsRenameValid(fs, source, target);
+    hide *;
+    reveal RenameFs(), FsContainsPath();
+    InodeFsRenameResultValid(fs, source, target);
     if InodeSameObject(fs, source, target) {
       RenameProof.InodeRenameSameObjectNoop(fs, source, target);
     }
   }
 
-  ghost function RenameFailureErrnosFields(fs: FileSystem, source: Path, target: Path): set<int>
-  {
-    if (0 as char) in source || (0 as char) in target then {Errno.EINVAL}
-    else if source == "" || target == "" then NativeLookupFaultErrnos + {Errno.ENOENT}
-    else if !IsNonRootRawEntryPathFields(source) || !IsNonRootRawEntryPathFields(target) then
-      NativeMutationFaultErrnos + {Errno.EBUSY, Errno.EINVAL}
-    else
-      match ResolvePathForRenameNoFollowTerminalFields(fs, source)
-      case Err(error) => NativeLookupFaultErrnos + {IOErrorErrno(error)}
-      case Ok(resolvedSource) =>
-        match ResolvePathForRenameDestinationFields(fs, target)
-        case Err(error) => NativeLookupFaultErrnos + {IOErrorErrno(error)}
-        case Ok(resolvedTarget) =>
-          NativeMutationFaultErrnos + {Errno.EBUSY, Errno.EXDEV, Errno.EINVAL, Errno.EMLINK} +
-          (if !FsContainsPath(fs, resolvedTarget) then {}
-           else if FsNodeAt(fs, resolvedSource).Directory? && !FsNodeAt(fs, resolvedTarget).Directory? then {Errno.ENOTDIR}
-           else if !FsNodeAt(fs, resolvedSource).Directory? && FsNodeAt(fs, resolvedTarget).Directory? then {Errno.EISDIR}
-           else if FsNodeAt(fs, resolvedTarget).Directory? && !HasNoDescendants(fs, resolvedTarget) then {Errno.EEXIST, Errno.ENOTEMPTY}
-           else {})
-  }
-
   ghost predicate RenamePathContractFields(fs: FileSystem, source: Path, target: Path, ok: bool, err: int, fs2: FileSystem)  {
     0 <= err && (ok <==> err == 0) &&
-    (!ok ==> fs2 == fs && err in RenameFailureErrnosFields(fs, source, target)) &&
+    (!ok ==> fs2 == fs && NativeFailureErrnoFields(RenameRequest(fs, 0, source, target), err)) &&
     (ok ==>
        (0 as char) !in source && (0 as char) !in target &&
        IsNonRootRawEntryPathFields(source) && IsNonRootRawEntryPathFields(target) &&
        match ResolvePathForRenameNoFollowTerminalFields(fs, source)
        case Err(_) => false
        case Ok(resolvedSource) =>
-         match ResolvePathForRenameDestinationFields(fs, target)
+         match ResolvePathForRenameDestinationFields(fs, target, FsNodeAt(fs, resolvedSource).Directory?)
          case Err(_) => false
          case Ok(resolvedTarget) =>
            FsContainsPath(fs, resolvedSource) &&
@@ -3926,7 +3463,7 @@ module IOContract {
        match ResolvePathForRenameNoFollowTerminalFields(fs, source)
        case Err(_) => false
        case Ok(resolvedSource) =>
-         match ResolvePathForRenameDestinationFields(fs, target)
+         match ResolvePathForRenameDestinationFields(fs, target, FsNodeAt(fs, resolvedSource).Directory?)
          case Err(_) => false
          case Ok(resolvedTarget) =>
            if InodeSameObject(fs, resolvedSource, resolvedTarget) then
@@ -3973,7 +3510,7 @@ module IOContract {
 
   // API-specific IO postconditions delegate to the shared contract relations.
   ghost predicate ReadFileSpec(
-    beforeFs: FileSystem,
+    beforeFs: FileSystem, beforeInput: InputState,
     beforeTrustedStreams: (TrustedStreamRequest) -> TrustedStreamResult,
     path: Path,
     data: Bytes,
@@ -3982,12 +3519,12 @@ module IOContract {
   )
   {
     TrustedReadFileContractFields(
-      beforeTrustedStreams, beforeFs, path, data, err, stage
+      beforeTrustedStreams, beforeFs, beforeInput, path, data, err, stage
     )
   }
 
   ghost predicate OpenReadFileSpec(
-    beforeFs: FileSystem,
+    beforeFs: FileSystem, beforeInput: InputState,
     beforeTrustedStreams: (TrustedStreamRequest) -> TrustedStreamResult,
     path: Path,
     data: Bytes,
@@ -3996,7 +3533,7 @@ module IOContract {
   )
   {
     TrustedOpenReadFileContractFields(
-      beforeTrustedStreams, beforeFs, path, data, err, stage
+      beforeTrustedStreams, beforeFs, beforeInput, path, data, err, stage
     )
   }
 
@@ -4035,15 +3572,10 @@ module IOContract {
     r == ObservedReadLinkResultFields(beforeFs, failures, path)
   }
 
-  ghost predicate ReadStdinAllSpec(beforeStdin: Bytes, afterStdin: Bytes, b: Bytes)
-  {
-    ReadStdinAllFields(beforeStdin, afterStdin, b)
-  }
-
   ghost predicate ReadStdinSpec(
-    beforeStdin: Bytes,
+    beforeStdin: InputState,
     beforeTrustedStreams: (TrustedStreamRequest) -> TrustedStreamResult,
-    afterStdin: Bytes,
+    afterStdin: InputState,
     data: Bytes,
     err: int
   )
@@ -4185,7 +3717,7 @@ module IOContract {
   }
 
   ghost predicate WriteFileSpec(
-    beforeFs: FileSystem, beforeProps: map<string, string>, beforeNow: int,
+    beforeFs: FileSystem, beforeUmask: bv32, beforeNow: int,
     beforeCredentials: ProcessCredentials,
     beforeTrustedFilesystem: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
     afterFs: FileSystem, path: Path, data: Bytes, ok: bool, err: int,
@@ -4193,7 +3725,7 @@ module IOContract {
     requestedCreateMode: bv32 := CREATE_FILE_MODE
   )
   {
-    var request := FilesystemWrite(beforeFs, path, data, beforeNow, beforeProps, beforeCredentials, requestedCreateMode);
+    var request := FilesystemWrite(beforeFs, path, data, beforeNow, beforeUmask, beforeCredentials, requestedCreateMode);
     var observed := beforeTrustedFilesystem(request);
     ValidFilesystemObservation(request, observed) &&
     ok == observed.ok && err == observed.err && afterFs == observed.postFs &&
@@ -4201,14 +3733,14 @@ module IOContract {
   }
 
   ghost predicate AppendFileSpec(
-    beforeFs: FileSystem, beforeProps: map<string, string>, beforeNow: int,
+    beforeFs: FileSystem, beforeUmask: bv32, beforeNow: int,
     beforeCredentials: ProcessCredentials,
     beforeTrustedFilesystem: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
     afterFs: FileSystem, path: Path, data: Bytes, ok: bool, err: int,
     committed: nat, stage: FileWriteStage
   )
   {
-    var request := FilesystemAppend(beforeFs, path, data, beforeNow, beforeProps, beforeCredentials);
+    var request := FilesystemAppend(beforeFs, path, data, beforeNow, beforeUmask, beforeCredentials);
     var observed := beforeTrustedFilesystem(request);
     ValidFilesystemObservation(request, observed) &&
     ok == observed.ok && err == observed.err && afterFs == observed.postFs &&
@@ -4262,9 +3794,9 @@ module IOContract {
         fs, BuildPath(IsAbsolutePath(path), RawPathSegmentsFields(path)))
   }
 
-  // Namespace and preservation guarantees only. Native mode, ownership, storage,
-  // timestamps and link counts remain observations, not a simulated POSIX policy.
-  ghost predicate DirectoryCreationEffectFields(
+  // Creating one entry: namespace and preservation guarantees. Metadata of the
+  // parent directory remains an observation.
+  ghost predicate EntryCreationEffectFields(
     before: FileSystem, path: Path, after: FileSystem
   )
   {
@@ -4275,13 +3807,13 @@ module IOContract {
       FsContainsPath(before, ParentPath(target)) &&
       FsNodeAt(before, ParentPath(target)).Directory? &&
       FsContainsPath(after, target) &&
-      FsNodeAt(after, target).Directory? &&
       var id := FsIdAt(after, target);
       var parentId := FsIdAt(before, ParentPath(target));
       id !in before.inodes &&
       InodeTreeCanInsert(before.inodes, before.namespace, PathSegments(target)) &&
       after.namespace == InodeTreeSetSubtreeSegments(
         before.namespace, PathSegments(target), InodeTreeNode(id, map[])) &&
+      after.cwd == before.cwd &&
       after.inodes.Keys == before.inodes.Keys + {id} &&
       (forall oldId | oldId in before.inodes ::
          if oldId != parentId then
@@ -4301,6 +3833,16 @@ module IOContract {
            after.inodes[oldId].node.Directory? &&
            after.inodes[oldId].node.mode == before.inodes[oldId].node.mode &&
            after.inodes[oldId].node.ext == before.inodes[oldId].node.ext)
+  }
+
+  // Mode, ownership, storage, timestamps and link count of the new directory
+  // remain observations, not a simulated POSIX policy.
+  ghost predicate DirectoryCreationEffectFields(
+    before: FileSystem, path: Path, after: FileSystem
+  )
+  {
+    EntryCreationEffectFields(before, path, after) &&
+    FsNodeAt(after, ResolveDirectoryCreationPathFields(before, path).v).Directory?
   }
 
   // Path lookup may read a symlink without changing its target or inode identity.
@@ -4343,6 +3885,7 @@ module IOContract {
       var parentId := FsIdAt(before, ParentPath(target));
       id != parentId &&
       after.namespace == InodeTreeRemoveSegments(before.namespace, PathSegments(target)) &&
+      after.cwd == RemainingWorkingDirectory(before.cwd, PathSegments(target)) &&
       after.inodes.Keys == (if InodeNamespaceRefCount(before.namespace, id) == 1
                             then before.inodes.Keys - {id} else before.inodes.Keys) &&
       (forall oldId | oldId in after.inodes ::
@@ -4380,7 +3923,7 @@ module IOContract {
         var id := FsIdAt(before,existing);
         var parentId := FsIdAt(before,ParentPath(destination));
         after.namespace == InodeTreeSetSubtreeSegments(before.namespace,PathSegments(destination),InodeTreeNode(id,map[])) &&
-        after.inodes.Keys == before.inodes.Keys &&
+        after.cwd == before.cwd && after.inodes.Keys == before.inodes.Keys &&
         (forall oldId | oldId in before.inodes ::
            if oldId == id then
              var prior := before.inodes[id];
@@ -4416,72 +3959,59 @@ module IOContract {
     case Err(_) => false
     case Ok(target) =>
       FsContainsPath(before, target) && FsNodeAt(before, target).Regular? &&
-      after.namespace == before.namespace && after.inodes.Keys == before.inodes.Keys &&
+      after.namespace == before.namespace && after.cwd == before.cwd &&
+      after.inodes.Keys == before.inodes.Keys &&
       var id := FsIdAt(before, target);
-      var prior := before.inodes[id];
-      var observed := after.inodes[id];
-      observed.node.Regular? && observed.hostKey == prior.hostKey &&
-      observed.links == prior.links && observed.ownership == prior.ownership &&
-      observed.kind == prior.kind && observed.node.ext == prior.node.ext &&
-      TruncatedContentsFields(prior.node.data, size, observed.node.data) &&
-      // Linux may clear set-ID bits. The other permission bits are preserved.
-      (observed.node.mode & (1023 as bv32)) == (prior.node.mode & (1023 as bv32)) &&
-      (observed.node.mode & (3072 as bv32) & (prior.node.mode ^ ALL_MODE_BITS)) == (0 as bv32) &&
-      observed.node.times.atimeSec == prior.node.times.atimeSec &&
-      observed.node.times.atimeNsec == prior.node.times.atimeNsec &&
+      after.inodes[id].node.Regular? &&
+      TruncatedContentsFields(before.inodes[id].node.data, size, after.inodes[id].node.data) &&
+      after.inodes[id].storage.size == size &&
+      StoredContentsEffectFields(before.inodes[id], after.inodes[id].node.data, after.inodes[id]) &&
       (forall other | other in before.inodes && other != id ::
          TraversalRecordEffectFields(before.inodes[other], after.inodes[other]))
   }
 
-  // Lookup may fail because of storage, allocation, access-control or name-limit
-  // conditions absent from the inode model. These are Linux lookup errors, not
-  // an arbitrary substitute for a modeled ENOENT/ENOTDIR/ELOOP cause.
-  const NativeLookupFaultErrnos: set<int> := {Errno.EIO, Errno.ENOMEM, Errno.EACCES, Errno.ENAMETOOLONG}
-  const NativeMutationFaultErrnos: set<int> := {Errno.EPERM, Errno.EIO, Errno.ENOMEM, Errno.EACCES, Errno.ENOSPC, Errno.EROFS, Errno.EDQUOT}
-
-  ghost function LookupFailureErrnosFields(fs: FileSystem, path: Path, follow: bool): set<int>
+  // Setting times changes the times of the selected inode and nothing else.
+  ghost predicate SetTimesEffectFields(
+    before: FileSystem, path: Path, follow: bool, now: int,
+    atime: TimestampUpdate, mtime: TimestampUpdate, after: FileSystem
+  )
   {
-    NativeLookupFaultErrnos +
-    (match ResolvePathForMetadataFields(fs, path, follow)
-     case Err(error) => {IOErrorErrno(error)}
-     case Ok(_) => {})
+    match ResolvePathForMetadataFields(before, path, follow)
+    case Err(_) => false
+    case Ok(target) =>
+      FsContainsPath(before, target) &&
+      after.namespace == before.namespace && after.inodes.Keys == before.inodes.Keys &&
+      var id := FsIdAt(before, target);
+      var prior := NodeTimes(before.inodes[id].node);
+      var updated := NodeTimes(after.inodes[id].node);
+      after.inodes[id] == before.inodes[id].(node := WithNodeTimes(before.inodes[id].node, updated)) &&
+      TimestampUpdateMatchesFields(prior.atimeSec, prior.atimeNsec, atime, now, updated.atimeSec, updated.atimeNsec) &&
+      TimestampUpdateMatchesFields(prior.mtimeSec, prior.mtimeNsec, mtime, now, updated.mtimeSec, updated.mtimeNsec) &&
+      (if atime == Keep && mtime == Keep then
+         updated.ctimeSec == prior.ctimeSec && updated.ctimeNsec == prior.ctimeNsec
+       else updated.ctimeSec == now && ValidTimestampNanoseconds(updated.ctimeNsec)) &&
+      (forall other | other in before.inodes && other != id ::
+         TraversalRecordEffectFields(before.inodes[other], after.inodes[other]))
   }
 
-  ghost function HardLinkFailureErrnosFields(fs: FileSystem, source: Path, target: Path, followSource: bool := false): set<int>
+  function SpecialNodeFileKind(kind: SpecialNodeKind): FileKind
   {
-    if (0 as char) in source || (0 as char) in target then {Errno.EINVAL}
-    else
-      match ResolvePathForMetadataFields(fs, source, followSource)
-      case Err(error) => NativeLookupFaultErrnos + {IOErrorErrno(error)}
-      case Ok(resolvedSource) =>
-        if target == "" then NativeLookupFaultErrnos + {Errno.ENOENT}
-        else
-          match ResolvePathForCreateNoFollowTerminalFields(fs, target)
-          case Err(error) => NativeLookupFaultErrnos + {IOErrorErrno(error)}
-          case Ok(resolvedTarget) =>
-            if FsContainsPath(fs, resolvedTarget) then NativeLookupFaultErrnos + {Errno.EEXIST}
-            else if FsNodeAt(fs, resolvedSource).Directory? then NativeLookupFaultErrnos + {Errno.EPERM}
-            else NativeMutationFaultErrnos + {Errno.EXDEV, Errno.EMLINK}
+    match kind
+    case FifoNode => FifoKind
+    case BlockDeviceNode => BlockDeviceKind
+    case CharacterDeviceNode => CharacterDeviceKind
   }
 
-  ghost function EntryRemovalFailureErrnosFields(fs: FileSystem, path: Path, directory: bool): set<int>
+  // mknod adds one entry: an empty special file with the requested mode minus the umask.
+  ghost predicate SpecialNodeCreationEffectFields(
+    before: FileSystem, path: Path, kind: SpecialNodeKind, requestedMode: bv32, umask: bv32, after: FileSystem
+  )
   {
-    if path == "" then NativeLookupFaultErrnos + {Errno.ENOENT}
-    else if (0 as char) in path then {Errno.EINVAL}
-    else
-      var entry := BuildPath(IsAbsolutePath(path), RawPathSegmentsFields(path));
-      match ResolvePathForMetadataFields(fs, entry, false)
-      case Err(error) => NativeLookupFaultErrnos + {IOErrorErrno(error)}
-      case Ok(target) =>
-        if directory then
-          if !FsNodeAt(fs, target).Directory? then NativeLookupFaultErrnos + {Errno.ENOTDIR}
-          else NativeMutationFaultErrnos + {Errno.EBUSY, Errno.EINVAL, Errno.ENOTEMPTY}
-        else if HasTrailingSlash(path) && FsNodeAt(fs, target).Symlink? then
-          NativeLookupFaultErrnos + {Errno.ENOTDIR}
-        else if HasTrailingSlash(path) && !FsNodeAt(fs, target).Directory? then
-          NativeLookupFaultErrnos + {Errno.ENOTDIR}
-        else if FsNodeAt(fs, target).Directory? then NativeLookupFaultErrnos + {Errno.EISDIR}
-        else NativeMutationFaultErrnos + {Errno.EBUSY}
+    EntryCreationEffectFields(before, path, after) &&
+    var created := after.inodes[FsIdAt(after, ResolveDirectoryCreationPathFields(before, path).v)];
+    created.kind == SpecialNodeFileKind(kind) && created.links == LinkCountKnown(1) &&
+    created.node.Regular? && created.node.data == [] &&
+    NodeMode(created.node) == NormalizeMode(requestedMode & (umask ^ ALL_MODE_BITS))
   }
 
   function FilesystemRequestHasInvalidAbiPath(request: TrustedFilesystemRequest): bool
@@ -4493,53 +4023,17 @@ module IOContract {
     else (0 as char) in request.path
   }
 
-  ghost function FilesystemFailureErrnosFields(request: TrustedFilesystemRequest): set<int>
+  ghost predicate FilesystemFailureErrnoFields(request: TrustedFilesystemRequest, err: int)
   {
-    if FilesystemRequestHasInvalidAbiPath(request) then {Errno.EINVAL} else
-    match request
-    case FilesystemQuery(fs, path, follow) => LookupFailureErrnosFields(fs, path, follow) + {Errno.EOVERFLOW}
-    case FilesystemCreate(fs, path, _) =>
-      NativeMutationFaultErrnos + NativeLookupFaultErrnos + {Errno.EINTR, Errno.EBADF, Errno.ENFILE, Errno.EMFILE} +
-      (if CreateFileFailureErrFields(fs, path) == 0 then {}
-       else {CreateFileFailureErrFields(fs, path)})
-    case FilesystemSetTimes(fs, path, follow, _, atime, mtime) =>
-      LookupFailureErrnosFields(fs, path, follow) + NativeMutationFaultErrnos + {Errno.EINVAL, Errno.EOVERFLOW} +
-      (if !TimestampUpdateValidFields(atime) || !TimestampUpdateValidFields(mtime) then {Errno.EINVAL} else {})
-    case FilesystemCreateHardLink(fs, source, target, _, followSource) =>
-      HardLinkFailureErrnosFields(fs, source, target, followSource)
-    case FilesystemUnlink(fs, path, _) => EntryRemovalFailureErrnosFields(fs, path, false)
-    case FilesystemRemoveDirectory(fs, path, _) => EntryRemovalFailureErrnosFields(fs, path, true)
-    case FilesystemCreateDirectory(fs, path, _, _, _) =>
-      NativeMutationFaultErrnos + NativeLookupFaultErrnos +
-      (if path == "" then {Errno.ENOENT}
-       else match ResolveDirectoryCreationPathFields(fs, path)
-            case Err(error) => {IOErrorErrno(error)}
-            case Ok(target) => if FsContainsPath(fs, target) then {Errno.EEXIST} else {})
-    case FilesystemTruncate(fs, path, _, _) =>
-      LookupFailureErrnosFields(fs, path, true) + NativeMutationFaultErrnos + {Errno.EINVAL, Errno.EFBIG} +
-      (match ResolvePathForMetadataFields(fs, path, true)
-       case Err(_) => {}
-       case Ok(target) => if FsNodeAt(fs, target).Directory? then {Errno.EISDIR} else {})
-    case FilesystemCreateSpecialNode(fs, path, _, _, _, _, _, _) =>
-      NativeMutationFaultErrnos + NativeLookupFaultErrnos + {Errno.EINVAL} +
-      (if path == "" then {Errno.ENOENT}
-       else match ResolveDirectoryCreationPathFields(fs, path)
-            case Err(error) => {IOErrorErrno(error)}
-            case Ok(target) => if FsContainsPath(fs, target) then {Errno.EEXIST} else {})
-    case FilesystemWrite(fs, path, _, _, _, _, _) =>
-      WriteOpenFailureErrnosFields(fs, path) + {Errno.EINTR, Errno.EIO, Errno.EBADF, Errno.EFBIG, Errno.ENOSPC, Errno.EROFS, Errno.EPIPE, Errno.EDQUOT}
-    case FilesystemAppend(fs, path, _, _, _, _) =>
-      WriteOpenFailureErrnosFields(fs, path) + {Errno.EINTR, Errno.EIO, Errno.EBADF, Errno.EFBIG, Errno.ENOSPC, Errno.EROFS, Errno.EPIPE, Errno.EDQUOT}
-    case FilesystemSync(fs, target, _) =>
-      {Errno.EINTR, Errno.EIO, Errno.EBADF, Errno.EINVAL, Errno.ENFILE, Errno.EMFILE, Errno.ENOSPC, Errno.EROFS} +
-      (if target.PathSyncTarget? then LookupFailureErrnosFields(fs, target.path, true) else {})
+    if FilesystemRequestHasInvalidAbiPath(request) then err == Errno.EINVAL else NativeErrnoFields(err)
   }
 
   // Failed atomic mutations preserve entries and inode records. Path traversal
   // can refresh symlink access times even when the terminal mutation fails.
   ghost predicate FailedFilesystemEffectFields(before: FileSystem, after: FileSystem)
   {
-    before.namespace == after.namespace && before.inodes.Keys == after.inodes.Keys &&
+    before.namespace == after.namespace && before.cwd == after.cwd &&
+    before.inodes.Keys == after.inodes.Keys &&
     (forall id | id in before.inodes ::
        if before.inodes[id].node.Symlink? then
          var times := NodeTimes(before.inodes[id].node);
@@ -4587,7 +4081,7 @@ module IOContract {
        case Err(_) => false
        case Ok(target) => !FsContainsPath(fs, target))
     case FilesystemCreateSpecialNode(fs, path, _, _, _, _, _, _) =>
-      path != "" &&
+      path != "" && !HasTrailingSlash(path) &&
       (match ResolveDirectoryCreationPathFields(fs, path)
        case Err(_) => false
        case Ok(target) => !FsContainsPath(fs, target))
@@ -4602,44 +4096,35 @@ module IOContract {
       else mode != SyncAllFilesystems && ResolvePathForMetadataFields(fs, target.path, true).Ok?
   }
 
-  // Metadata observations may refresh times, but cannot invent an identity or kind.
-  ghost predicate FilesystemQueryShapeFields(request: TrustedFilesystemRequest,
-                                             result: TrustedFilesystemResult)
-  {
-    request.FilesystemQuery? && result.ok ==>
-      match ResolvePathForMetadataFields(request.preFs, request.path, request.followSymlink)
-      case Err(_) => false
-      case Ok(target) =>
-        FsContainsPath(request.preFs, target) &&
-        var record := request.preFs.inodes[FsIdAt(request.preFs, target)];
-        result.isDir == record.node.Directory? &&
-        result.isSymlink == record.node.Symlink? &&
-        HostInodeKey(result.device, result.inode) == record.hostKey &&
-        0 <= result.linkCount && record.links == LinkCountKnown(result.linkCount as nat)
-  }
-
   ghost predicate ValidFilesystemObservation(
     request: TrustedFilesystemRequest, result: TrustedFilesystemResult
   )
   {
     0 <= result.err && (result.ok <==> result.err == 0) &&
-    FilesystemQueryShapeFields(request, result) &&
     (result.ok ==> FilesystemRequestCanSucceedFields(request)) &&
-    (!result.ok ==> result.err in FilesystemFailureErrnosFields(request)) &&
+    (!result.ok ==> FilesystemFailureErrnoFields(request, result.err)) &&
     (request.FilesystemQuery? || request.FilesystemSync? ==> result.postFs == request.preFs) &&
+    (request.FilesystemCreateSpecialNode? || request.FilesystemSetTimes? ==>
+       result.postFs.cwd == request.preFs.cwd) &&
     (request.FilesystemCreate? ==>
        if result.ok then
          CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs)
        else
+         // Closing the new file can fail after its creation.
          FailedFilesystemEffectFields(request.preFs, result.postFs) ||
-         (result.err in {Errno.EINTR, Errno.EIO, Errno.EBADF, Errno.ENOSPC, Errno.EDQUOT} &&
-          CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs))) &&
+         CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs)) &&
     ((!result.ok && !request.FilesystemAppend? && !request.FilesystemWrite? && !request.FilesystemCreate?) ==>
        FailedFilesystemEffectFields(request.preFs, result.postFs)) &&
     (request.FilesystemCreateHardLink? && result.ok ==>
        HardLinkEffectFields(request.preFs,request.source,request.hardLinkTarget,request.followSource,result.postFs)) &&
     (request.FilesystemCreateDirectory? && result.ok ==>
        DirectoryCreationEffectFields(request.preFs, request.path, result.postFs)) &&
+    (request.FilesystemCreateSpecialNode? && result.ok ==>
+       SpecialNodeCreationEffectFields(request.preFs, request.path, request.kind,
+                                       request.requestedMode, request.umask, result.postFs)) &&
+    (request.FilesystemSetTimes? && result.ok ==>
+       SetTimesEffectFields(request.preFs, request.path, request.followSymlink, request.now,
+                            request.atime, request.mtime, result.postFs)) &&
     (request.FilesystemUnlink? && result.ok ==>
        EntryRemovalEffectFields(request.preFs, request.path, false, result.postFs)) &&
     (request.FilesystemRemoveDirectory? && result.ok ==>
@@ -4652,9 +4137,9 @@ module IOContract {
        CreatedRegularOwnershipFields(request.preFs, request.credentials, request.path,
                                      result.writeStage != WriteOpenFailed, result.postFs) &&
        (if request.FilesystemWrite? then
-          CreatedRegularRequestedModeFields(request.preFs, request.props, request.path,
+          CreatedRegularRequestedModeFields(request.preFs, request.umask, request.path,
                                             result.writeStage != WriteOpenFailed, result.postFs, request.requestedCreateMode)
-        else CreatedRegularModeFields(request.preFs, request.props, request.path,
+        else CreatedRegularModeFields(request.preFs, request.umask, request.path,
                                       result.writeStage != WriteOpenFailed, result.postFs)))
   }
 
@@ -4664,8 +4149,8 @@ module IOContract {
     ensures ValidFilesystemObservation(request, result)
   {
     TrustedFilesystemResult(false,
-                            if Errno.EIO in FilesystemFailureErrnosFields(request) then Errno.EIO else Errno.EINVAL,
-                            request.preFs, 0, 0, 0, 0, false, false, 0, 0, 0, 0, WriteOpenFailed)
+                            Errno.EINVAL,
+                            request.preFs, 0, WriteOpenFailed)
   }
 
   // Validate the provider itself so stronger extern contracts do not silently
@@ -4855,31 +4340,6 @@ module IOContract {
       beforeTrustedFilesystem, beforeFs, beforeNow,
       path, followSymlink, Keep, Current,
       ok, err, afterFs
-    )
-  }
-
-  ghost predicate GetFileTimesSpec(
-    beforeFs: FileSystem,
-    beforeTrustedFilesystem: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-    path: Path,
-    followSymlink: bool,
-    ok: bool,
-    atimeSec: int,
-    atimeNsec: int,
-    mtimeSec: int,
-    mtimeNsec: int,
-    isDir: bool,
-    isSymlink: bool,
-    device: int,
-    inode: int,
-    linkCount: int,
-    err: int
-  )
-  {
-    TrustedFilesystemQueryContractFields(
-      beforeTrustedFilesystem, beforeFs, path, followSymlink, ok,
-      atimeSec, atimeNsec, mtimeSec, mtimeNsec,
-      isDir, isSymlink, device, inode, linkCount, err
     )
   }
 
@@ -5117,9 +4577,9 @@ module IOContract {
     FileSystemTopologyUnchangedExceptMode(beforeFs, afterFs)
   }
 
-  ghost predicate GetUmaskSpec(beforeProps: map<string, string>, mask: bv32)
+  ghost predicate GetUmaskSpec(beforeUmask: bv32, mask: bv32)
   {
-    mask == GetUmaskResultFields(beforeProps)
+    mask == beforeUmask
   }
 
   ghost predicate OpenDirSpec(
@@ -5143,7 +4603,6 @@ module IOContract {
 
   ghost predicate ResolvePathIdentitySpec(
     beforeFs: FileSystem,
-    beforeCwd: Path,
     failures: (NativeFailureRequest) -> int,
     path: Path,
     ok: bool,
@@ -5151,9 +4610,9 @@ module IOContract {
     err: int
   )
   {
-    NativeFailureContractFields(failures, ResolveIdentityRequest(beforeFs, beforeCwd, path), err) &&
+    NativeFailureContractFields(failures, ResolveIdentityRequest(beforeFs, path), err) &&
     ResolvePathIdentityContractFields(
-      beforeFs, beforeCwd, path, ok, resolvedPath, err
+      beforeFs, path, ok, resolvedPath, err
     )
   }
 
@@ -5386,23 +4845,6 @@ module IOContract {
        |capabilities[left].descriptor| == 1 && capabilities[left].descriptor == capabilities[right].descriptor ==> left == right)
   }
 
-  function DirectoryOperationErrnos(operation: DirectoryOperation): set<int>
-  {
-    match operation
-    case DirectoryGetCwd =>
-      NativeLookupFaultErrnos + {Errno.ENOENT,Errno.ENOTDIR,Errno.ERANGE,
-                                 Errno.EMFILE,Errno.ENFILE,Errno.EINTR,Errno.EOVERFLOW,Errno.ELOOP}
-    case DirectoryCurrentStatus => NativeLookupFaultErrnos + {Errno.EOVERFLOW,Errno.EINTR,Errno.ENOTDIR}
-    case DirectoryOpenParent => NativeLookupFaultErrnos + {Errno.ENFILE,Errno.EMFILE,Errno.ENOTDIR}
-    case DirectoryGetDescriptor => {Errno.EBADF,Errno.EOPNOTSUPP}
-    case DirectoryFchdir => {Errno.EACCES,Errno.EBADF,Errno.EINTR,Errno.ENOTDIR,Errno.ENOENT,Errno.EIO}
-    case DirectoryChdirParent => NativeLookupFaultErrnos + {Errno.ENOENT,Errno.ENOTDIR,Errno.ELOOP}
-    case DirectoryFstat => {Errno.EBADF,Errno.EINTR,Errno.EIO,Errno.ENOMEM,Errno.EOVERFLOW}
-    case DirectoryReadNext => {Errno.EBADF,Errno.EIO,Errno.EINTR,Errno.ENOENT,Errno.ENOMEM,Errno.EOVERFLOW}
-    case DirectoryEntryLstat => NativeLookupFaultErrnos + {Errno.ENOENT,Errno.ENOTDIR,Errno.ELOOP,Errno.EOVERFLOW,Errno.EINTR}
-    case DirectoryClose => {Errno.EBADF,Errno.EINTR,Errno.EIO}
-  }
-
   ghost predicate DirectoryRequestFields(request: DirectoryRequest)
   {
     LiveDirectoryTopologyFields(request.fs,request.topology) &&
@@ -5419,18 +4861,26 @@ module IOContract {
     observed.(times := expected.times) == expected
   }
 
+  // The live topology and the file system describe one working directory.
+  predicate WorkingDirectoryAgreesFields(request: DirectoryRequest)
+  {
+    request.position in request.topology.nodes &&
+    request.topology.nodes[request.position].pathname ==
+    (if request.fs.cwd == "" then [] else [request.fs.cwd])
+  }
+
   ghost predicate DirectoryResponseFields(request: DirectoryRequest, response: DirectoryResponse)
   {
     DirectoryRequestFields(request) &&
     0 <= response.err &&
     (if response.err != 0 then
-       response.err in DirectoryOperationErrnos(request.operation) &&
+       NativeErrnoFields(response.err) &&
        (request.operation == DirectoryReadNext && request.handle in request.capabilities ==>
           response.remainingAfterReadError <= request.capabilities[request.handle].remaining)
      else
+       WorkingDirectoryAgreesFields(request) &&
        match request.operation
-       case DirectoryGetCwd =>
-         request.topology.nodes[request.position].pathname == [response.path]
+       case DirectoryGetCwd => response.path != "" && response.path == request.fs.cwd
        case DirectoryCurrentStatus =>
          DirectoryStatusSameStructure(request.topology.nodes[request.position].status,response.status)
        case DirectoryOpenParent => response.handle !in request.capabilities &&
@@ -5478,7 +4928,7 @@ module IOContract {
   ghost predicate DirectoryOperationSpec(request: DirectoryRequest,
                                          observations: DirectoryObservations, response: DirectoryResponse,
                                          afterPosition: DirectoryPosition, afterCapabilities: map<int,DirectoryCapabilityState>,
-                                         afterOrdinal: nat, afterStatusOrdinal: nat, afterCwdHint: Path)
+                                         afterOrdinal: nat, afterStatusOrdinal: nat)
   {
     response == observations(request) && DirectoryResponseFields(request,response) &&
     afterOrdinal == request.ordinal + 1 &&
@@ -5486,13 +4936,7 @@ module IOContract {
     (if request.operation == DirectoryCurrentStatus || request.operation == DirectoryFstat ||
         request.operation == DirectoryEntryLstat then 1 else 0) &&
     afterPosition == DirectoryNextPositionFields(request,response) &&
-    afterCapabilities == DirectoryNextCapabilitiesFields(request,response) &&
-    afterCwdHint ==
-    (if response.err == 0 &&
-        (request.operation == DirectoryFchdir || request.operation == DirectoryChdirParent) &&
-        |request.topology.nodes[afterPosition].pathname| == 1
-     then request.topology.nodes[afterPosition].pathname[0]
-     else request.cwdHint)
+    afterCapabilities == DirectoryNextCapabilitiesFields(request,response)
   }
 
   ghost function DirectoryPathResultFields(response: DirectoryResponse): IOResult<Path>
@@ -5571,7 +5015,7 @@ module IOContract {
               InodeChildNameValid(entry.name)
   {
     reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
-    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId();
+    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
     reveal InodeFsLookupTreeSegments(), PathSegments();
     assert PathSegments("/") == [];
     assert InodeFsLookupTreeSegments(fs.inodes,fs.namespace,[]) == Result.Ok(fs.namespace);
@@ -5609,6 +5053,7 @@ module IOContract {
   {
     hide *;
     RootDirectorySnapshotFields(fs);
+    reveal IsAbsolutePath(), FsAbsolutePath(), FsSegments();
     reveal InodeTreeWellFormed();
     reveal DirectoryEntriesForPathFields(), DirectoryEntriesForTreeFields();
     var entry :| entry in DirectoryEntriesForPathFields(fs,"/") && entry.name == name;
@@ -5622,7 +5067,7 @@ module IOContract {
     reveal AppendPath(), PathSegments(), StripLeadingSlash(), IsAbsolutePath();
     assert StripLeadingSlash(AppendPath("/",name)) == StripLeadingSlash(name);
     assert PathSegments(AppendPath("/",name)) == [name];
-    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), InodeFsLookupTreeSegments(), FsLookupSegments(), FsIdAt();
+    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath(), InodeFsLookupTreeSegments(), FsLookupSegments(), FsIdAt();
     assert InodeFsLookupTreeSegments(fs.inodes,fs.namespace.children[name],[]) == Result.Ok(fs.namespace.children[name]);
     assert InodeFsLookupTreeSegments(fs.inodes,fs.namespace,[name]) == Result.Ok(fs.namespace.children[name]);
   }
@@ -5743,13 +5188,13 @@ module IOContract {
 
   lemma DirectoryStateAdmitsRequest(state: ValidDirectoryState, fs: FileSystem,
                                     operation: DirectoryOperation, handle: int, fd: int, name: string,
-                                    statusOrdinal: nat, cwdHint: Path, occupiedLegacyHandles: set<int> := {})
+                                    statusOrdinal: nat, occupiedLegacyHandles: set<int> := {})
     requires occupiedLegacyHandles !! state.capabilities.Keys
     requires operation == DirectoryEntryLstat ==> InodeChildNameValid(name)
     requires DirectoryOperationCapabilitiesCurrentFields(state.model.views(fs),
                                                          state.capabilities,operation,handle,fd)
     ensures DirectoryRequestFields(DirectoryRequest(operation,state.ordinal,fs,
-                                                    state.model.views(fs),state.position,state.capabilities,handle,fd,name,statusOrdinal,cwdHint,occupiedLegacyHandles))
+                                                    state.model.views(fs),state.position,state.capabilities,handle,fd,name,statusOrdinal,occupiedLegacyHandles))
   {
     reveal DirectoryStateFields(), DirectoryModelFields();
     reveal DirectoryRequestFields(), LiveDirectoryCapabilitiesFields();
@@ -5780,6 +5225,51 @@ module IOContract {
       var handle :| handle in handles;
       request.capabilities[handle].position
     else request.position
+  }
+
+  lemma MovedWorkingDirectoryValid(fs: FileSystem, topology: LiveDirectoryTopology,
+                                   position: DirectoryPosition)
+    requires LiveDirectoryTopologyFields(fs,topology)
+    requires position in topology.nodes
+    ensures ValidInodeFileSystemData(fs.(cwd := DirectoryPositionPathFields(topology,position)))
+  {
+    hide *;
+    reveal DirectoryPositionPathFields(), ValidInodeFileSystemData(), InodeNamespaceWellFormed();
+    reveal InodeUniqueHostKeys(), InodeValidLinkObservations(), WorkingDirectoryValid();
+    var node := topology.nodes[position];
+    if |node.pathname| == 1 {
+      var path := node.pathname[0];
+      assert IsAbsolutePath(path) && NormalizePath(path) == path &&
+             FsContainsPath(fs,path) && FsNodeAt(fs,path).Directory? by {
+        reveal LiveDirectoryTopologyFields();
+      }
+      reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath(), FsNodeAt(), InodeFsNodeAt();
+      reveal InodeFsLookupNode(), FsSegments(), FsAbsolutePath();
+    }
+  }
+
+  // The name of a live directory position, or "" when it has none.
+  function DirectoryPositionPathFields(topology: LiveDirectoryTopology, position: DirectoryPosition): Path
+    requires position in topology.nodes
+  {
+    var pathname := topology.nodes[position].pathname;
+    if |pathname| == 1 then pathname[0] else ""
+  }
+
+  // Changing the directory changes only the working directory of the model.
+  ghost function DirectoryNextFileSystemFields(request: DirectoryRequest,
+                                               response: DirectoryResponse): (after: FileSystem)
+    requires DirectoryResponseFields(request,response)
+  {
+    if response.err == 0 &&
+       (request.operation == DirectoryFchdir || request.operation == DirectoryChdirParent) then
+      var position := DirectoryNextPositionFields(request,response);
+      assert LiveDirectoryTopologyFields(request.fs,request.topology) && position in request.topology.nodes by {
+        reveal DirectoryRequestFields(), LiveDirectoryTopologyFields(), LiveDirectoryCapabilitiesFields();
+      }
+      MovedWorkingDirectoryValid(request.fs,request.topology,position);
+      request.fs.(cwd := DirectoryPositionPathFields(request.topology,position))
+    else request.fs
   }
 
   ghost function DirectoryNextCapabilitiesFields(request: DirectoryRequest,
@@ -6179,7 +5669,7 @@ module IOContract {
     ensures SimpleSegments(PathSegments(path))
   {
     reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
-    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId();
+    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
     var tree := InodeFsLookupTreeSegments(fs.inodes,fs.namespace,PathSegments(path)).v;
     LookupProof.InodeLookupTreeWellFormed(fs.inodes,fs.namespace,PathSegments(path),tree);
     LookupSegmentsSimple(fs.inodes,fs.namespace,PathSegments(path),tree);
@@ -6205,7 +5695,7 @@ module IOContract {
     LookupAppend(fs.inodes,fs.namespace,PathSegments(path),tree,name);
     CanonicalPathFields(path);
     AppendBuiltPathFields(PathSegments(path),name);
-    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsIdAt();
+    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath(), FsIdAt();
   }
 
   ghost function NamedDirectoryEntriesFields(fs: FileSystem,
@@ -6244,14 +5734,16 @@ module IOContract {
       {
         var name :| name in tree.children && ValidLeafName(name) &&
                     entry == EntryForNode(name,InodeTreeChildNodeFields(fs,tree,name));
-        assert entry.name == name;
+        var expected := EntryForNode(name,InodeTreeChildNodeFields(fs,tree,name));
+        assert expected.name == name by { hide *; reveal EntryForNode(); }
+        assert entry == expected;
       }
       forall name | name in entries
         ensures name in (set entry | entry in DirectoryEntriesForPathFields(fs,path) :: entry.name)
       {
         var entry := EntryForNode(name,InodeTreeChildNodeFields(fs,tree,name));
         assert entry in DirectoryEntriesForPathFields(fs,path);
-        assert entry.name == name;
+        assert entry.name == name by { hide *; reveal EntryForNode(); }
       }
     }
     reveal LiveRecordStatusFields(), LiveObjectRecordsFields(), DirectoryStatusSameStructure();
@@ -6339,7 +5831,7 @@ module IOContract {
       var found := InodeFsLookupTreeSegments(fs.inodes,fs.namespace,segments).v;
       LookupPrefix(fs.inodes,fs.namespace,segments,found,|segments|-1);
       assert FsContainsPath(fs,parentPath) by {
-        reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId();
+        reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
       }
       assert FsNodeAt(fs,parentPath).Directory? by {
         reveal FsNodeAt(), InodeFsNodeAt(), InodeFsLookupNode();
@@ -6420,7 +5912,7 @@ module IOContract {
 
   function CanonicalExistingPathFields(fs: FileSystem,path: Path): (canonical: Path)
     requires FsContainsPath(fs,path)
-    ensures canonical == BuildPath(true,PathSegments(path))
+    ensures canonical == BuildPath(true,FsSegments(fs,path))
     ensures IsAbsolutePath(canonical)
     ensures NormalizePath(canonical) == canonical
     ensures FsContainsPath(fs,canonical)
@@ -6428,8 +5920,8 @@ module IOContract {
     ensures FsNodeAt(fs,canonical) == FsNodeAt(fs,path)
   {
     reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
-    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId();
-    var segments := PathSegments(path);
+    reveal FsContainsPath(), InodeFsContainsPath(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
+    var segments := FsSegments(fs,path);
     var tree := InodeFsLookupTreeSegments(fs.inodes,fs.namespace,segments).v;
     LookupSegmentsSimple(fs.inodes,fs.namespace,segments,tree);
     BuiltSegmentsFields(segments);
@@ -6554,12 +6046,16 @@ module IOContract {
     assert InodeUniqueHostKeys(after);
     assert InodeValidLinkObservations(after);
     assert after.inodes[after.namespace.id].node.Directory? by { reveal InodeSameNodeKind(); }
+    assert WorkingDirectoryValid(after) by {
+      LookupProof.InodeLookupAcrossRecords(fs.inodes,records,fs.namespace,PathSegments(fs.cwd));
+      reveal WorkingDirectoryValid(),InodeSameNodeKind();
+    }
     assert ValidInodeFileSystemData(after);
     reveal FileSystemTopologyUnchangedExceptMode();
   }
 
   ghost function ModeChangedFilesystemFields(fs:FileSystem,key:HostInodeKey,mode:bv32,now:int):(after:FileSystem)
-    ensures after.namespace==fs.namespace
+    ensures after.namespace==fs.namespace && after.cwd==fs.cwd
     ensures after.inodes==ModeChangedRecordsFields(fs.inodes,key,mode,now)
     ensures FileSystemTopologyUnchangedExceptMode(fs,after)
   {
@@ -6616,8 +6112,8 @@ module IOContract {
     hide *;
     var after:=ModeChangedFilesystemFields(fs,key,mode,now);
     FileSystemTopologyPathFields(fs,after,path);
-    FileSystemTopologyLookupSegmentsFields(fs,after,PathSegments(path));
-    reveal FsIdAt(),InodeFsLookupId(),FsLookupSegments();
+    FileSystemTopologyLookupSegmentsFields(fs,after,FsSegments(fs,path));
+    reveal FsIdAt(),InodeFsLookupId(), FsSegments(), FsAbsolutePath(),FsLookupSegments();
   }
 
   lemma DirectoryEntryShapeFields(path:Path,before:FsNode,after:FsNode)
@@ -6635,15 +6131,19 @@ module IOContract {
     ensures DirectoryEntriesForPathFields(before,path)==DirectoryEntriesForPathFields(after,path)
   {
     hide *;
+    var segments:=FsSegments(before,path);
+    assert FsSegments(after,path)==segments by {
+      reveal FsSegments(),FsAbsolutePath(),FileSystemTopologyUnchangedExceptMode();
+    }
     FileSystemTopologyPathFields(before,after,path);
-    FileSystemTopologyLookupSegmentsFields(before,after,PathSegments(path));
-    reveal DirectoryEntriesForPathFields(),FsLookupSegments(),FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId();
-    var tree:=InodeFsLookupTreeSegments(before.inodes,before.namespace,PathSegments(path)).v;
+    FileSystemTopologyLookupSegmentsFields(before,after,segments);
+    reveal DirectoryEntriesForPathFields(),FsLookupSegments(),FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId(), FsSegments(), FsAbsolutePath();
+    var tree:=InodeFsLookupTreeSegments(before.inodes,before.namespace,segments).v;
     assert InodeTreeWellFormed(before.namespace,before.inodes) && InodeTreeWellFormed(after.namespace,after.inodes) by {
       reveal ValidInodeFileSystemData(),InodeNamespaceWellFormed();
     }
-    LookupProof.InodeLookupTreeWellFormed(before.inodes,before.namespace,PathSegments(path),tree);
-    LookupProof.InodeLookupTreeWellFormed(after.inodes,after.namespace,PathSegments(path),tree);
+    LookupProof.InodeLookupTreeWellFormed(before.inodes,before.namespace,segments,tree);
+    LookupProof.InodeLookupTreeWellFormed(after.inodes,after.namespace,segments,tree);
     reveal DirectoryEntriesForTreeFields();
     forall name | name in tree.children && ValidLeafName(name)
       ensures EntryForNode(name,InodeTreeChildNodeFields(before,tree,name))==EntryForNode(name,InodeTreeChildNodeFields(after,tree,name))
@@ -6671,7 +6171,7 @@ module IOContract {
     hide *;
     reveal LiveDirectoryTopologyFields(),LiveRecordStatusFields(),LiveObjectRecordsFields(),ModeChangedRecordsFields();
     reveal ModeChangedTopologyFields(),ModeChangedDirectoryFields(),ModeChangedEntryFields(),ModeChangedStatusFields();
-    reveal FsIdAt(),FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId();
+    reveal FsIdAt(),FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId(), FsSegments(), FsAbsolutePath();
     var afterFs:=ModeChangedFilesystemFields(fs,key,mode,now);
     var after:=ModeChangedTopologyFields(topology,key,mode,now);
     ModeChangedObjectsValid(fs,topology,key,mode,now);
@@ -6827,30 +6327,6 @@ module IOContract {
     else path
   }
 
-  ghost function CwdLookupFailureErrnosFields(
-    fs: FileSystem, context: CwdContext, path: Path, follow: bool): set<int>
-  {
-    if (0 as char) in path then {Errno.EINVAL}
-    else if path == "" then {Errno.ENOENT}
-    else NativeLookupFaultErrnos + {Errno.EINTR,Errno.EOVERFLOW} +
-         (match ResolvePathAtCwdForMetadataFields(fs,context,path,follow)
-          case Err(error) => {IOErrorErrno(error)}
-          case Ok(_) => {})
-  }
-
-  ghost function AtDirContextLookupFailureErrnosFields(
-    fs: FileSystem, context: CwdContext, parent: int, path: Path, follow: bool): set<int>
-  {
-    if (0 as char) in path then {Errno.EINVAL}
-    else if path == "" then {Errno.ENOENT}
-    else if !IsAbsolutePath(path) && parent !in context.capabilities && parent !in context.legacyHandles then
-      {UnknownDirectoryParentErrnoFields(parent)}
-    else NativeLookupFaultErrnos + {Errno.EBADF,Errno.EINTR,Errno.EOVERFLOW} +
-         (match ResolvePathAtDirContextForMetadataFields(fs,context,parent,path,follow)
-          case Err(error) => {IOErrorErrno(error)}
-          case Ok(_) => {})
-  }
-
   ghost predicate CwdResolvedModeCanSucceedFields(fs: FileSystem, context: CwdContext,
                                                   resolved: IOResult<CwdTarget>)
   {
@@ -6894,9 +6370,10 @@ module IOContract {
     (if !ok then afterFs == fs && CwdContextReadStepFields(before,after)
      else CwdResolvedModeCanSucceedFields(fs,before,resolved) &&
           var key := CwdTargetRecordFields(fs,before,resolved.v).hostKey;
-          afterFs == ModeChangedFilesystemFields(fs,key,mode,now) &&
-          after == before.(topology := ModeChangedTopologyFields(before.topology,key,mode,now),
-          ordinal := before.ordinal+1))
+          exists applied: bv32 | AppliedModeFields(mode,applied) ::
+            afterFs == ModeChangedFilesystemFields(fs,key,applied,now) &&
+            after == before.(topology := ModeChangedTopologyFields(before.topology,key,applied,now),
+            ordinal := before.ordinal+1))
   }
 
   ghost function CwdOpenedTopologyFields(fs: FileSystem, context: CwdContext,
@@ -6967,7 +6444,7 @@ module IOContract {
                                                   statusOrdinal: nat): DirectoryRequest
   {
     DirectoryRequest(operation,context.ordinal,fs,context.topology,context.position,
-                     context.capabilities,handle,fd,name,statusOrdinal,context.hint,context.legacyHandles.Keys)
+                     context.capabilities,handle,fd,name,statusOrdinal,context.legacyHandles.Keys)
   }
 
   ghost predicate ContextOperationSpec(fs: FileSystem, before: CwdContext,
@@ -6976,7 +6453,7 @@ module IOContract {
                                        response: DirectoryResponse, after: CwdContext)
   {
     DirectoryOperationSpec(DirectoryRequestForContextFields(fs,before,operation,handle,fd,name,beforeStatus),
-                           observations,response,after.position,after.capabilities,after.ordinal,afterStatus,after.hint) &&
+                           observations,response,after.position,after.capabilities,after.ordinal,afterStatus) &&
     after.topology == before.topology && after.legacyHandles == before.legacyHandles &&
     after.legacyOrigins == before.legacyOrigins
   }
@@ -6993,7 +6470,7 @@ module IOContract {
     match target
     case CwdNamedTarget(path) =>
       reveal ValidInodeFileSystemData(),InodeNamespaceWellFormed();
-             reveal FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId();
+             reveal FsContainsPath(),InodeFsContainsPath(),InodeFsLookupId(), FsSegments(), FsAbsolutePath();
                     var tree := InodeFsLookupTreeSegments(fs.inodes,fs.namespace,PathSegments(path)).v;
                     LookupProof.InodeLookupTreeWellFormed(fs.inodes,fs.namespace,PathSegments(path),tree);
                     reveal InodeTreeWellFormed(),FsIdAt();
@@ -7039,20 +6516,21 @@ module IOContract {
     }
     assert SetFileModeFromCwdTargetContractFields(fs,context,now,afterFs,after,Result.Ok(target),mode,true,0) by {
       reveal SetFileModeFromCwdTargetContractFields();
+      assert AppliedModeFields(mode,mode) by { reveal AppliedModeFields(); }
     }
   }
 
   ghost function DirectoryResourcesContextViewFields(fs: FileSystem,
-                                                     resources: ValidDirectoryResources, hint: Path): (context: CwdContext)
+                                                     resources: ValidDirectoryResources): (context: CwdContext)
     ensures CwdContextFields(fs,context)
-    ensures context == CwdContext(hint,resources.live.model.views(fs),resources.live.position,
+    ensures context == CwdContext(resources.live.model.views(fs),resources.live.position,
                                   resources.live.ordinal,resources.live.capabilities,resources.legacy,resources.origins)
   {
     hide *;
     reveal DirectoryResourcesFields(), DirectoryOperationCapabilitiesCurrentFields();
-    DirectoryStateAdmitsRequest(resources.live,fs,DirectoryGetCwd,0,0,"",0,hint,resources.legacy.Keys);
+    DirectoryStateAdmitsRequest(resources.live,fs,DirectoryGetCwd,0,0,"",0,resources.legacy.Keys);
     reveal DirectoryRequestFields(), CwdContextFields();
-    CwdContext(hint,resources.live.model.views(fs),resources.live.position,
+    CwdContext(resources.live.model.views(fs),resources.live.position,
                resources.live.ordinal,resources.live.capabilities,resources.legacy,resources.origins)
   }
 
@@ -7067,19 +6545,19 @@ module IOContract {
   }
 
   ghost function DirectoryResourcesOpenedFields(fs: FileSystem,
-                                                resources: ValidDirectoryResources, hint: Path, target: CwdTarget, handle: int, dots: bool):
+                                                resources: ValidDirectoryResources, target: CwdTarget, handle: int, dots: bool):
     (after: ValidDirectoryResources)
-    requires CwdTargetFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),target)
-    requires CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),target).node.Directory?
+    requires CwdTargetFields(fs,DirectoryResourcesContextViewFields(fs,resources),target)
+    requires CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources),target).node.Directory?
     requires handle !in resources.legacy && handle !in resources.live.capabilities
     ensures after.legacy == resources.legacy && after.origins == resources.origins
     ensures after.live.model.observations == resources.live.model.observations
-    ensures OpenDirFromCwdTargetContractFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),
-                                               DirectoryResourcesContextViewFields(fs,after,hint),Result.Ok(target),dots,true,handle,0)
+    ensures OpenDirFromCwdTargetContractFields(fs,DirectoryResourcesContextViewFields(fs,resources),
+                                               DirectoryResourcesContextViewFields(fs,after),Result.Ok(target),dots,true,handle,0)
   {
     hide *;
     reveal DirectoryStateFields(), DirectoryModelFields(), DirectoryResourcesFields(), Extends();
-    var before := DirectoryResourcesContextViewFields(fs,resources,hint);
+    var before := DirectoryResourcesContextViewFields(fs,resources);
     var topology := CwdOpenedTopologyFields(fs,before,target);
     var position := CwdOpenedPositionFields(fs,before,target);
     var model := ExtendDirectoryModelFields(resources.live.model,fs,topology);
@@ -7114,7 +6592,7 @@ module IOContract {
     }
     assert DirectoryStateFields(state);
     var after := DirectoryResourcesReplaceLive(resources,state);
-    var afterContext := DirectoryResourcesContextViewFields(fs,after,hint);
+    var afterContext := DirectoryResourcesContextViewFields(fs,after);
     assert afterContext == before.(topology := topology,ordinal := before.ordinal+1,
                            capabilities := before.capabilities[handle := capability]);
     reveal OpenDirFromCwdTargetContractFields();
@@ -7122,21 +6600,21 @@ module IOContract {
   }
 
   ghost function DirectoryResourcesModeFields(fs: FileSystem,
-                                              resources: ValidDirectoryResources, hint: Path, target: CwdTarget, mode: bv32, now: int):
+                                              resources: ValidDirectoryResources, target: CwdTarget, mode: bv32, now: int):
     (after: ValidDirectoryResources)
-    requires CwdTargetFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),target)
-    requires !CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),target).node.Inaccessible?
-    requires !CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources,hint),target).node.Symlink?
+    requires CwdTargetFields(fs,DirectoryResourcesContextViewFields(fs,resources),target)
+    requires !CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources),target).node.Inaccessible?
+    requires !CwdTargetRecordFields(fs,DirectoryResourcesContextViewFields(fs,resources),target).node.Symlink?
     ensures after.legacy == resources.legacy && after.origins == resources.origins
     ensures after.live.model.observations == resources.live.model.observations
-    ensures var before := DirectoryResourcesContextViewFields(fs,resources,hint);
+    ensures var before := DirectoryResourcesContextViewFields(fs,resources);
             var key := CwdTargetRecordFields(fs,before,target).hostKey;
             var afterFs := ModeChangedFilesystemFields(fs,key,mode,now);
             SetFileModeFromCwdTargetContractFields(fs,before,now,afterFs,
-                                                   DirectoryResourcesContextViewFields(afterFs,after,hint),Result.Ok(target),mode,true,0)
+                                                   DirectoryResourcesContextViewFields(afterFs,after),Result.Ok(target),mode,true,0)
   {
     hide *;
-    var before := DirectoryResourcesContextViewFields(fs,resources,hint);
+    var before := DirectoryResourcesContextViewFields(fs,resources);
     var key := CwdTargetRecordFields(fs,before,target).hostKey;
     CwdModeContextValidityFields(fs,before,target,mode,now);
     var afterFs := ModeChangedFilesystemFields(fs,key,mode,now);
@@ -7151,7 +6629,7 @@ module IOContract {
     reveal DirectoryResourcesFields();
     var changed := DirectoryResourcesReplaceLive(resources,next);
     var after := DirectoryResourcesAdvanceFields(changed);
-    var afterContext := DirectoryResourcesContextViewFields(afterFs,after,hint);
+    var afterContext := DirectoryResourcesContextViewFields(afterFs,after);
     assert afterContext == before.(topology := topology,ordinal := before.ordinal+1);
     after
   }
@@ -7228,8 +6706,6 @@ module IOContract {
                            ResolveRawSymlinkSegmentsFields(fs,segments,index,node.pathname[0],{},fuel,follow,false,requireDirectory))
     else if index == |segments| then
       Result.Ok(CwdDirectoryTarget(position))
-    else if !FixtureOwnerCanSearch(context.topology.objects[node.status.hostKey].node) then
-      Result.Err(PermissionDenied)
     else if segments[index] == "." || segments[index] == ".." then
       ResolveLiveDirectorySegmentsFields(fs,context,
                                          if segments[index] == ".." then node.parent else position,
@@ -7268,7 +6744,7 @@ module IOContract {
     if !CwdContextFields(fs,context) then Result.Err(InvalidPath)
     else if (0 as char) in path then Result.Err(NativeFailure(Errno.EINVAL,CLocaleErrnoTextResult(Errno.EINVAL)))
     else if path == "" then Result.Err(NoSuchFile)
-    else if IsAbsolutePath(path) then
+    else if IsAbsolutePath(path) || fs.cwd != "" then
       CwdNamedResultFields(fs,context,ResolvePathForMetadataFields(fs,path,follow))
     else ResolveLiveDirectorySegmentsFields(fs,context,context.position,
                                             RawPathSegmentsFields(path),0,SYMLINK_MAX_DEPTH,follow,HasTrailingSlash(path))
@@ -7792,6 +7268,108 @@ module IOContract {
         );
       }
     }
+
+    lemma InodeLookupSplit(
+      inodes: map<InodeId, InodeRecord>, tree: InodeTree,
+      prefix: seq<string>, rest: seq<string>
+    )
+      ensures InodeFsLookupTreeSegments(inodes, tree, prefix + rest) ==
+              match InodeFsLookupTreeSegments(inodes, tree, prefix)
+              case Ok(middle) => InodeFsLookupTreeSegments(inodes, middle, rest)
+              case Err(error) => Result.Err(error)
+      decreases |prefix|
+    {
+      if |prefix| == 0 {
+        assert prefix + rest == rest;
+      } else {
+        assert (prefix + rest)[1..] == prefix[1..] + rest;
+        if tree.id in inodes && prefix[0] in tree.children {
+          InodeLookupSplit(inodes, tree.children[prefix[0]], prefix[1..], rest);
+        }
+      }
+    }
+
+    // Removing another entry does not change the object that a path names.
+    lemma InodeLookupAfterRemove(
+      inodes: map<InodeId, InodeRecord>, tree: InodeTree,
+      removed: seq<string>, path: seq<string>
+    )
+      requires InodeFsLookupTreeSegments(inodes, tree, path).Ok?
+      requires |removed| > 0 && !(removed <= path)
+      ensures var after := InodeFsLookupTreeSegments(
+                             inodes, InodeTreeRemoveSegments(tree, removed), path);
+              after.Ok? && after.v.id == InodeFsLookupTreeSegments(inodes, tree, path).v.id
+      decreases |path|
+    {
+      if |path| > 0 && path[0] == removed[0] && |removed| > 1 {
+        assert !(removed[1..] <= path[1..]) by {
+          if removed[1..] <= path[1..] {
+            assert removed == [removed[0]] + removed[1..];
+            assert path == [path[0]] + path[1..];
+          }
+        }
+        InodeLookupAfterRemove(inodes, tree.children[path[0]], removed[1..], path[1..]);
+      }
+    }
+
+    // Attaching a subtree elsewhere does not change the object that a path names.
+    lemma InodeLookupAfterAttach(
+      inodes: map<InodeId, InodeRecord>, tree: InodeTree,
+      target: seq<string>, subtree: InodeTree, path: seq<string>
+    )
+      requires InodeFsLookupTreeSegments(inodes, tree, path).Ok?
+      requires !(target <= path)
+      ensures var after := InodeFsLookupTreeSegments(
+                             inodes, InodeTreeSetSubtreeSegments(tree, target, subtree), path);
+              after.Ok? && after.v.id == InodeFsLookupTreeSegments(inodes, tree, path).v.id
+      decreases |path|
+    {
+      if |path| > 0 && path[0] == target[0] {
+        assert !(target[1..] <= path[1..]) by {
+          if target[1..] <= path[1..] {
+            assert target == [target[0]] + target[1..];
+            assert path == [path[0]] + path[1..];
+          }
+        }
+        InodeLookupAfterAttach(inodes, tree.children[path[0]], target[1..], subtree, path[1..]);
+      }
+    }
+
+    lemma InodeLookupAttached(
+      inodes: map<InodeId, InodeRecord>, tree: InodeTree,
+      target: seq<string>, subtree: InodeTree
+    )
+      requires InodeTreeCanInsert(inodes, tree, target)
+      requires subtree.id in inodes
+      ensures InodeFsLookupTreeSegments(inodes, tree, target).Err?
+      ensures InodeFsLookupTreeSegments(
+                inodes, InodeTreeSetSubtreeSegments(tree, target, subtree), target
+              ) == Result.Ok(subtree)
+      decreases |target|
+    {
+      if |target| == 1 {
+        assert target[1..] == [];
+      } else {
+        InodeLookupAttached(inodes, tree.children[target[0]], target[1..], subtree);
+      }
+    }
+
+    // A path that still names an object keeps the same kind after record updates.
+    lemma InodeLookupAcrossRecords(
+      before: map<InodeId, InodeRecord>, after: map<InodeId, InodeRecord>,
+      tree: InodeTree, path: seq<string>
+    )
+      requires InodeTreeWellFormed(tree, after)
+      requires forall id | id in after ::
+                 id in before && InodeSameNodeKind(before[id].node, after[id].node)
+      ensures InodeFsLookupTreeSegments(after, tree, path) ==
+              InodeFsLookupTreeSegments(before, tree, path)
+      decreases |path|
+    {
+      if |path| > 0 && path[0] in tree.children {
+        InodeLookupAcrossRecords(before, after, tree.children[path[0]], path[1..]);
+      }
+    }
   }
 
   module KernelRemove {
@@ -8145,14 +7723,54 @@ module IOContract {
       );
     }
 
+    lemma {:isolate_assertions} WorkingDirectoryAfterRemove(fs: InodeFileSystem, path: Path)
+      requires IsAbsolutePath(FsAbsolutePath(fs, path))
+      requires InodeTreeCanRemove(fs.inodes, fs.namespace, FsSegments(fs, path))
+      requires InodeTreeWellFormed(InodeFsRemovePath(fs, path).namespace,
+                                   InodeFsRemovePath(fs, path).inodes)
+      ensures WorkingDirectoryValid(InodeFsRemovePath(fs, path))
+    {
+      hide *;
+      var segs := FsSegments(fs, path);
+      var result := InodeFsRemovePath(fs, path);
+      assert result.namespace == InodeTreeRemoveSegments(fs.namespace, segs) &&
+             result.cwd == RemainingWorkingDirectory(fs.cwd, segs) &&
+             forall id | id in result.inodes ::
+               id in fs.inodes && InodeSameNodeKind(fs.inodes[id].node, result.inodes[id].node) by {
+        reveal InodeFsRemovePath(), InodeRecordAfterUnlink(), InodeSameNodeKind();
+        InodeTreeCanRemoveFindsLeaf(fs.inodes, fs.namespace, segs);
+      }
+      reveal RemainingWorkingDirectory(), WorkingDirectoryValid();
+      var cwd := PathSegments(fs.cwd);
+      if result.cwd != "" {
+        assert result.cwd == fs.cwd && cwd != segs;
+        assert WorkingDirectoryValid(fs) && InodeTreeWellFormed(fs.namespace, fs.inodes) by {
+          reveal ValidInodeFileSystemData(), InodeNamespaceWellFormed();
+        }
+        InodeTreeCanRemoveFindsLeaf(fs.inodes, fs.namespace, segs);
+        if segs <= cwd {
+          assert cwd == segs + cwd[|segs|..];
+          Lookup.InodeLookupSplit(fs.inodes, fs.namespace, segs, cwd[|segs|..]);
+          reveal InodeFsLookupTreeSegments();
+          assert false;
+        }
+        Lookup.InodeLookupAfterRemove(fs.inodes, fs.namespace, segs, cwd);
+        Lookup.InodeLookupAcrossRecords(fs.inodes, result.inodes, result.namespace, cwd);
+        reveal InodeSameNodeKind();
+      }
+    }
+
     lemma {:isolate_assertions} InodeFsRemovePathValid(
       fs: InodeFileSystem,
       path: Path
     )
       ensures ValidInodeFileSystemData(InodeFsRemovePath(fs, path))
     {
-      var segs := PathSegments(path);
-      if InodeTreeCanRemove(fs.inodes, fs.namespace, segs) {
+      hide RemainingWorkingDirectory(), FsSegments(), FsAbsolutePath(), PathSegments();
+      var segs := FsSegments(fs, path);
+      if IsAbsolutePath(FsAbsolutePath(fs, path)) &&
+         InodeTreeCanRemove(fs.inodes, fs.namespace, segs)
+      {
         InodeTreeCanRemoveFindsLeaf(
           fs.inodes, fs.namespace, segs
         );
@@ -8191,6 +7809,7 @@ module IOContract {
             result.namespace, fs.inodes, id
           );
           assert result.inodes == fs.inodes - {id};
+          assert result.inodes.Keys == fs.inodes.Keys - {id};
         } else {
           var nextRecord := InodeRecordAfterUnlink(fs.inodes[id]);
           assert InodeSameNodeKind(
@@ -8200,11 +7819,22 @@ module IOContract {
             result.namespace, fs.inodes, id, nextRecord
           );
           assert result.inodes == fs.inodes[id := nextRecord];
+          assert result.inodes.Keys == fs.inodes.Keys;
         }
+        assert fs.inodes.Keys == InodeNamespaceIds(fs.namespace);
         assert InodeTreeWellFormed(result.namespace, result.inodes);
+        assert result.namespace == InodeTreeRemoveSegments(fs.namespace, segs);
+        assert forall liveId | liveId in result.inodes ::
+            liveId in fs.inodes &&
+            result.inodes[liveId] ==
+            if liveId == id && oldRefs != 1 then InodeRecordAfterUnlink(fs.inodes[id])
+            else fs.inodes[liveId];
+        hide InodeFsRemovePath();
 
         assert result.inodes.Keys ==
-               InodeNamespaceIds(result.namespace);
+               InodeNamespaceIds(result.namespace) by {
+          hide InodeNamespaceIds();
+        }
         assert forall liveId :: (
                                   liveId in result.inodes &&
                                   FsNodeCanHaveChildren(result.inodes[liveId].node)) ==>
@@ -8315,6 +7945,7 @@ module IOContract {
         }
         assert result.namespace.id in result.inodes;
         assert result.inodes[result.namespace.id].node.Directory?;
+        WorkingDirectoryAfterRemove(fs, path);
         hide *;
         reveal ValidInodeFileSystemData();
         assert ValidInodeFileSystemData(result);
@@ -8724,19 +8355,97 @@ module IOContract {
       }
     }
 
+    // The working directory of a renamed tree is a directory in that tree.
+    ghost predicate RenamedWorkingDirectoryFields(data: InodeFileSystemData)
+    {
+      data.cwd == "" ||
+      exists segments ::
+        data.cwd == BuildPath(true, segments) &&
+        var found := InodeFsLookupTreeSegments(data.inodes, data.namespace, segments);
+        found.Ok? && data.inodes[found.v.id].node.Directory?
+    }
+
+    lemma UnnamedWorkingDirectoryValid(data: InodeFileSystemData)
+      requires data.namespace.id in data.inodes && data.inodes[data.namespace.id].node.Directory?
+      requires InodeNamespaceWellFormed(data)
+      requires InodeUniqueHostKeys(data)
+      requires forall id | id in data.inodes ::
+                 InodeStorageConsistent(data.inodes[id]) && InodeKindConsistent(data.inodes[id])
+      requires InodeValidLinkObservations(data)
+      ensures ValidInodeFileSystemData(data.(cwd := ""))
+    {
+      hide *;
+      reveal ValidInodeFileSystemData(), WorkingDirectoryValid();
+      reveal InodeNamespaceWellFormed(), InodeUniqueHostKeys(), InodeValidLinkObservations();
+    }
+
+    lemma CanonicalWorkingDirectory(fs: InodeFileSystem)
+      ensures RenamedWorkingDirectoryFields(fs)
+    {
+      reveal WorkingDirectoryValid();
+      if fs.cwd != "" {
+        assert fs.cwd == BuildPath(true, PathSegments(fs.cwd));
+      }
+    }
+
+    lemma WorkingDirectoryAfterRename(
+      fs: InodeFileSystem, source: seq<string>, target: seq<string>,
+      subtree: InodeTree, result: InodeFileSystemData
+    )
+      requires InodeSegmentsDisjoint(source, target)
+      requires InodeTreeCanInsert(fs.inodes, fs.namespace, target)
+      requires InodeFsLookupTreeSegments(fs.inodes, fs.namespace, source) == Result.Ok(subtree)
+      requires result == InodeFileSystemData(
+                           InodeTreeRemoveSegments(
+                             InodeTreeSetSubtreeSegments(fs.namespace, target, subtree), source),
+                           fs.inodes, RenamedWorkingDirectory(fs.cwd, source, target))
+      ensures RenamedWorkingDirectoryFields(result)
+    {
+      reveal WorkingDirectoryValid();
+      if fs.cwd == "" { return; }
+      var cwd := PathSegments(fs.cwd);
+      var attached := InodeTreeSetSubtreeSegments(fs.namespace, target, subtree);
+      Lookup.InodeLookupAttached(fs.inodes, fs.namespace, target, subtree);
+      if source <= cwd {
+        var rest := cwd[|source|..];
+        assert cwd == source + rest;
+        Lookup.InodeLookupSplit(fs.inodes, fs.namespace, source, rest);
+        Lookup.InodeLookupSplit(fs.inodes, attached, target, rest);
+        assert !(source <= target + rest);
+        Lookup.InodeLookupAfterRemove(fs.inodes, attached, source, target + rest);
+        assert result.cwd == BuildPath(true, target + rest);
+      } else {
+        if target <= cwd {
+          Lookup.InodeLookupSplit(fs.inodes, fs.namespace, target, cwd[|target|..]);
+          assert cwd == target + cwd[|target|..];
+          assert false;
+        }
+        Lookup.InodeLookupAfterAttach(fs.inodes, fs.namespace, target, subtree, cwd);
+        Lookup.InodeLookupAfterRemove(fs.inodes, attached, source, cwd);
+        assert result.cwd == BuildPath(true, cwd);
+      }
+    }
+
     lemma {:isolate_assertions} InodeFsRenameValid(
       fs: InodeFileSystem,
       source: Path,
       target: Path
     )
       ensures ValidInodeFileSystemData(
-                InodeFsRename(fs, source, target)
+                InodeFsRename(fs, source, target).(cwd := "")
               )
+      ensures RenamedWorkingDirectoryFields(InodeFsRename(fs, source, target))
     {
+      hide RenamedWorkingDirectory(), RenamedWorkingDirectoryFields();
+      hide FsSegments(), FsAbsolutePath(), PathSegments();
       var result := InodeFsRename(fs, source, target);
+      if result == fs {
+        CanonicalWorkingDirectory(fs);
+        UnnamedWorkingDirectoryValid(fs);
+      }
       if result != fs {
-        var sourceSegs := PathSegments(source);
-        var targetSegs := PathSegments(target);
+        var sourceSegs := FsSegments(fs, source);
+        var targetSegs := FsSegments(fs, target);
         assert |sourceSegs| > 0 && |targetSegs| > 0;
         assert InodeFsContainsPath(fs, source);
         var sourceTree := InodeFsLookupTreeSegments(
@@ -8859,22 +8568,12 @@ module IOContract {
         assert result.namespace.id == withoutTarget.namespace.id;
         assert result.namespace.id in result.inodes;
         assert result.inodes[result.namespace.id].node.Directory?;
-        hide *;
-        reveal ValidInodeFileSystemData();
-        assert ValidInodeFileSystemData(result);
+        WorkingDirectoryAfterRename(
+          safeWithoutTarget, sourceSegs, targetSegs, sourceTree, result
+        );
+        UnnamedWorkingDirectoryValid(result);
       }
       hide *;
-    }
-
-    ghost method InodeFsRenameVerified(
-      fs: InodeFileSystem,
-      source: Path,
-      target: Path
-    ) returns (result: InodeFileSystem)
-      ensures result == InodeFsRename(fs, source, target)
-    {
-      InodeFsRenameValid(fs, source, target);
-      result := InodeFsRename(fs, source, target);
     }
 
     lemma InodeRenameSameObjectNoop(

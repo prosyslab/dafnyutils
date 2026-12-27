@@ -57,10 +57,19 @@ module StringEscaping {
 
   // Chooses a named control escape when available, otherwise the three-digit
   // octal form used inside ANSI-C shell quotes; this emits no quote delimiters.
+  // NUL is always `\0` here, because no digit is printed within `$'...'`.
   function SpecAnsiEscape(byte: char): BW.Bytes
   {
     var named := SpecNamedEscape(byte);
-    if named != [] then named else SpecOctalEscape(byte)
+    if named != [] then named
+    else if byte == 0 as char then "\\0"
+    else SpecOctalEscape(byte)
+  }
+
+  // Outside shell quoting GNU writes NUL as `\0`, or as `\000` before a decimal digit.
+  function SpecNulEscape(rest: BW.Bytes): BW.Bytes
+  {
+    if |rest| > 0 && '0' <= rest[0] <= '9' then "\\000" else "\\0"
   }
 
   // Marks bytes outside printable ASCII for an ANSI-C shell segment; printable
@@ -90,7 +99,8 @@ module StringEscaping {
     if |bytes| == 0 then
       []
     else
-      SpecCQuoteByte(bytes[0]) + SpecCQuoteBytes(bytes[1..])
+      (if bytes[0] == 0 as char then SpecNulEscape(bytes[1..]) else SpecCQuoteByte(bytes[0])) +
+      SpecCQuoteBytes(bytes[1..])
   }
 
   // Encloses a C-style escaped body in double quotes, as used by the GNU
@@ -245,7 +255,8 @@ module StringEscaping {
     if |bytes| == 0 then
       []
     else
-      SpecLocaleQuoteByte(bytes[0]) + SpecLocaleQuoteBody(bytes[1..])
+      (if bytes[0] == 0 as char then SpecNulEscape(bytes[1..]) else SpecLocaleQuoteByte(bytes[0])) +
+      SpecLocaleQuoteBody(bytes[1..])
   }
 
   // Always encloses a fixed C-locale display body in apostrophes, including
