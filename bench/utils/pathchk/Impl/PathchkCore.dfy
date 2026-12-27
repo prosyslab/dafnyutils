@@ -77,7 +77,9 @@ module PathchkCore {
     {
       i := i - 1;
       assert bytes[i..][1..] == bytes[i + 1..];
-      quoted := Quote.SpecCQuoteByte(bytes[i]) + quoted;
+      var escaped := if bytes[i] == 0 as char then Quote.SpecNulEscape(bytes[i + 1..])
+      else Quote.SpecCQuoteByte(bytes[i]);
+      quoted := escaped + quoted;
     }
   }
 
