@@ -1,3 +1,4 @@
+include "../../../core/CliText.dfy"
 include "../../../core/StringEscaping.dfy"
 include "MvPathSpec.dfy"
 include "../../../core/Errno.dfy"
@@ -10,6 +11,7 @@ module MvSpec {
   import Errno = Errnos
   import Result = Results
   import BenchIO
+  import CliText
   import IOContract
   import BenchWorld
   import Basename = MvPathSpec
@@ -116,53 +118,26 @@ module MvSpec {
   /** Returns the diagnostic for a command without file operands. */
   function MissingFileOperandMessageSpec(): BenchWorld.Bytes
   {
-    "mv: missing file operand\nTry 'mv --help' for more information.\n"
+    "mv: missing file operand\n" + CliText.TryHelpText("mv")
   }
 
   /** Formats the diagnostic for a source without a destination operand. */
   function MissingDestinationMessageSpec(source: string): BenchWorld.Bytes
   {
     "mv: missing destination file operand after " + Q(source) + "\n"
-    + "Try 'mv --help' for more information.\n"
+    + CliText.TryHelpText("mv")
   }
 
   /** Formats the diagnostic for an unexpected extra operand. */
   function ExtraOperandMessageSpec(operand: string): BenchWorld.Bytes
   {
-    "mv: extra operand " + Q(operand) +
-    "\nTry 'mv --help' for more information.\n"
+    "mv: extra operand " + Q(operand) + "\n" + CliText.TryHelpText("mv")
   }
 
   /** Returns the diagnostic for combining target-directory and no-target-directory options. */
   function TargetDirectoryConflictMessageSpec(): BenchWorld.Bytes
   {
     "mv: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"
-  }
-
-  /** Formats an invalid backup-control diagnostic and lists the accepted values. */
-  function InvalidBackupArgumentMessageSpec(value: string): BenchWorld.Bytes
-  {
-    "mv: invalid argument " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(value)) +
-    " for 'backup type'\n"
-    + "Valid arguments are:\n"
-    + "  - 'none', 'off'\n"
-    + "  - 'simple', 'never'\n"
-    + "  - 'existing', 'nil'\n"
-    + "  - 'numbered', 't'\n"
-    + "Try 'mv --help' for more information.\n"
-  }
-
-  /** Formats an invalid update-control diagnostic and lists the accepted values. */
-  function InvalidUpdateArgumentMessageSpec(value: string): BenchWorld.Bytes
-  {
-    "mv: invalid argument " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(value)) +
-    " for '--update'\n"
-    + "Valid arguments are:\n"
-    + "  - 'all'\n"
-    + "  - 'none'\n"
-    + "  - 'none-fail'\n"
-    + "  - 'older'\n"
-    + "Try 'mv --help' for more information.\n"
   }
 
   /** Formats a target validation error, distinguishing an explicit target directory. */
@@ -580,8 +555,8 @@ module MvSpec {
     sourceName.leaf == targetName.leaf + cmd.backupSuffix &&
     var sourceStat := IOContract.ResolvePathForMetadataFields(fs, source, false);
     var backupStat := IOContract.ResolvePathForMetadataFields(
-      fs, Basename.SimpleBackupPathSpec(target, cmd.backupSuffix), true
-    );
+                        fs, Basename.SimpleBackupPathSpec(target, cmd.backupSuffix), true
+                      );
     sourceStat.Ok? && backupStat.Ok? &&
     BenchWorld.InodeSameObject(fs, sourceStat.Extract(), backupStat.Extract())
   }
@@ -800,8 +775,8 @@ module MvSpec {
        result.state == fs &&
        var referentName := EntryNameSpec(resolvedSource);
        result.outcome == MoveOutcome([], ParentStatFailureMessageSpec(
-                                           if !calls[5].ok then referentName.parent else targetName.parent,
-                                           if !calls[5].ok then calls[5].err else calls[3].err), true)
+                                       if !calls[5].ok then referentName.parent else targetName.parent,
+                                       if !calls[5].ok then calls[5].err else calls[3].err), true)
      else if ObservedSameFileRejection(cmd, calls, sourceName.leaf, targetName.leaf, resolveOk, resolvedSource) then
        |calls| == afterEntries &&
        result.state == fs && result.outcome == MoveOutcome([], SameFileMessageSpec(source, target), true)
@@ -1037,18 +1012,11 @@ module MvSpec {
     reads io.fsRegion
   {
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup then
+    if cmd.mode.ModeRejected? then
       io.fs() == old(io.fs()) &&
       exit == 1 &&
       plannedStdout == [] &&
-      plannedStderr ==
-      InvalidBackupArgumentMessageSpec(cmd.invalidBackupArg)
-    else if cmd.mode == Schema.ModeInvalidUpdate then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr ==
-      InvalidUpdateArgumentMessageSpec(cmd.invalidUpdateArg)
+      plannedStderr == cmd.mode.diagnostic
     else if cmd.mode == Schema.ModeHelp then
       io.fs() == old(io.fs()) &&
       exit == 0 &&

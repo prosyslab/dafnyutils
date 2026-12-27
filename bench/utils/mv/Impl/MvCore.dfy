@@ -2708,16 +2708,11 @@ module MvCore {
     reads io.fsRegion
   {
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup then
+    if cmd.mode.ModeRejected? then
       io.fs() == preFs &&
       exit == 1 &&
       plannedStdout == preStdout &&
-      plannedStderr == preStderr + Spec.InvalidBackupArgumentMessageSpec(cmd.invalidBackupArg)
-    else if cmd.mode == Schema.ModeInvalidUpdate then
-      io.fs() == preFs &&
-      exit == 1 &&
-      plannedStdout == preStdout &&
-      plannedStderr == preStderr + Spec.InvalidUpdateArgumentMessageSpec(cmd.invalidUpdateArg)
+      plannedStderr == preStderr + cmd.mode.diagnostic
     else if cmd.mode == Schema.ModeHelp then
       io.fs() == preFs &&
       exit == 0 &&
@@ -2766,16 +2761,11 @@ module MvCore {
     reads io.fsRegion
   {
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup then
+    if cmd.mode.ModeRejected? then
       io.fs() == old(io.fs()) &&
       exit == 1 &&
       plannedStdout == [] &&
-      plannedStderr == [] + Spec.InvalidBackupArgumentMessageSpec(cmd.invalidBackupArg)
-    else if cmd.mode == Schema.ModeInvalidUpdate then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr == [] + Spec.InvalidUpdateArgumentMessageSpec(cmd.invalidUpdateArg)
+      plannedStderr == [] + cmd.mode.diagnostic
     else if cmd.mode == Schema.ModeHelp then
       io.fs() == old(io.fs()) &&
       exit == 0 &&
@@ -3038,22 +3028,8 @@ module MvCore {
     StatusTranscriptWitness(Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()),
                             firstStatus, io.statusCursor(), calls);
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup {
-      var err := Spec.InvalidBackupArgumentMessageSpec(cmd.invalidBackupArg);
-      plannedStderr := plannedStderr + err;
-      exit := 1;
-      assert PreparedSummaryIO(raw, preFs, preCwd, preStdout, preStderr, io, exit, plannedStdout, plannedStderr) by {
-        hide *;
-        reveal PreparedSummaryIO(), PreparedSummary(), CandidateSummary(),
-               RunIntoDirectorySummary(), DirectoryStatusSummary(), RunStatusSummary(),
-               RunIntoDirectoryEvidenceFields(), DirectoryStatusEvidenceFor(), RunStatusEvidenceFor();
-      }
-      return;
-    }
-
-    if cmd.mode == Schema.ModeInvalidUpdate {
-      var err := Spec.InvalidUpdateArgumentMessageSpec(cmd.invalidUpdateArg);
-      plannedStderr := plannedStderr + err;
+    if cmd.mode.ModeRejected? {
+      plannedStderr := plannedStderr + cmd.mode.diagnostic;
       exit := 1;
       assert PreparedSummaryIO(raw, preFs, preCwd, preStdout, preStderr, io, exit, plannedStdout, plannedStderr) by {
         hide *;

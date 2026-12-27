@@ -1,15 +1,13 @@
-include "../../../core/World.dfy"
+include "../../../core/CliSupport.dfy"
 include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/PrintenvSchema.dfy"
-include "PrintenvCore.dfy"
 include "../Proof/PrintenvProof.dfy"
+include "../Spec/PrintenvSchema.dfy"
 include "../Spec/PrintenvSpec.dfy"
+include "PrintenvCore.dfy"
 
 module Printenv {
   import BenchIO
   import PP = PrintenvProof
-  import BenchWorld
   import CliTypes
   import BenchItem
   import PrintenvSchema
@@ -33,7 +31,7 @@ module Printenv {
 
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := PrintenvSchema.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst);
     }
 
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: PrintenvSchema.PrintenvCmdRaw)
@@ -41,14 +39,9 @@ module Printenv {
       raw := PrintenvSchema.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    method FailureExit() returns (exit: int)
     {
-      msg := PrintenvSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintenvSchema.PrintenvCmdRaw>)
-    {
-      plan := PrintenvSchema.PlanParseFailure(err, argv);
+      exit := PS.FailureExit();
     }
 
     method RunCore(raw: PrintenvSchema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int)

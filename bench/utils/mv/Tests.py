@@ -123,6 +123,68 @@ def test_invalid_mode_locale_quoting_matches_coreutils(arg: str) -> None:
         )
 
 
+# Usage errors match getopt_long and argmatch; values are checked in the order that GNU uses.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-vQ", "a", "b"],
+        ["-vé", "a", "b"],
+        ["--bogus=1", "a", "b"],
+        ["--no-c", "a", "b"],
+        ["--s", "a", "b"],
+        ["--no-cl=1", "a", "b"],
+        ["--target-directory"],
+        ["-vt"],
+        ["--update=bad", "--bogus"],
+        ["--bogus", "--update=bad"],
+        ["--update=no", "a", "b"],
+        ["--backup=bad", "--bogus"],
+        ["--backup=bad", "a"],
+        ["-t", "d", "-t", "d", "--help"],
+        ["--version", "--bogus"],
+        ["a", "b", "-Q"],
+        ["--exchange", "--bogus", "a", "b"],
+        ["-i", "--update=bad", "a", "b"],
+        ["-Z", "-t"],
+    ],
+)
+def test_option_errors_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/invalid-opt.pl
+    # upstream: coreutils/tests/mv/diag.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_same_result(
+            run_system_mv(args, cwd),
+            run_bench_mv(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+# Optional values need "=", abbreviated words are accepted, and a suffix alone enables backups.
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--backup"],
+        ["--up"],
+        ["--backup=nu"],
+        ["--update=o"],
+        ["-S", ".old"],
+        ["--backup=off", "-b"],
+    ],
+)
+def test_option_values_match_coreutils(options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/backup-dir.sh
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for cwd in (Path(ref_tmp), Path(bench_tmp)):
+            _ = (cwd / "a").write_bytes(b"new\n")
+            _ = (cwd / "b").write_bytes(b"old\n")
+            os.utime(cwd / "b", (0, 0))
+        args = [*options, "-v", "a", "b"]
+        assert_same_result(run_system_mv(args, Path(ref_tmp)), run_bench_mv(args, Path(bench_tmp)))
+        names = sorted(path.name for path in Path(ref_tmp).iterdir())
+        assert names == sorted(path.name for path in Path(bench_tmp).iterdir())
+
+
 # Verbose rename output shell quotes both source and destination names.
 def test_verbose_rename_shell_quoting_matches_coreutils() -> None:
     # upstream: coreutils/tests/mv/diag.sh
@@ -750,6 +812,17 @@ def test_help_and_version_exit_successfully() -> None:
             run_system_mv(["--version"], cwd),
             run_bench_mv(["--version"], cwd),
         )
+
+
+# GNU accepts the options that the benchmark leaves out, so a later --help or --version still wins.
+@pytest.mark.parametrize(
+    "args", [["-i", "--help"], ["--exchange", "--version"], ["-Z", "a", "b", "--help"]]
+)
+def test_help_and_version_win_over_left_out_options(args: list[str]) -> None:
+    # upstream: coreutils/tests/help/help-version.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_requested_message_behavior(run_system_mv(args, cwd), run_bench_mv(args, cwd))
 
 
 # Preserve GNU's same-entry rejection without changing the sole file.

@@ -1,36 +1,31 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
+include "../../../core/CliText.dfy"
 include "../../../core/CliTypes.dfy"
+include "../../../core/World.dfy"
 
 module MvSchema {
-  import Utf8 = Utf8Semantics
   import BenchWorld
+  import CliText
   import CliTypes
 
-  datatype MvMode = ModeRun | ModeInvalidBackup | ModeInvalidUpdate | ModeHelp | ModeVersion
-  datatype OverwriteMode = OverwriteDefault | OverwriteInteractive | OverwriteSkip
+  // ModeRejected: the command line is refused with this diagnostic and exit status 1.
+  datatype MvMode = ModeRun | ModeRejected(diagnostic: BenchWorld.Bytes) | ModeHelp | ModeVersion
+  datatype OverwriteMode = OverwriteDefault | OverwriteSkip
   datatype BackupMode = BackupOff | BackupSimple | BackupNumbered | BackupExisting
   datatype UpdateMode = UpdateAll | UpdateOlder | UpdateNone | UpdateNoneFail
 
+  // `mode` is what the options decide while they are read. The value of --backup is checked later.
   datatype MvCmdRaw = MvCmdRaw(
+    mode: MvMode,
     noTargetDirectory: bool,
     overwriteMode: OverwriteMode,
     verbose: bool,
     debug: bool,
-    exchange: bool,
     stripTrailingSlashes: bool,
     targetDirectory: string,
-    backupMode: BackupMode,
+    makeBackups: bool,
+    backupControl: string,
     backupSuffix: string,
     updateMode: UpdateMode,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    invalidBackupArg: string,
-    invalidBackupTokenIndex: int,
-    invalidUpdateArg: string,
-    invalidUpdateTokenIndex: int,
     operands: seq<string>
   )
 
@@ -40,159 +35,56 @@ module MvSchema {
     overwriteMode: OverwriteMode,
     verbose: bool,
     debug: bool,
-    exchange: bool,
     stripTrailingSlashes: bool,
     targetDirectory: string,
     backupMode: BackupMode,
     backupSuffix: string,
     updateMode: UpdateMode,
-    invalidBackupArg: string,
-    invalidUpdateArg: string,
     operands: seq<string>
   )
 
-  function HasPrefix(text: string, prefix: string): bool
+  function BackupWords(): seq<(string, BackupMode)>
   {
-    |prefix| <= |text| && text[..|prefix|] == prefix
+    [
+      ("none", BackupOff), ("off", BackupOff),
+      ("simple", BackupSimple), ("never", BackupSimple),
+      ("existing", BackupExisting), ("nil", BackupExisting),
+      ("numbered", BackupNumbered), ("t", BackupNumbered)
+    ]
   }
 
-  function IsBackupOffWord(value: string): bool
+  function UpdateWords(): seq<(string, UpdateMode)>
   {
-    value == "none" || value == "off"
+    [("all", UpdateAll), ("none", UpdateNone), ("none-fail", UpdateNoneFail), ("older", UpdateOlder)]
   }
 
-  function IsBackupSimpleWord(value: string): bool
+  // GNU reports a wrong number of operands before it looks at the value of --backup.
+  predicate OperandCountAccepted(raw: MvCmdRaw)
   {
-    value == "simple" || value == "never"
-  }
-
-  function IsBackupExistingWord(value: string): bool
-  {
-    value == "existing" || value == "nil"
-  }
-
-  function IsBackupNumberedWord(value: string): bool
-  {
-    value == "numbered" || value == "t"
-  }
-
-  function IsValidBackupControl(value: string): bool
-  {
-    IsBackupOffWord(value) || IsBackupSimpleWord(value) ||
-    IsBackupExistingWord(value) || IsBackupNumberedWord(value)
-  }
-
-  function DecodeBackupControl(value: string): BackupMode
-    requires IsValidBackupControl(value)
-  {
-    if IsBackupOffWord(value) then
-      BackupOff
-    else if IsBackupSimpleWord(value) then
-      BackupSimple
-    else if IsBackupExistingWord(value) then
-      BackupExisting
-    else
-      BackupNumbered
-  }
-
-  function IsUpdateAllWord(value: string): bool
-  {
-    value == "all"
-  }
-
-  function IsUpdateOlderWord(value: string): bool
-  {
-    value == "older"
-  }
-
-  function IsUpdateNoneWord(value: string): bool
-  {
-    value == "none"
-  }
-
-  function IsUpdateNoneFailWord(value: string): bool
-  {
-    value == "none-fail"
-  }
-
-  function IsValidUpdateControl(value: string): bool
-  {
-    IsUpdateAllWord(value) || IsUpdateOlderWord(value) ||
-    IsUpdateNoneWord(value) || IsUpdateNoneFailWord(value)
-  }
-
-  function DecodeUpdateControl(value: string): UpdateMode
-    requires IsValidUpdateControl(value)
-  {
-    if IsUpdateAllWord(value) then
-      UpdateAll
-    else if IsUpdateNoneWord(value) then
-      UpdateNone
-    else if IsUpdateNoneFailWord(value) then
-      UpdateNoneFail
-    else
-      UpdateOlder
-  }
-
-  function RequestedMode(raw: MvCmdRaw): MvMode
-  {
-    if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-      ModeHelp
-    else if raw.seenVersion then
-      ModeVersion
-    else
-      ModeRun
-  }
-
-  function RequestedModeTokenIndex(raw: MvCmdRaw): int
-  {
-    if RequestedMode(raw) == ModeHelp then
-      raw.helpTokenIndex
-    else if RequestedMode(raw) == ModeVersion then
-      raw.versionTokenIndex
-    else
-      -1
-  }
-
-  function BackupErrorTakesPrecedence(raw: MvCmdRaw): bool
-  {
-    raw.invalidBackupTokenIndex >= 0 &&
-    (RequestedModeTokenIndex(raw) == -1 || raw.invalidBackupTokenIndex < RequestedModeTokenIndex(raw)) &&
-    (raw.invalidUpdateTokenIndex == -1 || raw.invalidBackupTokenIndex <= raw.invalidUpdateTokenIndex)
-  }
-
-  function UpdateErrorTakesPrecedence(raw: MvCmdRaw): bool
-  {
-    raw.invalidUpdateTokenIndex >= 0 &&
-    (RequestedModeTokenIndex(raw) == -1 || raw.invalidUpdateTokenIndex < RequestedModeTokenIndex(raw)) &&
-    (raw.invalidBackupTokenIndex == -1 || raw.invalidUpdateTokenIndex < raw.invalidBackupTokenIndex)
+    if raw.targetDirectory != "" then |raw.operands| >= 1 && !raw.noTargetDirectory
+    else |raw.operands| >= 2 && (raw.noTargetDirectory ==> |raw.operands| == 2)
   }
 
   function Command(raw: MvCmdRaw): MvCmd
   {
+    var control := if raw.backupControl == "" then CliText.WordMatched(BackupExisting)
+                   else CliText.MatchWord(raw.backupControl, BackupWords());
     var mode :=
-      if BackupErrorTakesPrecedence(raw) then
-        ModeInvalidBackup
-      else if UpdateErrorTakesPrecedence(raw) then
-        ModeInvalidUpdate
+      if raw.mode == ModeRun && raw.makeBackups && !control.WordMatched? && OperandCountAccepted(raw) then
+        ModeRejected(CliText.InvalidWordText("mv", "backup type", raw.backupControl, BackupWords()))
       else
-        RequestedMode(raw);
-    var verbose := raw.verbose || raw.debug;
-    var suffix := if raw.backupSuffix == "" then "~" else raw.backupSuffix;
+        raw.mode;
     MvCmd(
       mode,
       raw.noTargetDirectory,
       raw.overwriteMode,
-      verbose,
+      raw.verbose || raw.debug,
       raw.debug,
-      raw.exchange,
       raw.stripTrailingSlashes,
       raw.targetDirectory,
-      raw.backupMode,
-      suffix,
+      if raw.makeBackups && control.WordMatched? then control.meaning else BackupOff,
+      if raw.backupSuffix == "" then "~" else raw.backupSuffix,
       raw.updateMode,
-      raw.invalidBackupArg,
-      raw.invalidUpdateArg,
       raw.operands
     )
   }
@@ -201,197 +93,69 @@ module MvSchema {
   {
     s := CliTypes.CliSchema(
       [
-        CliTypes.OptionDecl("mv.force", ['f'], ["force"], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.backup_short", ['b'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.backup_long", [], ["backup"], CliTypes.OptArg),
+        CliTypes.OptionDecl("mv.backup", ['b'], [], CliTypes.NoArg),
+        CliTypes.OptionDecl("mv.backup", [], ["backup"], CliTypes.OptArg),
+        CliTypes.UnsupportedOption(['Z'], ["context"], CliTypes.NoArg),
         CliTypes.OptionDecl("mv.debug", [], ["debug"], CliTypes.NoArg),
+        CliTypes.UnsupportedOption([], ["exchange"], CliTypes.NoArg),
+        CliTypes.OptionDecl("mv.force", ['f'], ["force"], CliTypes.NoArg),
+        CliTypes.UnsupportedOption(['i'], ["interactive"], CliTypes.NoArg),
         CliTypes.OptionDecl("mv.no_clobber", ['n'], ["no-clobber"], CliTypes.NoArg),
         CliTypes.OptionDecl("mv.no_copy", [], ["no-copy"], CliTypes.NoArg),
+        CliTypes.OptionDecl("mv.no_target_directory", ['T'], ["no-target-directory"], CliTypes.NoArg),
         CliTypes.OptionDecl("mv.strip_trailing_slashes", [], ["strip-trailing-slashes"], CliTypes.NoArg),
         CliTypes.OptionDecl("mv.suffix", ['S'], ["suffix"], CliTypes.ReqArg),
         CliTypes.OptionDecl("mv.target_directory", ['t'], ["target-directory"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("mv.no_target_directory", ['T'], ["no-target-directory"], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.update_short", ['u'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.update_long", [], ["update"], CliTypes.OptArg),
+        CliTypes.OptionDecl("mv.update", ['u'], [], CliTypes.NoArg),
+        CliTypes.OptionDecl("mv.update", [], ["update"], CliTypes.OptArg),
         CliTypes.OptionDecl("mv.verbose", ['v'], ["verbose"], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("mv.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
+        CliTypes.OptionDecl("mv.help", [], ["help"], CliTypes.NoArg, CliTypes.Exits),
+        CliTypes.OptionDecl("mv.version", [], ["version"], CliTypes.NoArg, CliTypes.Exits)
+      ]
     );
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
   }
 
   method Decode(p: CliTypes.ParsedArgs) returns (raw: MvCmdRaw)
   {
-    var noTargetDirectory := false;
-    var overwriteMode := OverwriteDefault;
-    var verbose := false;
-    var debug := false;
-    var exchange := false;
-    var stripTrailingSlashes := false;
-    var targetDirectory := "";
-    var backupMode := BackupOff;
-    var backupSuffix := "";
-    var updateMode := UpdateAll;
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-    var invalidBackupArg := "";
-    var invalidBackupTokenIndex := -1;
-    var invalidUpdateArg := "";
-    var invalidUpdateTokenIndex := -1;
-
+    raw := MvCmdRaw(
+      ModeRun, false, OverwriteDefault, false, false, false, "", false, "", "", UpdateAll, p.positionals
+    );
+    var hasTarget := false;
     var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    while i < |p.options| && raw.mode == ModeRun
     {
       var occ := p.options[i];
-      if occ.key == "mv.force" {
-        overwriteMode := OverwriteDefault;
-      }
-      if occ.key == "mv.backup_short" {
-        backupMode := BackupExisting;
-      }
-      if occ.key == "mv.backup_long" {
-        match occ.value
-        case Some(value) =>
-          if IsValidBackupControl(value) {
-            backupMode := DecodeBackupControl(value);
-          } else if invalidBackupTokenIndex == -1 || occ.tokenIndex < invalidBackupTokenIndex {
-            invalidBackupArg := value;
-            invalidBackupTokenIndex := occ.tokenIndex;
+      var value := match occ.value case Some(text) => text case None => "";
+      match occ.key {
+        case "mv.backup" =>
+          raw := raw.(makeBackups := true, backupControl := if occ.value.Some? then value else raw.backupControl);
+        case "mv.debug" => raw := raw.(debug := true);
+        case "mv.force" => raw := raw.(overwriteMode := OverwriteDefault);
+        case "mv.no_clobber" => raw := raw.(overwriteMode := OverwriteSkip);
+        case "mv.no_target_directory" => raw := raw.(noTargetDirectory := true);
+        case "mv.strip_trailing_slashes" => raw := raw.(stripTrailingSlashes := true);
+        case "mv.suffix" => raw := raw.(makeBackups := true, backupSuffix := value);
+        case "mv.target_directory" =>
+          if hasTarget {
+            raw := raw.(mode := ModeRejected("mv: multiple target directories specified\n"));
           }
-        case None =>
-          backupMode := BackupExisting;
-      }
-      if occ.key == "mv.debug" {
-        debug := true;
-        verbose := true;
-      }
-      if occ.key == "mv.no_clobber" {
-        overwriteMode := OverwriteSkip;
-      }
-      if occ.key == "mv.strip_trailing_slashes" {
-        stripTrailingSlashes := true;
-      }
-      if occ.key == "mv.suffix" {
-        match occ.value
-        case Some(value) =>
-          backupSuffix := value;
-        case None =>
-      }
-      if occ.key == "mv.target_directory" {
-        match occ.value
-        case Some(value) =>
-          targetDirectory := value;
-        case None =>
-      }
-      if occ.key == "mv.no_target_directory" {
-        noTargetDirectory := true;
-      }
-      if occ.key == "mv.update_short" {
-        updateMode := UpdateOlder;
-      }
-      if occ.key == "mv.update_long" {
-        match occ.value
-        case Some(value) =>
-          if IsValidUpdateControl(value) {
-            updateMode := DecodeUpdateControl(value);
-          } else if invalidUpdateTokenIndex == -1 || occ.tokenIndex < invalidUpdateTokenIndex {
-            invalidUpdateArg := value;
-            invalidUpdateTokenIndex := occ.tokenIndex;
+          hasTarget := true;
+          raw := raw.(targetDirectory := value);
+        case "mv.update" =>
+          raw := raw.(updateMode := UpdateOlder);
+          if occ.value.Some? {
+            match CliText.MatchWord(value, UpdateWords()) {
+              case WordMatched(mode) => raw := raw.(updateMode := mode);
+              case _ =>
+                raw := raw.(mode := ModeRejected(CliText.InvalidWordText("mv", "--update", value, UpdateWords())));
+            }
           }
-        case None =>
-          updateMode := UpdateOlder;
-      }
-      if occ.key == "mv.verbose" {
-        verbose := true;
-      }
-      if occ.key == "mv.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
-        }
-      }
-      if occ.key == "mv.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
-        }
+        case "mv.verbose" => raw := raw.(verbose := true);
+        case "mv.help" => raw := raw.(mode := ModeHelp);
+        case "mv.version" => raw := raw.(mode := ModeVersion);
+        case _ =>
       }
       i := i + 1;
     }
-
-    raw := MvCmdRaw(
-      noTargetDirectory,
-      overwriteMode,
-      verbose,
-      debug,
-      exchange,
-      stripTrailingSlashes,
-      targetDirectory,
-      backupMode,
-      backupSuffix,
-      updateMode,
-      seenHelp,
-      seenVersion,
-      helpTokenIndex,
-      versionTokenIndex,
-      invalidBackupArg,
-      invalidBackupTokenIndex,
-      invalidUpdateArg,
-      invalidUpdateTokenIndex,
-      p.positionals
-    );
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "mv: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'mv --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "mv: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'mv --help' for more information.\n"
-      else
-        "mv: invalid option\nTry 'mv --help' for more information.\n"
-    else if e.kind == CliTypes.Ambiguous then
-      "mv: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'mv --help' for more information.\n"
-    else if e.kind == CliTypes.MissingValue then
-      if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "mv: option requires an argument -- '" +
-        [e.rawToken[|e.rawToken| - 1]] + "'\n" +
-        "Try 'mv --help' for more information.\n"
-      else
-        "mv: missing option value\nTry 'mv --help' for more information.\n"
-    else
-      "mv: " +
-      (if e.kind == CliTypes.UnexpectedValue then
-         "option does not take a value"
-       else
-         "parse error") +
-      " at token '" + e.rawToken + "'\n"
-  }
-
-  method FormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := Utf8.Encode(ParseErrorText(e));
-  }
-
-  method PlanParseFailure(
-    e: CliTypes.ParseError,
-    argv: seq<string>
-  ) returns (plan: CliTypes.CliPlan<MvCmdRaw>)
-  {
-    var msg := FormatParseError(e);
-    plan := CliTypes.CliEarlyExit(1, [], msg);
   }
 }

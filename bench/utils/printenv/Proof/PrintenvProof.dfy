@@ -198,34 +198,33 @@ module PrintenvProof {
     requires Core.PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
     ensures Spec.PreparedSpec(raw, io, exit, plannedStdout, plannedStderr)
   {
-    var cc := Schema.Command(raw);
-
-    if cc.mode == Schema.ModeHelp {
-    } else if cc.mode == Schema.ModeVersion {
+    if raw.mode == Schema.ModeHelp {
+    } else if raw.mode == Schema.ModeVersion {
+    } else if raw.mode == Schema.ModeUsage {
     } else {
       var entries: seq<string> :|
         IOC.GetEnvironmentContractFields(old(io.env()), entries) &&
-        plannedStdout == old(io.stdout()) + Core.Output(cc, entries) &&
+        plannedStdout == old(io.stdout()) + Core.Output(raw, entries) &&
         plannedStderr == old(io.stderr()) &&
-        exit == Core.ExitStatus(cc, entries);
-      if |cc.operands| == 0 {
+        exit == Core.ExitStatus(raw, entries);
+      if |raw.operands| == 0 {
         RenderEnvEntriesRefines(
-          entries, Spec.Terminator(cc.nullTerminated)
+          entries, Spec.Terminator(raw.nullTerminated)
         );
       } else {
         reveal IOC.GetEnvironmentContractFields();
         OperandResultFromEnvironmentEntries(
           old(io.env()),
-          cc.operands,
+          raw.operands,
           entries,
-          Spec.Terminator(cc.nullTerminated)
+          Spec.Terminator(raw.nullTerminated)
         );
         assert Spec.OperandResultRelation(
             old(io.env()),
-            cc.operands,
-            Spec.Terminator(cc.nullTerminated),
-            Core.Output(cc, entries),
-            Core.ExitStatus(cc, entries)
+            raw.operands,
+            Spec.Terminator(raw.nullTerminated),
+            Core.Output(raw, entries),
+            Core.ExitStatus(raw, entries)
           );
       }
     }

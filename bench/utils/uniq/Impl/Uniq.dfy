@@ -1,6 +1,6 @@
-include "../../../core/World.dfy"
+include "../../../core/CliSupport.dfy"
 include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
+include "../../../core/World.dfy"
 include "../Spec/UniqSchema.dfy"
 include "UniqCore.dfy"
 include "../Spec/UniqSpec.dfy"
@@ -32,24 +32,14 @@ module Uniq {
       schema := UniqSchema.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := UniqSchema.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: UniqSchema.UniqCmdRaw)
     {
       raw := UniqSchema.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    method EndsEarly(raw: UniqSchema.UniqCmdRaw) returns (ends: bool)
     {
-      msg := UniqSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<UniqSchema.UniqCmdRaw>)
-    {
-      plan := UniqSchema.PlanParseFailure(err, argv);
+      ends := UniqSchema.OperandMode(raw.operands, raw.operandsAmongOptions, 0).ModeExtraOperand?;
     }
 
     method RunCore(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)

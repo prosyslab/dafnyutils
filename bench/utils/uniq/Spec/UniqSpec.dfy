@@ -1,3 +1,4 @@
+include "../../../core/CliText.dfy"
 include "../../../core/StringEscaping.dfy"
 include "../../../core/World.dfy"
 include "../../../core/Utf8.dfy"
@@ -23,18 +24,6 @@ module UniqSpec {
 
   const ReadErrorMessageSpecText5: BenchWorld.Bytes := "\n"
 
-  const UnsupportedOutputMessageSpecText0: BenchWorld.Bytes := "uniq: output file "
-
-  const UnsupportedOutputMessageSpecText1: BenchWorld.Bytes := " is not supported by this benchmark\n"
-
-  const UnsupportedSkipCharsMessageSpecText0: BenchWorld.Bytes := "uniq: traditional skip-character operand '"
-
-  const UnsupportedSkipCharsMessageSpecText1: BenchWorld.Bytes := "' is not supported by this benchmark\n"
-
-  const ExtraOperandMessageSpecText0: BenchWorld.Bytes := "uniq: extra operand "
-
-  const ExtraOperandMessageSpecText1: BenchWorld.Bytes := "\nTry 'uniq --help' for more information.\n"
-
   const StreamWriteErrorMessageText0: BenchWorld.Bytes := "uniq: write error: "
 
   const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
@@ -47,6 +36,7 @@ module UniqSpec {
   import BenchWorld
   import IOContract
   import Utf8 = Utf8Semantics
+  import CliText
   import UniqSchema
   import SE = StringEscaping
 
@@ -112,11 +102,6 @@ module UniqSpec {
     SE.SpecQuoteFBytes(Utf8.Encode(path))
   }
 
-  function QuoteAlways(path: string): string
-  {
-    "'" + path + "'"
-  }
-
   function StdinReadErrorMessage(error: BenchWorld.IOError): BenchWorld.Bytes
   {
     StdinReadErrorMessageText0 + Utf8.Encode(ErrnoText(error)) + StdinReadErrorMessageText1
@@ -136,20 +121,17 @@ module UniqSpec {
   // writes and truncation.
   function UnsupportedOutputMessageSpec(path: BenchWorld.Path): BenchWorld.Bytes
   {
-    Utf8.Encode(UnsupportedOutputMessageSpecText0 + QuoteAlways(path) +
-                UnsupportedOutputMessageSpecText1)
+    CliText.NotSupportedText("uniq", "output file " + SE.SpecLocaleQuoteBytes(Utf8.Encode(path)))
   }
 
   function UnsupportedSkipCharsMessageSpec(operand: string): BenchWorld.Bytes
   {
-    Utf8.Encode(UnsupportedSkipCharsMessageSpecText0 + operand +
-                UnsupportedSkipCharsMessageSpecText1)
+    CliText.NotSupportedText("uniq", "operand " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)))
   }
 
   function ExtraOperandMessageSpec(operand: string): BenchWorld.Bytes
   {
-    ExtraOperandMessageSpecText0 + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) +
-    ExtraOperandMessageSpecText1
+    "uniq: extra operand " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" + CliText.TryHelpText("uniq")
   }
 
   function InputFromOperands(operands: seq<string>): UniqSchema.Input
@@ -162,19 +144,14 @@ module UniqSpec {
 
   function Command(raw: UniqSchema.UniqCmdRaw): UniqSchema.UniqCmd
   {
+    var operandMode := UniqSchema.OperandMode(raw.operands, raw.operandsAmongOptions, 0);
     var mode :=
-      if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-        UniqSchema.ModeHelp
-      else if raw.seenVersion then
-        UniqSchema.ModeVersion
-      else if UniqSchema.UnsupportedSkipOperand(raw.operands) != "" then
-        UniqSchema.ModeUnsupportedSkipChars(UniqSchema.UnsupportedSkipOperand(raw.operands))
-      else if |raw.operands| > 2 then
-        UniqSchema.ModeExtraOperand(raw.operands[2])
-      else if |raw.operands| == 2 && raw.operands[1] != "-" then
-        UniqSchema.ModeUnsupportedOutput(raw.operands[1])
-      else
-        UniqSchema.ModeRun;
+      if operandMode.ModeExtraOperand? then operandMode
+      else if raw.seenHelp then UniqSchema.ModeHelp
+      else if raw.seenVersion then UniqSchema.ModeVersion
+      else if operandMode != UniqSchema.ModeRun then operandMode
+      else if |raw.operands| == 2 && raw.operands[1] != "-" then UniqSchema.ModeUnsupportedOutput(raw.operands[1])
+      else UniqSchema.ModeRun;
     UniqSchema.UniqCmd(
       mode,
       raw.seenCount,

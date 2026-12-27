@@ -1,5 +1,5 @@
+include "../../../core/CliSupport.dfy"
 include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
 include "../Spec/MvSchema.dfy"
 include "MvCore.dfy"
 include "../Proof/MvProof.dfy"
@@ -8,7 +8,6 @@ include "../Spec/MvSpec.dfy"
 module Mv {
   import BenchIO
   import MP = MvProof
-  import BenchWorld
   import CliTypes
   import BenchItem
   import MvSchema
@@ -30,24 +29,14 @@ module Mv {
       schema := MvSchema.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := MvSchema.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: MvSchema.MvCmdRaw)
     {
       raw := MvSchema.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    method EndsEarly(raw: MvSchema.MvCmdRaw) returns (ends: bool)
     {
-      msg := MvSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<MvSchema.MvCmdRaw>)
-    {
-      plan := MvSchema.PlanParseFailure(err, argv);
+      ends := raw.mode.ModeRejected?;
     }
 
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)

@@ -282,6 +282,24 @@ module UniqCore {
         hadError
   }
 
+  // The output, diagnostic and status computed from one read satisfy the trace relation.
+  lemma RunTrace(
+    cmd: UniqSchema.UniqCmd,
+    preFs: BenchWorld.FileSystem,
+    preStdin: BenchWorld.Bytes,
+    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
+    result: BenchWorld.IOResult<BenchWorld.Bytes>
+  )
+    requires result == match cmd.input
+                       case Stdin => IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
+                       case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
+    ensures InputTraceRelation(cmd, preFs, preStdin, preStreams, [result], OutputForRead(cmd, result),
+                               ErrorForRead(cmd.input, result), HadInputError(cmd.input, result))
+  {
+    // A read that fails without data renders nothing.
+    assert RenderData(cmd, []) == [];
+  }
+
   twostate predicate PreparedSummary(
     raw: UniqSchema.UniqCmdRaw,
     io: BenchIO.IO,
@@ -394,6 +412,8 @@ module UniqCore {
               raw, io, exit, [witnessResult], stdoutPart, stderrPart, hadError
             , plannedOut, plannedErr)
   {
+    hide *;
+    reveal PreparedSummary();
     plannedOut := [];
     plannedErr := [];
 
@@ -472,9 +492,8 @@ module UniqCore {
         plannedOut := out;
         plannedErr := err;
         exit := if inputHadError then 1 else 0;
-        reveal InputTraceRelation();
-               reveal OutputRelation();
-                      return;
+        RunTrace(cmd, old(io.fs()), old(io.stdin()), old(io.trustedStreams()), result);
+        return;
     }
   }
 

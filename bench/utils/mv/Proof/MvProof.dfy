@@ -181,8 +181,8 @@ module MvProof {
     assert calls[0..cut] == calls[..cut];
     var source := Spec.NormalizeSourceSpec(sources[0], cmd.stripTrailingSlashes);
     assert StateModel.ValueObservedStepRelation(
-      source, Spec.TargetInDirectorySpec(directory, source), cmd, states[0], cwd, states[1], outcomes[0],
-      observations, firstStatus, firstStatus + cut, calls[..cut]);
+        source, Spec.TargetInDirectorySpec(directory, source), cmd, states[0], cwd, states[1], outcomes[0],
+        observations, firstStatus, firstStatus + cut, calls[..cut]);
     var tailBounds := bounds[1..];
     var tailCalls := calls[cut..];
     var tailFirst := firstStatus + cut;
@@ -239,7 +239,7 @@ module MvProof {
     requires ObservedBatchIntervals(sources, directory, cmd, cwd, states, outcomes,
                                     observations, firstStatus, calls, bounds)
     ensures Spec.ObservedBatchMovesAllowed(sources, directory, cmd, beforeFs, cwd, afterFs, outcome,
-                                         observations, firstStatus, calls)
+                                           observations, firstStatus, calls)
     decreases |sources|
   {
     hide *;
@@ -288,7 +288,7 @@ module MvProof {
     ensures StateModel.ValueCandidateRunIntoDirectoryFields(sources, directory, explicitTargetDirectory, cmd,
                                                             old(io.fs()), old(io.cwd()), io.fs(), [],
                                                             [], output, diagnostics, exit) ==>
-            Spec.CandidateRunIntoDirectory(io, sources, directory, explicitTargetDirectory, cmd, output, diagnostics, exit)
+              Spec.CandidateRunIntoDirectory(io, sources, directory, explicitTargetDirectory, cmd, output, diagnostics, exit)
   {
     hide *;
     reveal StateModel.ValueCandidateRunIntoDirectoryFields(), Spec.CandidateRunIntoDirectory();
@@ -341,19 +341,19 @@ module MvProof {
          StateModel.ValueObservedBatchRelation(sources, directory, cmd, beforeFs, cwd, afterFs,
                                                failed, out, err, observations, firstStatus, afterStatus, calls) &&
          exit == (if failed then 1 else 0) && output == [] + out && diagnostics == [] + err) ==>
-      (exists failed: bool ::
-         Spec.ObservedBatchMovesAllowed(sources, directory, cmd, beforeFs, cwd, afterFs,
-                                       Spec.MoveOutcome(output, diagnostics, failed), observations, firstStatus, calls) &&
-         exit == (if failed then 1 else 0))
+        (exists failed: bool ::
+           Spec.ObservedBatchMovesAllowed(sources, directory, cmd, beforeFs, cwd, afterFs,
+                                          Spec.MoveOutcome(output, diagnostics, failed), observations, firstStatus, calls) &&
+           exit == (if failed then 1 else 0))
   {
     hide *;
     if exists failed: bool, out: BW.Bytes, err: BW.Bytes ::
         StateModel.ValueObservedBatchRelation(sources, directory, cmd, beforeFs, cwd, afterFs,
-                                             failed, out, err, observations, firstStatus, afterStatus, calls) &&
+                                              failed, out, err, observations, firstStatus, afterStatus, calls) &&
         exit == (if failed then 1 else 0) && output == [] + out && diagnostics == [] + err {
       var failed: bool, out: BW.Bytes, err: BW.Bytes :|
         StateModel.ValueObservedBatchRelation(sources, directory, cmd, beforeFs, cwd, afterFs,
-                                             failed, out, err, observations, firstStatus, afterStatus, calls) &&
+                                              failed, out, err, observations, firstStatus, afterStatus, calls) &&
         exit == (if failed then 1 else 0) && output == [] + out && diagnostics == [] + err;
       reveal StateModel.ValueObservedBatchRelation();
       assert [] + out == out && [] + err == err;
@@ -369,8 +369,8 @@ module MvProof {
     observations: Spec.NativeStatusInputs, calls: seq<Spec.StatusCallEvidence>
   )
     requires StateModel.ValueObservedStatusSpec(raw, old(io.fs()), old(io.cwd()), io.fs(),
-                                               [], output, [], diagnostics, exit, observations,
-                                               old(io.statusCursor()), io.statusCursor(), calls)
+                                                [], output, [], diagnostics, exit, observations,
+                                                old(io.statusCursor()), io.statusCursor(), calls)
     ensures Spec.ObservedStatusSpec(io, raw, output, diagnostics, exit, observations, calls)
   {
     hide *;
@@ -379,12 +379,12 @@ module MvProof {
     var cmd := Schema.Command(raw);
     if |calls| > 0 {
       ObservedDirectoryFieldsImpliesMoves(cmd.operands, cmd.targetDirectory, cmd, old(io.fs()), old(io.cwd()), io.fs(),
-                                           output, diagnostics, exit, observations,
-                                           old(io.statusCursor()) + 1, io.statusCursor(), calls[1..]);
+                                          output, diagnostics, exit, observations,
+                                          old(io.statusCursor()) + 1, io.statusCursor(), calls[1..]);
       if |cmd.operands| > 0 {
         ObservedDirectoryFieldsImpliesMoves(cmd.operands[..|cmd.operands| - 1], cmd.operands[|cmd.operands| - 1], cmd,
-                                             old(io.fs()), old(io.cwd()), io.fs(), output, diagnostics, exit, observations,
-                                             old(io.statusCursor()) + 1, io.statusCursor(), calls[1..]);
+                                            old(io.fs()), old(io.cwd()), io.fs(), output, diagnostics, exit, observations,
+                                            old(io.statusCursor()) + 1, io.statusCursor(), calls[1..]);
       }
     }
   }
@@ -2000,9 +2000,9 @@ module MvProof {
               cmd.overwriteMode != Schema.OverwriteSkip && cmd.updateMode != Schema.UpdateNone &&
               cmd.updateMode != Schema.UpdateNoneFail {
       assert Spec.EntryNameSpec(source) ==
-               Spec.EntryName(step.sameFile.sourceEntry.parent, step.sameFile.sourceEntry.leaf) &&
+             Spec.EntryName(step.sameFile.sourceEntry.parent, step.sameFile.sourceEntry.leaf) &&
              Spec.EntryNameSpec(target) ==
-               Spec.EntryName(step.sameFile.targetEntry.parent, step.sameFile.targetEntry.leaf) by {
+             Spec.EntryName(step.sameFile.targetEntry.parent, step.sameFile.targetEntry.leaf) by {
         reveal Core.SameFileEvidenceFor();
         EntryNameEvidenceImpliesPathRelations(step.beforeFs, source, step.sameFile.sourceEntry);
         EntryNameEvidenceImpliesPathRelations(step.beforeFs, target, step.sameFile.targetEntry);
@@ -2749,8 +2749,7 @@ module MvProof {
             )
   {
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup {
-    } else if cmd.mode == Schema.ModeInvalidUpdate {
+    if cmd.mode.ModeRejected? {
     } else if cmd.mode == Schema.ModeHelp {
     } else if cmd.mode == Schema.ModeVersion {
     } else if cmd.targetDirectory != "" &&
@@ -3029,7 +3028,7 @@ module MvProof {
                                                old(io.statusCursor()), io.statusCursor(), calls, evidence);
     CandidateSpecFieldsImpliesSpec(io, raw, plan.stdout, plan.stderr, plan.normalExit);
     ObservedStatusFieldsImpliesSpec(io, raw, plan.stdout, plan.stderr, plan.normalExit,
-                                   Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), calls);
+                                    Spec.NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), calls);
     reveal Spec.Spec();
   }
 }
@@ -3335,18 +3334,12 @@ module MvTransitionModel {
   )
   {
     var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidBackup then
+    if cmd.mode.ModeRejected? then
       afterFs == preFs &&
       exit == 1 &&
       plannedStdout == preStdout &&
       plannedStderr ==
-      preStderr + InvalidBackupArgumentMessageSpec(cmd.invalidBackupArg)
-    else if cmd.mode == Schema.ModeInvalidUpdate then
-      afterFs == preFs &&
-      exit == 1 &&
-      plannedStdout == preStdout &&
-      plannedStderr ==
-      preStderr + InvalidUpdateArgumentMessageSpec(cmd.invalidUpdateArg)
+      preStderr + cmd.mode.diagnostic
     else if cmd.mode == Schema.ModeHelp then
       afterFs == preFs &&
       exit == 0 &&

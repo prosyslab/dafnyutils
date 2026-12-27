@@ -144,12 +144,12 @@ uniq
 Implemented: adjacent-line grouping of newline-delimited records from standard input or one
 input operand (`-` reads standard input); the output operand `-`; the default mode; `-c`/`--count`;
 `-d`/`--repeated`; `-u`/`--unique`; `-d -u` together; `-i`/`--ignore-case` with ASCII case
-folding; `--help` and `--version`.
+folding; traditional `-N` field skipping; `--help` and `--version`. An option or operand from the
+list below is reported as not supported.
 
 Not implemented. Upstream paths are under `coreutils/tests`:
 
-- `-f`/`--skip-fields`, traditional `-N`, `-s`/`--skip-chars`, traditional `+N` and
-  `-w`/`--check-chars`; a `+N` operand is rejected as unsupported. They need field and
+- `-f`/`--skip-fields`, `-s`/`--skip-chars`, traditional `+N` and `-w`/`--check-chars`. They need
   character skipping, width-limited comparison, obsolete option syntax, overflow handling and
   multibyte character counting (`uniq/uniq.pl` cases `obs30`, `31`-`65`, `91`-`94`,
   `121`-`122`, and `uniq/uniq-perf.sh`).

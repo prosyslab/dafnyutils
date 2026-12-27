@@ -168,3 +168,11 @@ by adjusting the SELinux security context according
 to the system default type for destination files and each created directory.
 
 ### Exit Status
+
+## Benchmark scope
+
+Not implemented. These options are reported as not supported:
+
+- `-i`/`--interactive`: the answer is read line by line, which the model cannot do.
+- `--exchange`: the model has no atomic exchange of two names.
+- `-Z`/`--context`: the model has no SELinux security contexts.

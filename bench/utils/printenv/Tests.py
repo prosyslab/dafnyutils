@@ -194,11 +194,36 @@ def test_help_and_version_exit_successfully(args: list[str]) -> None:
         assert_result_matches_reference(ref, bench)
 
 
-@pytest.mark.parametrize("args", [["--bogus"], ["-/"], ["-x"]])
-def test_invalid_options_match_coreutils(args: list[str]) -> None:
+# Usage errors match getopt_long byte for byte; the first option that ends the run wins.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bogus"],
+        ["--bogus=1"],
+        ["-/"],
+        ["-x"],
+        ["-0x", "ALPHA"],
+        ["-0é"],
+        ["--nul=1"],
+        ["--=1"],
+        ["--n", "ALPHA"],
+        ["-x", "--help"],
+        ["--version", "-x"],
+        ["-i"],
+        ["-0u", "ALPHA"],
+        ["-u"],
+    ],
+)
+def test_option_errors_match_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/misc/invalid-opt.pl
     # upstream: coreutils/tests/misc/usage_vs_getopt.sh
-    assert_printenv_parity(args)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_result_matches_reference(
+            run_system_printenv(args, cwd),
+            run_bench_printenv(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
+        )
 
 
 @pytest.mark.dafny_verify

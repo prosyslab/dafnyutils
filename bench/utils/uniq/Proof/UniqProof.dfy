@@ -405,7 +405,9 @@ module UniqProof {
           }
         }
       }
-      assert current + data == head + data[1..];
+      assert current + data == head + data[1..] by {
+        assert data == ['\n'] + data[1..];
+      }
     } else {
       terminated, fragments, cuts :=
         LinesFromWitness(data[1..], current + [data[0]]);

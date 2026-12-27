@@ -1,3 +1,4 @@
+include "../../../core/CliText.dfy"
 include "../../../core/Utf8.dfy"
 include "../Spec/PrintenvSpec.dfy"
 include "../../../core/World.dfy"
@@ -9,6 +10,7 @@ module PrintenvCore {
   import StreamContract = IOContract
 
   import BenchIO
+  import CliText
   import Schema = PrintenvSchema
   import BenchWorld
   import IOContract
@@ -136,7 +138,7 @@ module PrintenvCore {
     }
   }
 
-  function Output(cmd: Schema.PrintenvCmd, entries: seq<string>): BenchWorld.Bytes
+  function Output(cmd: Schema.PrintenvCmdRaw, entries: seq<string>): BenchWorld.Bytes
   {
     if |cmd.operands| == 0 then
       RenderEnvEntries(entries, Spec.Terminator(cmd.nullTerminated))
@@ -151,7 +153,7 @@ module PrintenvCore {
     }
   }
 
-  function ExitStatus(cmd: Schema.PrintenvCmd, entries: seq<string>): int
+  function ExitStatus(cmd: Schema.PrintenvCmdRaw, entries: seq<string>): int
   {
     if |cmd.operands| > 0 && AnyMissing(cmd.operands, entries) then 1 else 0
   } by method {
@@ -164,21 +166,24 @@ module PrintenvCore {
   twostate predicate PreparedSummary(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
 
   {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp then
+    if raw.mode == Schema.ModeHelp then
       plannedStdout == old(io.stdout()) + Spec.HelpTextSpec() &&
       plannedStderr == old(io.stderr()) &&
       exit == 0
-    else if cmd.mode == Schema.ModeVersion then
+    else if raw.mode == Schema.ModeVersion then
       plannedStdout == old(io.stdout()) + Spec.VersionTextSpec() &&
       plannedStderr == old(io.stderr()) &&
       exit == 0
+    else if raw.mode == Schema.ModeUsage then
+      plannedStdout == old(io.stdout()) &&
+      plannedStderr == old(io.stderr()) + CliText.TryHelpText("printenv") &&
+      exit == Spec.FailureExit()
     else
       exists entries: seq<string> ::
         IOContract.GetEnvironmentContractFields(old(io.env()), entries) &&
-        plannedStdout == old(io.stdout()) + Output(cmd, entries) &&
+        plannedStdout == old(io.stdout()) + Output(raw, entries) &&
         plannedStderr == old(io.stderr()) &&
-        exit == ExitStatus(cmd, entries)
+        exit == ExitStatus(raw, entries)
   }
 
   method Prepare(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
@@ -192,9 +197,8 @@ module PrintenvCore {
 
     ghost var preEnv := io.env();
     ghost var preStdout := (initialStdout + plannedOut);
-    var cmd := Schema.Command(raw);
 
-    if cmd.mode == Schema.ModeHelp {
+    if raw.mode == Schema.ModeHelp {
       var out := Spec.HelpTextSpec();
       plannedOut := plannedOut + out;
       exit := 0;
@@ -202,7 +206,7 @@ module PrintenvCore {
       return;
     }
 
-    if cmd.mode == Schema.ModeVersion {
+    if raw.mode == Schema.ModeVersion {
       var out := Spec.VersionTextSpec();
       plannedOut := plannedOut + out;
       exit := 0;
@@ -210,10 +214,16 @@ module PrintenvCore {
       return;
     }
 
+    if raw.mode == Schema.ModeUsage {
+      plannedErr := CliText.TryHelpText("printenv");
+      exit := Spec.FailureExit();
+      return;
+    }
+
     var entries := io.GetEnvironment();
     assert IOContract.GetEnvironmentContractFields(preEnv, entries);
-    var out := Output(cmd, entries);
-    var status := ExitStatus(cmd, entries);
+    var out := Output(raw, entries);
+    var status := ExitStatus(raw, entries);
     plannedOut := plannedOut + out;
     exit := status;
     assert (initialStdout + plannedOut) == preStdout + out;
@@ -254,7 +264,7 @@ module PrintenvCore {
       assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
                                             errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
     }
-    exit := if outErr != 0 || errErr != 0 then Spec.StreamFailureExit() else normalExit;
+    exit := if outErr != 0 || errErr != 0 then Spec.FailureExit() else normalExit;
   }
 
   method RunCore(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int)

@@ -1,3 +1,4 @@
+include "../../../core/CliText.dfy"
 include "../../../core/World.dfy"
 include "../../../core/IO.dfy"
 include "../../../core/IOContract.dfy"
@@ -8,6 +9,7 @@ module PrintenvSpec {
   import StreamUtf8 = Utf8Semantics
 
   import BenchIO
+  import CliText
   import Schema = PrintenvSchema
   import BenchWorld
   import IOContract
@@ -47,6 +49,12 @@ module PrintenvSpec {
     + "There is NO WARRANTY, to the extent permitted by law.\n"
     + "\n"
     + "Written by David MacKenzie and Richard Mlynarik.\n"
+  }
+
+  // The exit status of usage errors and of failed output.
+  function FailureExit(): int
+  {
+    2
   }
 
   function Terminator(nullTerminated: bool): BenchWorld.Bytes
@@ -96,20 +104,23 @@ module PrintenvSpec {
   twostate predicate PreparedSpec(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
 
   {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp then
+    if raw.mode == Schema.ModeHelp then
       plannedStdout == old(io.stdout()) + HelpTextSpec() &&
       plannedStderr == old(io.stderr()) &&
       exit == 0
-    else if cmd.mode == Schema.ModeVersion then
+    else if raw.mode == Schema.ModeVersion then
       plannedStdout == old(io.stdout()) + VersionTextSpec() &&
       plannedStderr == old(io.stderr()) &&
       exit == 0
-    else if |cmd.operands| == 0 then
+    else if raw.mode == Schema.ModeUsage then
+      plannedStdout == old(io.stdout()) &&
+      plannedStderr == old(io.stderr()) + CliText.TryHelpText("printenv") &&
+      exit == FailureExit()
+    else if |raw.operands| == 0 then
       exists entries: seq<string>, out: BenchWorld.Bytes ::
         IOContract.GetEnvironmentContractFields(old(io.env()), entries) &&
         EnvironmentOutputRelation(
-          entries, Terminator(cmd.nullTerminated), out) &&
+          entries, Terminator(raw.nullTerminated), out) &&
         plannedStdout == old(io.stdout()) + out &&
         plannedStderr == old(io.stderr()) &&
         exit == 0
@@ -117,8 +128,8 @@ module PrintenvSpec {
       exists out: BenchWorld.Bytes ::
         OperandResultRelation(
           old(io.env()),
-          cmd.operands,
-          Terminator(cmd.nullTerminated),
+          raw.operands,
+          Terminator(raw.nullTerminated),
           out,
           exit
         ) &&
@@ -141,10 +152,6 @@ module PrintenvSpec {
     StreamUtf8.Encode(StreamWriteErrorText(message))
   }
 
-  function StreamFailureExit(): int
-  {
-    2
-  }
 
   ghost predicate EmitFields(
     observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
@@ -166,7 +173,7 @@ module PrintenvSpec {
        beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
     (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
        beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then StreamFailureExit() else normalExit)
+    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then FailureExit() else normalExit)
   }
 
   twostate predicate Emission(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO,

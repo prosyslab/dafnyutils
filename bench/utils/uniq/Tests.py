@@ -15,6 +15,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -213,11 +214,35 @@ def test_directory_operand_diagnostic_matches_coreutils() -> None:
         )
 
 
-def test_invalid_short_option_matches_coreutils() -> None:
+# Usage errors match getopt_long byte for byte, including names of options the benchmark leaves out.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-x"],
+        ["-cx"],
+        ["-cé"],
+        ["--bogus=1"],
+        ["--s"],
+        ["--re=1"],
+        ["--check-chars"],
+        ["-cf"],
+        ["--bogus", "--help"],
+        ["--version", "--bogus"],
+        ["-", "-", "x", "--bogus"],
+        ["-", "-", "x", "--version"],
+        ["-", "--", "-", "-c"],
+        ["-D", "--bogus"],
+        ["-f", "1", "-x"],
+        ["-z", "--c"],
+        ["+5", "--bogus"],
+        ["+5", "-", "-", "x"],
+        ["-", "+5", "-", "x"],
+    ],
+)
+def test_option_errors_match_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/misc/invalid-opt.pl
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        args = ["-x"]
         ref = run_system_uniq(args, cwd)
         bench = run_bench_uniq(args, cwd)
         assert_result_matches_reference(
@@ -225,6 +250,20 @@ def test_invalid_short_option_matches_coreutils() -> None:
             bench,
             ignore_stderr_when_exit_nonzero=False,
         )
+
+
+# GNU accepts the options that the benchmark leaves out, so a later --help or --version still wins.
+@pytest.mark.parametrize(
+    "args",
+    [["-D", "--help"], ["-f", "1", "--version"], ["--group", "--help"], ["+5", "--help"]],
+)
+def test_help_and_version_win_over_left_out_options(args: list[str]) -> None:
+    # upstream: coreutils/tests/help/help-version.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        ref = run_system_uniq(args, cwd)
+        bench = run_bench_uniq(args, cwd)
+        assert_requested_message_behavior(ref, bench)
 
 
 def test_extra_operand_reports_failure() -> None:
@@ -238,6 +277,20 @@ def test_extra_operand_reports_failure() -> None:
         assert_result_matches_reference(ref, bench, stderr_mode="presence")
 
 
+# After "--" a "+N" operand is a file name. POSIXLY_CORRECT ends the options at the first operand.
+def test_operands_after_the_options_match_coreutils() -> None:
+    # upstream: coreutils/tests/uniq/uniq.pl
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        _ = (cwd / "+1").write_bytes(b"xa\nya\n")
+        assert_uniq_parity(["--", "+1"], cwd)
+        env = parity_env() | {"POSIXLY_CORRECT": "1"}
+        args = ["-", "-", "-c"]
+        ref = run_coreutils_utility(COREUTILS_UNIQ, "uniq", args, cwd, env=env)
+        bench = run_bench_utility(BENCH_UNIQ_DLL, args, cwd, env=env)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
 def test_traditional_skip_char_operand_reports_benchmark_diagnostic() -> None:
     # upstream: none - Documents this benchmark slice rejecting obsolete GNU +N syntax instead of
     # upstream-reason: treating it as an input file name.
@@ -248,9 +301,7 @@ def test_traditional_skip_char_operand_reports_benchmark_diagnostic() -> None:
         stdout, stderr, exit_code = run_bench_uniq(["+1"], cwd, input_data=b"abc\n")
 
     assert stdout == b""
-    assert stderr == (
-        b"uniq: traditional skip-character operand '+1' is not supported by this benchmark\n"
-    )
+    assert stderr == (b"uniq: operand '+1' is not supported by this benchmark\n")
     assert exit_code == 1
 
 
