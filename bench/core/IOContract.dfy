@@ -8340,6 +8340,7 @@ module IOContract {
                          segs, InodeNamespaceIdPaths(subtree, id)
                        )
         {
+          hide InodeTreeWellFormed;
           Lookup.InodePrefixPathsCompose(
             [segs[0]],
             segs[1..],
