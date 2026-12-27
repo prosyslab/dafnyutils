@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/basename/Impl/Basename.dfy
   symbol: Basename.BasenameBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: BasenameSchema.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.BasenameCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
-          ensures BS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/basename/Impl/BasenameCore.dfy
