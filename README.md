@@ -117,11 +117,11 @@ twostate predicate Spec(io: BenchIO.IO, exit: int)
     CopyResult(io, readErr, writeErr) &&
     exit == (if readErr == 0 && writeErr == 0 then 0 else 1)) &&
   (exit == 0 ==>
-    io.stdin() == [] && io.stdout() == old(io.stdout()) + old(io.stdin()))
+    io.stdout() == old(io.stdout()) + old(io.stdin()).bytes)
 }
 ```
 
-On success, input is consumed and its bytes are appended unchanged. On failure,
+On success, the bytes of stdin up to its end are appended unchanged. On failure,
 `CopyResult` still constrains the consumed and written prefixes. The specification
 does not assume that IO succeeds.
 

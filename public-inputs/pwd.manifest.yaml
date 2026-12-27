@@ -19,7 +19,7 @@ obligation:
   symbol: Pwd.PwdBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: PwdSchema.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
+          modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
           ensures PS.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

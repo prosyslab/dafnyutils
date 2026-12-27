@@ -49,7 +49,7 @@ module StreamCopy {
   method CopyInput(io: BenchIO.IO) returns (readErr: int, writeErr: int)
     modifies io.stdinRegion, io.stdoutRegion
     ensures readErr == 0 && writeErr == 0 ==>
-      io.stdin() == [] && io.stdout() == old(io.stdout()) + old(io.stdin())
+      io.stdout() == old(io.stdout()) + old(io.stdin()).bytes
   {
     var read := io.ReadStdin();
     var data := C.ReadResultData(read);
@@ -141,22 +141,23 @@ Direct access to `*Region` field is not allowed.
 
 | Observer | Value |
 | --- | --- |
-| `fs()` | Inode filesystem, including aliases |
-| `stdin()`, `stdout()`, `stderr()` | Unread input; output written so far |
-| `cwd()`, `env()`, `props()` | Recorded cwd hint, environment, process properties |
+| `fs()` | Inode filesystem, including aliases, the working directory `cwd` and `removedChain` |
+| `stdin()` | `InputState`: the `bytes` up to the next end of file and the `moment` of the next read |
+| `stdout()`, `stderr()` | Output written so far |
+| `cwd()` | Absolute working directory path, `""` when it has none |
+| `env()`, `props()` | Environment, process properties |
 | `cwdContext()` | Authenticated current directory context and operation ordinal |
 | `directoryState()`, `directoryModel()` | Validated live state; FS-indexed model and immutable response provider |
 | `directoryTopology()`, `directoryPosition()` | Current full-record directory view and position token |
-| `currentDirectoryPath()` | Genuine current pathname as a sequence of length zero or one |
 | `directoryCapabilities()`, `directoryOrdinal()`, `directoryObservations()` | Owned live capabilities, next occurrence, immutable responses |
 | `credentials()`, `security()`, `umask()` | Process identity and filesystem security context |
 | `dirHandles()`, `directoryOrigins()` | Exact legacy handle map and authenticated opening snapshots |
-| `now()`, `stdoutTimestamp()` | Current seconds; stdout timestamp state |
+| `now()`, `stdoutTimestamp()` | The reading that the next `Now` call returns; stdout timestamp state |
 | `statusObservations()`, `statusCursor()` | File-status observations and the next position (`statusObservationsRegion`) |
 | `trustedTimeParses()` | Result per date/timestamp parse request |
 | `trustedStreams()` | Result per read/write request |
 | `trustedFilesystem()` | Result per filesystem request |
-| `trustedNativeFailures()` | Exact errno per metadata, identity, legacy mutation, stdout timestamp or directory request |
+| `trustedNativeFailures()` | Errno per metadata, identity, legacy mutation, stdout timestamp or directory request, and the mode a `chmod` applied |
 
 Observation providers are functions of their request keys. An identical key has
 the same result. Path-status calls carry a status ordinal even on failure, and
@@ -171,8 +172,8 @@ validated joint resource value; its legacy and live handle keys are disjoint.
 Observers preserve the exact legacy map without sign-based filtering. Candidates
 cannot mutate the region's private representation. The full context contains
 current topology/position, live capabilities, legacy maps and an operation
-ordinal. `cwd()` is a recorded hint; unnamed cwd access uses the authenticated
-position and full records, never a pathname fallback. `FileSystem` contains
+ordinal. Access to an unnamed working directory through the AtCwd methods uses
+the authenticated position and full records, never a pathname fallback. `FileSystem` contains
 namespace-reachable inodes; `LiveDirectoryTopology` additionally carries full
 records for live unnamed objects. A `DirectoryPosition` token is distinct from
 host inode identity, so distinct live positions need not collapse when their
@@ -197,10 +198,24 @@ path that can turn a failed call into a success-only proof obligation. Writes
 to standard descriptors are unbuffered.
 
 `ReadStdin` returns the exact result selected by
-`ObservedReadStdinResultFields(beforeStdin, observations)` and leaves the exact
-unread suffix selected by `ObservedReadStdinRemainingFields`. Every public
-stream result is `Ok` exactly when `ResultErrno(result) == 0`; failed results
-retain the native errno and committed prefix.
+`ObservedReadStdinResultFields(beforeStdin, observations)` and leaves the input
+state selected by `ObservedReadStdinRemainingFields`. Every public stream result
+is `Ok` exactly when `ResultErrno(result) == 0`; failed results retain the native
+errno and committed prefix.
+
+Input may differ from one read to the next, so every read is its own
+observation:
+
+- `ReadFile` and `ProbeReadFile` take `old(stdin())` in their request and leave
+  `C.InputAfterFileRead(old(stdin()))`, which only advances `moment`.
+- A file read returns the stored bytes only when the path names a regular file
+  (`ReadsRegularFileFields`). For a device or a FIFO the result is what that read
+  observed.
+- An end of file says that no byte was left before it. A terminal or a pipe may
+  deliver more afterwards, so the later `bytes` are open.
+
+A specification must therefore say which read supplied its output. With several
+operands, thread one `InputState` through them with these four functions.
 
 `ReadStdin` is a verified Dafny loop over `ReadStdinChunk` calls with a
 64 KiB limit:
@@ -217,8 +232,8 @@ retain the native errno and committed prefix.
 | --- | --- |
 | `ReadFile(path)` → `IOResult<Bytes>` | `Ok`: the byte stream of whole file. `Err(ReadFailure(errno, message, partial, readStage))`: errno, message, bytes read, failed stage. |
 | `ProbeReadFile(path)` → `IOResult<Bytes>` | Opens read-only and closes without reading contents. Data is empty; the exact errno and `OpenFailed`/`CloseFailed` stage remain observable. |
-| `ReadStdin()` → `IOResult<Bytes>` | `StreamFailure` holds the bytes read; bytes read + remaining input = old stdin. |
-| `ReadStdinChunk(limit)` → `IOResult<Bytes>` | One noninterrupted bounded read; successful short prefixes are allowed. A failure consumes no bytes; an empty successful result is EOF for finite captured input. |
+| `ReadStdin()` → `IOResult<Bytes>` | `Ok`: `old(stdin()).bytes`, up to the end of file. `StreamFailure` holds the bytes read; bytes read + remaining `bytes` = old `bytes`. |
+| `ReadStdinChunk(limit)` → `IOResult<Bytes>` | One noninterrupted bounded read; successful short prefixes are allowed. A failure consumes no bytes; an empty successful result is an end of file. |
 | `WriteStdout(data)` → `IOResult<WriteReceipt>` | Appends exactly the committed prefix; `StreamFailure` holds the count. |
 | `WriteStderr(data)` → `IOResult<WriteReceipt>` | Same, for stderr. |
 
@@ -281,12 +296,19 @@ and [standard-stream finalization](#standard-stream-finalization).
 
 | Method | Contract | Modifies |
 | --- | --- | --- |
-| `ReadFile` | `ReadFileSpec` | `none` |
-| `ProbeReadFile` | `OpenReadFileSpec` | `none` |
+| `ReadFile` | `ReadFileSpec` | `stdinRegion` |
+| `ProbeReadFile` | `OpenReadFileSpec` | `stdinRegion` |
 | `ReadStdin` | `ReadStdinSpec` | `stdinRegion` |
 | `ReadStdinChunk` | `ReadStdinChunkSpec` | `stdinRegion` |
 | `WriteStdout` | `WriteStdoutSpec` | `stdoutRegion` |
 | `WriteStderr` | `WriteStderrSpec` | `stderrRegion` |
+| `GetStandardFile` | `ObservedStandardFileResultFields` | `none` |
+
+`GetStandardFile(StandardInput | StandardOutput)` returns the kind, the host key
+and the position of the file behind a standard descriptor (`fstat`, then
+`lseek`). The request holds the input state and the output written so far, so an
+unchanged request has the same answer. `cat` needs it to refuse an input file
+that is also its output file.
 
 ## Diagnostics and process context
 
@@ -311,12 +333,12 @@ and [standard-stream finalization](#standard-stream-finalization).
 | `GetCLocaleErrnoText` | `GetCLocaleErrnoTextSpec` | `none` |
 | `QuoteafPath` | `QuoteafPathSpec` | `none` |
 | `QuoteArgument` | `QuoteArgumentSpec` | `none` |
-| `GetCwd` | `DirectoryOperationSpec` with `DirectoryGetCwd` | `directoryStateRegion` |
+| `GetCwd` | `DirectoryOperationSpec` with `DirectoryGetCwd`; success returns `fs().cwd` | `directoryStateRegion` |
 | `GetEnv` | `GetEnvSpec` | `none` |
 | `GetEnvironment` | `ValidEnvironment`; `GetEnvironmentSpec` | `none` |
 | `GetLoginName` | `GetLoginNameSpec` | `none` |
 | `GetUmask` | `GetUmaskSpec` | `none` |
-| `Now` | `NowSpec` | `none` |
+| `Now` | `NowSpec` | `nowRegion` |
 | `ParseTimestamp` | `ParseTimestampSpec` | `none` |
 | `ParseDate` | `ParseDateSpec` | `none` |
 
@@ -328,7 +350,10 @@ a constructive witness, and `TimeParseObservationAdmitsRequest` proves that each
 request has an outcome satisfying the timestamp/date Spec. Malformed raw maps
 remain expressible, but cannot inhabit the IO model state.
 
-`Now`, the environment map and the umask are supplied process-context observations.
+`Now` returns the reading that `now()` held before the call and leaves the next
+reading unknown; a specification prints or parses `old(io.now())`. The environment
+map and the umask are supplied process-context observations, and `umask()` is the
+only source of the umask.
 POSIX `umask` has no error return; its adapter observes and restores the actual
 value. Invalid environment keys cannot be found in the validated map. `GetCwd`
 is different: it returns `IOResult<Path>` from libc `getcwd(NULL, 0)`, preserves
@@ -349,16 +374,17 @@ primitives to avoid an unnecessary cwd pathname query.
 | `IsDirectory` | `IOResult<bool>` | `IsDirectorySpec` | `none` |
 | `IsSymlink` | `IOResult<bool>` | `IsSymlinkSpec` | `none` |
 | `ResolvePathIdentity` | `IOResult<Path>` | `ResolvePathIdentitySpec` | `none` |
-| `GetFileTimes` | `IOResult<FileTimeStatus>` | `GetFileTimesSpec` | `none` |
+| `GetFileTimes` | `IOResult<FileTimeStatus>` | `ObservedFileTimesResultFields` | `statusObservationsRegion` |
 
 - On failure, `Err` holds the errno and message; there is no metadata.
 - `FileStatus`: inode identity, link count, kind, mode, owner, size/storage and
   times. Identity tells aliases apart.
-- `GetFileStatus` consumes the next status observation and advances the cursor,
-  even on failure.
-- Resolvable paths may still fail with a modeled native errno. Success retains
-  the exact kind, mode, target, identity and status guarantees; a finite error
-  domain does not itself identify the actual failure.
+- `GetFileStatus` and `GetFileTimes` consume the next status observation and
+  advance the cursor, even on failure. A specification that does not fix the
+  ordinal uses `FileTimesResultFields`.
+- Resolvable paths may still fail with a native errno. Success retains the exact
+  kind, mode, target, identity and status guarantees; an errno does not itself
+  identify the actual failure.
 - These APIs bind errno to `trustedNativeFailures()` using the exact operation,
   prior filesystem, operands and status ordinal where applicable. Bound status
   contexts carry both the time provider and native failure provider. Use the
@@ -417,12 +443,37 @@ For an owned relative parent, the AtDir methods require
 fact from their own trace. Absolute, empty, NUL and unknown-parent errors remain
 callable under that predicate.
 
-Path-based APIs project relative spellings from the model namespace root while
-their native adapters use process cwd. They do not guarantee relative-path
-correspondence after cwd movement. Cwd-relative and descriptor-relative APIs
-use authenticated context; their typed mode and open effects prove before/after context transport,
-including identity and topology. Arbitrary path-based filesystem mutations have no general
-transport theorem between their FS-indexed directory views.
+### Path-based relative operands
+
+Path-based APIs resolve a relative operand from `fs().cwd`, the absolute path of
+the working directory. The same field moves with a rename, becomes `""` when the
+directory is removed and changes on `FchdirDirectory` and `ChdirParent`. A
+relative operand and its absolute spelling therefore name the same object.
+
+When `fs().cwd` is `""`, the working directory has no name, and
+`fs().removedChain` says what the model knows about it:
+
+| `removedChain.levels` | Meaning | Path-based relative operands |
+| --- | --- | --- |
+| `n > 0` | The working directory was removed; `survivor` is the lowest ancestor that still has a name, `n` steps up | `..` climbs the removed directories to `survivor`; `.` keeps the place; a name inside them is missing; an operand that ends inside them has no path |
+| `0` | Nothing is known | None resolves |
+
+The adapter keeps the native results inside this model. It answers `ENOENT`,
+without calling libc, in these cases:
+
+- the working directory was removed and the operand, made of `.` and `..` only,
+  names a removed directory. The read, open, status, existence, type, mode, time,
+  identity and `Sync` methods refuse it. Methods that create, remove, link or
+  rename an entry reach libc, where such an operand cannot succeed;
+- `getcwd` fails with `ENOENT` although the working directory was not removed, for
+  example below an unreachable mount: every relative operand.
+
+This differs from GNU: `stat .`, `ls`, `du` or `touch .` succeed natively in a
+removed directory, and here they fail. Absolute operands are not affected. The
+AtCwd and AtDir methods resolve from the live directory and are not refused; use
+them when a removed working directory must be supported. Path-based filesystem
+mutations have no general transport theorem between their FS-indexed directory
+views.
 
 ## Filesystem effects
 
@@ -459,8 +510,8 @@ transport theorem between their FS-indexed directory views.
   a path with NUL fails with `EINVAL`.
 - `CreateSymlink`, `DeletePath`, `SetFileMode` and `RenamePath` retain their
   modeled successful effects and failure frames, while binding a native errno
-  to an exact `trustedNativeFailures()` request. In particular, an unsupported
-  symlink mode change returns `EOPNOTSUPP`. `UnlinkPath` uses a richer whole-result
+  to an exact `trustedNativeFailures()` request. An unsupported symlink mode
+  change cannot succeed; Linux reports `EOPNOTSUPP`. `UnlinkPath` uses a richer whole-result
   filesystem observation; these operations are not interchangeable.
 - Recursion, parent creation, overwrite policy and diagnostics are up to the
   utility. An available API does not mean device privileges or every filesystem
@@ -482,6 +533,13 @@ transport theorem between their FS-indexed directory views.
 | `Sync` | `SyncSpec` | `none` |
 | `SetFileMode` | `SetFileModeSpec` | `fsRegion` |
 | `RenamePath` | `RenamePathSpec` | `fsRegion` |
+
+A successful `chmod` may drop the set-group-ID bit without an error. The mode it
+applied is an observation of that call (`ObservedAppliedModeFields`): the
+requested mode, or the requested mode without that bit. A later call cannot be
+credited with the effect of an earlier one. Renaming a directory changes the
+link counts of its old and new parent to values that the call observes; some
+file systems do not count subdirectories.
 
 ## Timestamps
 
@@ -508,11 +566,18 @@ setter preserves its modeled timestamp state.
 ## Directory iteration
 
 - `OpenDir(path, includeDots)` → `IOResult<int>`, an opaque handle.
+- `ReadDir` and `GetOpenDirectoryStatus` require
+  `C.OpenDirectoryUnchangedFields(fs(), dirHandles(), directoryOrigins(), handle)`:
+  the directory was opened on the current file system. A change of working
+  directory is allowed. Read a listing before changing anything, and keep
+  `io.directoryOrigins()[handle] == io.fs()` in the loop invariant.
 - `ReadDir(handle)` → `IOResult<DirectoryRead>`: `DirectoryItem(name, kind, inode)`,
   `DirectoryEnd` at EOF, or `Err` (e.g., an invalid handle). It advances the
   handle and returns entries in native order. `inode` is the native `d_ino`
   observation, so utilities can implement GNU's inode-based directory ordering
-  without adding metadata lookups. Existing name/kind and handle contracts remain.
+  without adding metadata lookups. Below a mount point it is the number of the
+  hidden directory, so it need not equal the inode of a status call; a name other
+  than `.` and `..` exists.
 - `ReadDirContractFields` requires `0 <= err`: an entry or end-of-directory
   returns zero, and failure returns a positive libc error number.
 - `CloseDir(handle)` → `IOResult<Unit>` consumes an owned handle on both
@@ -574,8 +639,8 @@ has a constructive initial resource witness.
 | `GetCwdDirectoryIdentity()` | `DirectoryCurrentStatus`; exact current `FileStatus` | `directoryStateRegion`, `statusObservationsRegion` |
 | `OpenParentDirectory()` | `DirectoryOpenParent`; owned parent handle, dots omitted | `directoryStateRegion` |
 | `GetDirectoryDescriptor(handle)` | `DirectoryGetDescriptor`; actual libc fd | `directoryStateRegion` |
-| `FchdirDirectory(fd)` | `DirectoryFchdir`; exact cwd movement | `directoryStateRegion`, `cwdRegion` |
-| `ChdirParent()` | `DirectoryChdirParent`; source-derived descriptor fallback | `directoryStateRegion`, `cwdRegion` |
+| `FchdirDirectory(fd)` | `DirectoryFchdir`; exact cwd movement | `directoryStateRegion`, `fsRegion` |
+| `ChdirParent()` | `DirectoryChdirParent`; source-derived descriptor fallback | `directoryStateRegion`, `fsRegion` |
 | `FstatDirectory(fd)` | `DirectoryFstat`; descriptor status | `directoryStateRegion`, `statusObservationsRegion` |
 | `ReadDirectoryCapability(handle)` | `DirectoryReadNext`; raw name, kind, inode or EOF | `directoryStateRegion` |
 | `LstatCwdEntry(name)` | `DirectoryEntryLstat`; status of a valid child name | `directoryStateRegion`, `statusObservationsRegion` |
@@ -651,6 +716,35 @@ them.
   random data, disk capacity or seeking within a file. The `remaining_preparation` column of
   [TODOLIST.csv](../TODOLIST.csv) lists what each candidate still needs.
 
+### Assumptions about the native system
+
+The contracts rely on these assumptions. Verification does not check them, and a
+proof says nothing about a run that breaks one.
+
+1. No other process changes the files, directories or mounts that a command uses
+   while it runs.
+2. Regular files have stable content. Files that the kernel computes on each read
+   (`/proc/uptime`), and links in `/proc` whose target text is not a path, are
+   outside the model. Their reported size may differ from their content.
+3. A call that changes nothing in the model and is repeated on an unchanged model
+   state has the same outcome. Transient errors such as `EINTR`, `EAGAIN`,
+   `EMFILE` or `ENOMEM` may occur, but the same call does not succeed later. The
+   same holds for the mode that a repeated `chmod` applies.
+4. Standard streams are not files that the command reads or changes through a
+   path. `cat` tests this with `GetStandardFile`.
+5. No parent directory has a default ACL.
+6. Allocated blocks change only through calls of the command.
+7. A removed directory has link count 0. The adapter uses this to tell a removed
+   working directory from an unreachable one. It was observed on overlayfs, tmpfs
+   and ext4.
+8. Directories form one tree: climbing from a live directory to its parent
+   reaches the root, and no bind mount shows a directory at a second place. A
+   detached directory whose parent is itself, as in a lazily unmounted file
+   system, is outside the model.
+
+Reads of devices, FIFOs and terminals, the clock and access times are not
+assumptions: each call is its own observation.
+
 ### Buffered input and file-close failures
 
 On `ReadFailed`, Base64 decoding uses the maximal prefix of complete 4096-byte
@@ -694,7 +788,7 @@ Every trusted filesystem result satisfies `ValidFilesystemObservation`:
 
 - errno is never negative, and the call succeeds exactly when errno is 0;
 - no success that the model rules out;
-- failure errnos and effects stay within per-operation limits;
+- a failure returns some native errno; effects stay within the per-operation limits;
 - successful directory creation and file writes have the expected effect.
 
 `TrustedFilesystemEffectContractFields` links the request, the prior filesystem
@@ -714,23 +808,22 @@ resolved path.
 | Success | One new entry: a fresh empty directory (`DirectoryCreationEffectFields`). Other inodes unchanged, except parent metadata and symlink access times. |
 | Parent after success | Identity, owner, kind, mode and extension fields unchanged; times, link count and storage may change. |
 | Symlinks after success | Only access times may change; traversed links are not tracked. |
-| Failure | The request and the returned filesystem stay linked. Namespace and inodes unchanged, except symlink access times. Errno is the modeled cause or a listed host fault. |
+| Failure | The request and the returned filesystem stay linked. Namespace and inodes unchanged, except symlink access times. Errno is some native errno. |
 | Both | Mode, umask and time come from the request. No exact permission, owner, time or link-count rules. |
 
 `FileSystem` requires a valid inode structure. Parent symlinks and `.`/`..` use
 the normal resolver; trailing slashes are accepted without following a final
 symlink. Concurrent outside changes are not modeled.
 
-### Error order
+### Errnos of failed calls
 
-- `HardLinkFailureErrnosFields`: a NUL in either path gives only `EINVAL`.
-  Otherwise the source is resolved before the empty-target check, so `source/`
-  with an empty target excludes `ENOENT` when the source lookup gives `ENOTDIR`.
-- `RenameFailureErrnosFields` checks for NUL, then for an empty source or target,
-  before resolving either path.
-- `unlink` and `rmdir` reject a final symlink with a trailing slash.
-- Native fault sets also allow storage, allocation, access-control and
-  filesystem-limit errors that the model does not track.
+A failed call returns some native errno (`NativeErrnoFields`: `0 < err <= 4095`).
+The model does not predict which one, because it depends on the order of kernel
+checks and on the file system. Two cases are fixed by the adapter: a path with
+NUL gives `EINVAL`, and an unknown handle or parent gives `EINVAL` or `EBADF`
+(`AdapterErrnoFields`). A success still proves its conditions, for example that
+the path resolved and that a created name was absent. A specification prints the
+text of the returned errno instead of choosing a diagnostic from a predicted one.
 
 ### Write failures
 

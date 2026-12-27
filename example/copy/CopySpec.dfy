@@ -19,9 +19,9 @@ module CopySpec {
     reads io.stdinRegion, io.stdoutRegion, io.trustedStreamsRegion
   {
     (exists readErr: int, writeErr: int ::
-      CopyResult(io, readErr, writeErr) &&
-      exit == (if readErr == 0 && writeErr == 0 then 0 else 1)) &&
+       CopyResult(io, readErr, writeErr) &&
+       exit == (if readErr == 0 && writeErr == 0 then 0 else 1)) &&
     (exit == 0 ==>
-      io.stdin() == [] && io.stdout() == old(io.stdout()) + old(io.stdin()))
+       io.stdout() == old(io.stdout()) + old(io.stdin()).bytes)
   }
 }

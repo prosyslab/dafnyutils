@@ -7,7 +7,7 @@ module StreamCopy {
   method CopyInput(io: BenchIO.IO) returns (readErr: int, writeErr: int)
     modifies io.stdinRegion, io.stdoutRegion
     ensures readErr == 0 && writeErr == 0 ==>
-      io.stdin() == [] && io.stdout() == old(io.stdout()) + old(io.stdin())
+              io.stdout() == old(io.stdout()) + old(io.stdin()).bytes
   {
     var read := io.ReadStdin();
     var data := C.ReadResultData(read);
