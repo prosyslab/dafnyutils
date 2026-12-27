@@ -18,26 +18,26 @@ module InputFiles {
   // first one left.
   ghost predicate InputsRead(
     inputs: seq<Input>, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
-    beforeStdin: Bytes, afterStdin: Bytes, results: seq<IOResult<Bytes>>
+    before: InputState, after: InputState, results: seq<IOResult<Bytes>>
   )
   {
     |results| == |inputs| &&
-    exists stdins: seq<Bytes> ::
-      |stdins| == |inputs| + 1 && stdins[0] == beforeStdin && stdins[|inputs|] == afterStdin &&
-      forall i: nat | i < |inputs| :: InputRead(inputs[i], fs, streams, stdins[i], stdins[i + 1], results[i])
+    exists states: seq<InputState> ::
+      |states| == |inputs| + 1 && states[0] == before && states[|inputs|] == after &&
+      forall i: nat | i < |inputs| :: InputRead(inputs[i], fs, streams, states[i], states[i + 1], results[i])
   }
 
   ghost predicate InputRead(
     input: Input, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
-    beforeStdin: Bytes, afterStdin: Bytes, result: IOResult<Bytes>
+    before: InputState, after: InputState, result: IOResult<Bytes>
   )
   {
     match input
     case Stdin =>
-      result == C.ObservedReadStdinResultFields(beforeStdin, streams) &&
-      afterStdin == C.ObservedReadStdinRemainingFields(beforeStdin, streams)
+      result == C.ObservedReadStdinResultFields(before, streams) &&
+      after == C.ObservedReadStdinRemainingFields(before, streams)
     case File(path) =>
-      result == C.ObservedReadFileResultFields(fs, streams, path) && afterStdin == beforeStdin
+      result == C.ObservedReadFileResultFields(fs, before, streams, path) && after == C.InputAfterFileRead(before)
   }
 
   // The data that each read delivered, also if it failed later.
