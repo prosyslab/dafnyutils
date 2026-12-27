@@ -1,6 +1,10 @@
 # Standalone benchmark checks and local toolchain builds.
 
-.PHONY: test test-unit test-integration test-final scaffold fmt build-coreutils clean
+.PHONY: test test-unit test-integration test-final verify-core scaffold fmt build-coreutils clean
+
+# verify-core runs CORE_JOBS Dafny processes, each with CORE_CORES solver processes.
+CORE_JOBS ?= 4
+CORE_CORES ?=
 
 test:
 	@$(MAKE) --no-print-directory test-unit
@@ -13,6 +17,9 @@ test-integration:
 
 test-final:
 	@$(MAKE) --no-print-directory test-unit && $(MAKE) --no-print-directory test-integration
+
+verify-core:
+	@python3 tools/verify_core.py --jobs $(CORE_JOBS) $(if $(CORE_CORES),--cores $(CORE_CORES))
 
 scaffold:
 	@test -n "$(KIND)" -a -n "$(ID)" || \
