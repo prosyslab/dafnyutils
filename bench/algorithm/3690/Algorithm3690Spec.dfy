@@ -1,14 +1,13 @@
-include "../../core/Utf8.dfy"
 include "Algorithm3690Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm3690Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
   import Schema = Algorithm3690Schema
 
   predicate Valid(raw: Schema.Algorithm3690CmdRaw)
@@ -18,39 +17,19 @@ module Algorithm3690Spec
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm3690: invalid input\n" }
 
-
-  ghost function OutputText(result: string): BenchWorld.Bytes
+  function OutputText(result: string): BenchWorld.Bytes
   {
     Utf8.Encode(result + "\n")
   }
 
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
-  }
-
   twostate predicate Spec(raw: Schema.Algorithm3690CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists result: string ::
-        Answer(raw.h, raw.m, raw.s, raw.t1, raw.t2, result) && Output(io, OutputText(result), exit)
+        Answer(raw.h, raw.m, raw.s, raw.t1, raw.t2, result) && AlgorithmIO.Answered(io, OutputText(result), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
   function PositiveResult(): string
@@ -63,25 +42,51 @@ module Algorithm3690Spec
     "NO"
   }
 
+  // The ranges of the statement, two different numbers, and no hand on either number.
   predicate ValidInput(h: int, m: int, s: int, t1: int, t2: int)
   {
     1 <= h <= 12 &&
     0 <= m < 60 &&
     0 <= s < 60 &&
     1 <= t1 <= 12 &&
-    1 <= t2 <= 12
+    1 <= t2 <= 12 &&
+    t1 != t2 &&
+    NoHandAt(h, m, s, DialPosition(t1)) &&
+    NoHandAt(h, m, s, DialPosition(t2))
+  }
+
+  // Positions on the dial are measured in hours, clockwise from 12.
+  function DialPosition(t: int): real
+  {
+    if t == 12 then 0.0 else t as real
+  }
+
+  function HourHand(h: int, m: int, s: int): real
+  {
+    DialPosition(h) + (m as real) / 60.0 + (s as real) / 3600.0
+  }
+
+  function MinuteHand(m: int, s: int): real
+  {
+    (m as real) / 5.0 + (s as real) / (5.0 * 60.0)
+  }
+
+  function SecondHand(s: int): real
+  {
+    (s as real) / 5.0
+  }
+
+  // Compares reals one by one: a compiled `set<real>` can miss an equal value written with another denominator.
+  predicate NoHandAt(h: int, m: int, s: int, position: real)
+  {
+    position != HourHand(h, m, s) && position != MinuteHand(m, s) && position != SecondHand(s)
   }
 
   predicate Answer(h: int, m: int, s: int, t1: int, t2: int, result: string)
   {
-    var hp := if h == 12 then 0.0 else h as real;
-    var hourPos := hp + (m as real)/60.0 + (s as real)/3600.0;
-    var mp := (m as real)/5.0 + (s as real)/(5.0*60.0);
-    var sp := (s as real)/5.0;
-    var t1p := if t1 == 12 then 0.0 else t1 as real;
-    var t2p := if t2 == 12 then 0.0 else t2 as real;
-
-    var handPositions := {hourPos, mp, sp};
+    var t1p := DialPosition(t1);
+    var t2p := DialPosition(t2);
+    var handPositions := {HourHand(h, m, s), MinuteHand(m, s), SecondHand(s)};
 
     var existsPath :=
       ArcIsClear(t1p, t2p, handPositions) || ArcIsClear(t2p, t1p, handPositions);
@@ -90,12 +95,10 @@ module Algorithm3690Spec
     (!existsPath ==> result == NegativeResult())
   }
 
+  // No hand is between `start` and `end` going clockwise.
   predicate ArcIsClear(start: real, end: real, blockedPositions: set<real>)
   {
-    if start == end then
-      true
-    else
-      forall p :: p in blockedPositions ==> !IsStrictlyBetweenOnCircle(p, start, end)
+    forall p :: p in blockedPositions ==> !IsStrictlyBetweenOnCircle(p, start, end)
   }
 
   /**

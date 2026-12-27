@@ -1,4 +1,3 @@
-include "Algorithm1TextCore.dfy"
 include "Algorithm1Spec.dfy"
 include "Algorithm1Schema.dfy"
 include "../../core/IO.dfy"
@@ -7,17 +6,16 @@ module Algorithm1Core {
   import BenchWorld
   import Schema = Algorithm1Schema
   import CliSpec = Algorithm1Spec
-  import Text = Algorithm1TextCore
+  import AlgorithmIO
 
   twostate predicate CoreSummary(raw: Schema.Algorithm1CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if CliSpec.Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists result: int ::
-        AnswerSummary(raw.x, result) && CliSpec.Output(io, CliSpec.OutputText(result), exit)
+        AnswerSummary(raw.x, result) && AlgorithmIO.Answered(io, CliSpec.OutputText(result), exit)
     else
-      io.stdout() == old(io.stdout()) && CliSpec.InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, CliSpec.InvalidInputText(), exit)
   }
 
   method RunCore(raw: Schema.Algorithm1CmdRaw, io: BenchIO.IO) returns (exit: int)
@@ -30,21 +28,15 @@ module Algorithm1Core {
       return;
     }
     var result := Solve(raw.x);
-    var text := Text.OutputText(result);
+    var text := CliSpec.OutputText(result);
     var written := io.WriteStdout(text);
     exit := if written.Err? then 1 else 0;
   }
 
-  function SumOfDigits(n: int): int
-    decreases if n <= 0 then 0 else n
-  {
-    if n <= 0 then 0 else (n % 10) + SumOfDigits(n / 10)
-  }
-
   function BetterOrEqual(a: int, b: int): bool
   {
-    SumOfDigits(a) > SumOfDigits(b) ||
-    (SumOfDigits(a) == SumOfDigits(b) && a >= b)
+    CliSpec.SumOfDigits(a) > CliSpec.SumOfDigits(b) ||
+    (CliSpec.SumOfDigits(a) == CliSpec.SumOfDigits(b) && a >= b)
   }
 
   function Best(x: int): int
@@ -58,7 +50,7 @@ module Algorithm1Core {
   }
 
   lemma SumOfDigitsNonnegative(n: int)
-    ensures SumOfDigits(n) >= 0
+    ensures CliSpec.SumOfDigits(n) >= 0
     decreases if n <= 0 then 0 else n
   {
     if n > 0 {
@@ -69,7 +61,7 @@ module Algorithm1Core {
   lemma SumAppendDigit(n: int, d: int)
     requires n >= 0
     requires 0 <= d < 10
-    ensures SumOfDigits(10 * n + d) == SumOfDigits(n) + d
+    ensures CliSpec.SumOfDigits(10 * n + d) == CliSpec.SumOfDigits(n) + d
   {
     assert (10 * n + d) % 10 == d;
     assert (10 * n + d) / 10 == n;
@@ -78,18 +70,18 @@ module Algorithm1Core {
   lemma BestIsOptimal(x: int)
     requires x >= 1
     ensures 1 <= Best(x) <= x
-    ensures forall t :: 1 <= t <= x ==> SumOfDigits(Best(x)) >= SumOfDigits(t)
-    ensures forall t :: 1 <= t <= x && SumOfDigits(t) == SumOfDigits(Best(x)) ==> t <= Best(x)
+    ensures forall t :: 1 <= t <= x ==> CliSpec.SumOfDigits(Best(x)) >= CliSpec.SumOfDigits(t)
+    ensures forall t :: 1 <= t <= x && CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(Best(x)) ==> t <= Best(x)
     decreases x
   {
     if x < 10 {
       assert Best(x) == x;
       forall t | 1 <= t <= x
-        ensures SumOfDigits(Best(x)) >= SumOfDigits(t)
-        ensures SumOfDigits(t) == SumOfDigits(Best(x)) ==> t <= Best(x)
+        ensures CliSpec.SumOfDigits(Best(x)) >= CliSpec.SumOfDigits(t)
+        ensures CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(Best(x)) ==> t <= Best(x)
       {
         assert t < 10;
-        assert SumOfDigits(t) == t;
+        assert CliSpec.SumOfDigits(t) == t;
       }
       return;
     }
@@ -117,9 +109,9 @@ module Algorithm1Core {
     assert 1 <= Best(x) <= x;
 
     forall t | 1 <= t <= x
-      ensures SumOfDigits(fallback) >= SumOfDigits(t) || SumOfDigits(x) >= SumOfDigits(t)
-      ensures SumOfDigits(t) == SumOfDigits(fallback) && SumOfDigits(fallback) > SumOfDigits(x) ==> t <= fallback
-      ensures SumOfDigits(t) == SumOfDigits(x) && SumOfDigits(x) >= SumOfDigits(fallback) ==> t <= x
+      ensures CliSpec.SumOfDigits(fallback) >= CliSpec.SumOfDigits(t) || CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(t)
+      ensures CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(fallback) && CliSpec.SumOfDigits(fallback) > CliSpec.SumOfDigits(x) ==> t <= fallback
+      ensures CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(x) && CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(fallback) ==> t <= x
     {
       var q := t / 10;
       var d := t % 10;
@@ -129,29 +121,29 @@ module Algorithm1Core {
 
       if q == prefix {
         assert d <= digit;
-        assert SumOfDigits(t) <= SumOfDigits(x);
+        assert CliSpec.SumOfDigits(t) <= CliSpec.SumOfDigits(x);
         assert t <= x;
       } else {
         assert q < prefix;
         if prefix == 1 {
           assert q == 0;
           assert t < 10;
-          assert SumOfDigits(t) == t;
+          assert CliSpec.SumOfDigits(t) == t;
           assert t <= fallback;
-          assert SumOfDigits(t) <= SumOfDigits(fallback);
+          assert CliSpec.SumOfDigits(t) <= CliSpec.SumOfDigits(fallback);
         } else {
           if q == 0 {
-            assert SumOfDigits(q) == 0;
+            assert CliSpec.SumOfDigits(q) == 0;
             SumOfDigitsNonnegative(Best(prefix - 1));
-            assert SumOfDigits(q) <= SumOfDigits(Best(prefix - 1));
-            assert SumOfDigits(t) <= SumOfDigits(fallback);
+            assert CliSpec.SumOfDigits(q) <= CliSpec.SumOfDigits(Best(prefix - 1));
+            assert CliSpec.SumOfDigits(t) <= CliSpec.SumOfDigits(fallback);
           } else {
             assert 1 <= q <= prefix - 1;
-            assert SumOfDigits(Best(prefix - 1)) >= SumOfDigits(q);
-            assert SumOfDigits(t) <= SumOfDigits(fallback);
-            if SumOfDigits(t) == SumOfDigits(fallback) {
+            assert CliSpec.SumOfDigits(Best(prefix - 1)) >= CliSpec.SumOfDigits(q);
+            assert CliSpec.SumOfDigits(t) <= CliSpec.SumOfDigits(fallback);
+            if CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(fallback) {
               assert d == 9;
-              assert SumOfDigits(q) == SumOfDigits(Best(prefix - 1));
+              assert CliSpec.SumOfDigits(q) == CliSpec.SumOfDigits(Best(prefix - 1));
               assert q <= Best(prefix - 1);
               assert t <= fallback;
             }
@@ -163,28 +155,28 @@ module Algorithm1Core {
     if BetterOrEqual(x, fallback) {
       assert Best(x) == x;
       forall t | 1 <= t <= x
-        ensures SumOfDigits(Best(x)) >= SumOfDigits(t)
-        ensures SumOfDigits(t) == SumOfDigits(Best(x)) ==> t <= Best(x)
+        ensures CliSpec.SumOfDigits(Best(x)) >= CliSpec.SumOfDigits(t)
+        ensures CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(Best(x)) ==> t <= Best(x)
       {
-        assert SumOfDigits(fallback) >= SumOfDigits(t) || SumOfDigits(x) >= SumOfDigits(t);
-        assert SumOfDigits(x) >= SumOfDigits(fallback);
-        assert SumOfDigits(Best(x)) >= SumOfDigits(t);
+        assert CliSpec.SumOfDigits(fallback) >= CliSpec.SumOfDigits(t) || CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(t);
+        assert CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(fallback);
+        assert CliSpec.SumOfDigits(Best(x)) >= CliSpec.SumOfDigits(t);
         assert t <= x;
       }
     } else {
       assert Best(x) == fallback;
-      assert SumOfDigits(fallback) > SumOfDigits(x) ||
-             (SumOfDigits(fallback) == SumOfDigits(x) && fallback > x);
-      assert SumOfDigits(fallback) > SumOfDigits(x);
+      assert CliSpec.SumOfDigits(fallback) > CliSpec.SumOfDigits(x) ||
+             (CliSpec.SumOfDigits(fallback) == CliSpec.SumOfDigits(x) && fallback > x);
+      assert CliSpec.SumOfDigits(fallback) > CliSpec.SumOfDigits(x);
       forall t | 1 <= t <= x
-        ensures SumOfDigits(Best(x)) >= SumOfDigits(t)
-        ensures SumOfDigits(t) == SumOfDigits(Best(x)) ==> t <= Best(x)
+        ensures CliSpec.SumOfDigits(Best(x)) >= CliSpec.SumOfDigits(t)
+        ensures CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(Best(x)) ==> t <= Best(x)
       {
-        assert SumOfDigits(fallback) >= SumOfDigits(t) || SumOfDigits(x) >= SumOfDigits(t);
-        if SumOfDigits(x) >= SumOfDigits(t) {
-          assert SumOfDigits(fallback) >= SumOfDigits(t);
+        assert CliSpec.SumOfDigits(fallback) >= CliSpec.SumOfDigits(t) || CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(t);
+        if CliSpec.SumOfDigits(x) >= CliSpec.SumOfDigits(t) {
+          assert CliSpec.SumOfDigits(fallback) >= CliSpec.SumOfDigits(t);
         }
-        if SumOfDigits(t) == SumOfDigits(Best(x)) {
+        if CliSpec.SumOfDigits(t) == CliSpec.SumOfDigits(Best(x)) {
           assert t <= fallback;
         }
       }

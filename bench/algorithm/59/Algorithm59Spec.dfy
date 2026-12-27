@@ -1,14 +1,13 @@
-include "../../core/Utf8.dfy"
 include "Algorithm59Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm59Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
   import Schema = Algorithm59Schema
 
   predicate Valid(raw: Schema.Algorithm59CmdRaw)
@@ -18,39 +17,19 @@ module Algorithm59Spec
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm59: invalid input\n" }
 
-
-  ghost function OutputText(output: string): BenchWorld.Bytes
+  function OutputText(output: string): BenchWorld.Bytes
   {
     Utf8.Encode(output + "\n")
   }
 
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
-  }
-
   twostate predicate Spec(raw: Schema.Algorithm59CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists output: string ::
-        Answer(raw.n, raw.a, raw.s, output) && Output(io, OutputText(output), exit)
+        Answer(raw.a, raw.s, output) && AlgorithmIO.Answered(io, OutputText(output), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
   function PositiveResult(): string
@@ -63,58 +42,44 @@ module Algorithm59Spec
     "NO"
   }
 
-  predicate {:fuel 100} IsPermutation<T(==)>(a: seq<T>, b: seq<T>)
+  // The integers 1 to n in ascending order.
+  function Ascending(n: nat): seq<int>
   {
-    multiset(a) == multiset(b)
+    seq(n, i => i + 1)
   }
 
-  function {:fuel 100} Range(lo: int, hi: int): seq<int>
-    decreases hi - lo
-  {
-    if lo >= hi then [] else [lo] + Range(lo + 1, hi)
-  }
-
+  // Each integer from 1 to n appears exactly once in `a`, and `s` has n - 1 characters, each 0 or 1.
   predicate ValidInput(n: int, a: seq<int>, s: string)
   {
-    1 <= n && n <= 200000 &&
+    2 <= n <= 200000 &&
     |a| == n &&
+    multiset(a) == multiset(Ascending(n)) &&
     |s| == n - 1 &&
-    IsPermutation(a, Range(1, n + 1))
+    forall i :: 0 <= i < |s| ==> s[i] == '0' || s[i] == '1'
   }
 
-  ghost predicate Answer(n: int, a: seq<int>, s: string, output: string)
+  ghost predicate Answer(a: seq<int>, s: string, output: string)
   {
-    ValidInput(n, a, s) &&
-    (
-      (Sortable(n, a, s) && output == PositiveResult()) ||
-      (!Sortable(n, a, s) && output == NegativeResult())
-    )
+    output == if Sortable(a, s) then PositiveResult() else NegativeResult()
   }
 
-  ghost predicate Sortable(n: int, a: seq<int>, s: string)
-    requires |a| == n
+  // Some sequence of allowed swaps leads from `a` to the sorted array.
+  ghost predicate Sortable(a: seq<int>, s: string)
   {
-    forall lo, hi ::
-      IsSwapSegment(s, n, lo, hi) ==>
-        IsPermutation(a[lo - 1 .. hi], Range(lo, hi + 1))
+    exists arrays: seq<seq<int>> ::
+      |arrays| > 0 && arrays[0] == a && arrays[|arrays| - 1] == Ascending(|a|) &&
+      forall k :: 0 <= k < |arrays| - 1 ==> SwapStep(s, arrays[k], arrays[k + 1])
   }
 
-  predicate IsSwapSegment(s: string, n: int, lo: int, hi: int)
+  // `after` is `before` with two neighbors exchanged, at a position that `s` marks with 1.
+  ghost predicate SwapStep(s: string, before: seq<int>, after: seq<int>)
   {
-    1 <= lo <= hi <= n &&
-    (lo == 1 || !IsAllowedSwap(s, lo - 2)) &&
-    (hi == n || !IsAllowedSwap(s, hi - 1)) &&
-    forall i :: lo - 1 <= i < hi - 1 ==> IsAllowedSwap(s, i)
+    exists i :: 0 <= i < |before| - 1 && i < |s| && s[i] == '1' && after == Swapped(before, i)
   }
 
-  /**
-    * Returns true iff the character at index i in the swap string s is '1',
-    * indicating that a swap between positions i+1 and i+2 is allowed.
-    * @param s The swap indicator string of length n-1.
-    * @param i The zero-based index in s to check (0 ≤ i < |s|).
-    */
-  predicate IsAllowedSwap(s: string, i: int)
+  function Swapped(a: seq<int>, i: int): seq<int>
+    requires 0 <= i < |a| - 1
   {
-    0 <= i < |s| && s[i] == '1'
+    a[i := a[i + 1]][i + 1 := a[i]]
   }
 }

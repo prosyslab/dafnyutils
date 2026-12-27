@@ -36,7 +36,6 @@ module Algorithm100 {
       modifies io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      if Spec.Valid(raw) { Proof.ValidScreenSpecToCore(raw.n, raw.m, raw.screen); }
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);
     }

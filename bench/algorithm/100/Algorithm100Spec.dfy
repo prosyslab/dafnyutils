@@ -1,24 +1,23 @@
-include "../../core/Utf8.dfy"
 include "Algorithm100Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm100Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
   import Schema = Algorithm100Schema
 
+  // A screen of 1 <= n, m <= 2000 pixels with at least one white pixel.
   predicate Valid(raw: Schema.Algorithm100CmdRaw)
   {
-    raw.parsed && ValidScreen(raw.n, raw.m, raw.screen) &&
+    raw.parsed && 1 <= raw.n <= 2000 && 1 <= raw.m <= 2000 && ValidScreen(raw.n, raw.m, raw.screen) &&
     (exists r, c :: 0 <= r < raw.n && 0 <= c < raw.m && raw.screen[r][c] == 'w')
   }
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm100: invalid input\n" }
-
 
   ghost function LinesText(lines: seq<string>): string
     decreases |lines|
@@ -31,33 +30,14 @@ module Algorithm100Spec
     Utf8.Encode(LinesText(output_lines))
   }
 
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
-  }
-
   twostate predicate Spec(raw: Schema.Algorithm100CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists output_lines: seq<string> ::
-        Answer(raw.n, raw.m, raw.screen, output_lines) && Output(io, OutputText(output_lines), exit)
+        Answer(raw.n, raw.m, raw.screen, output_lines) && AlgorithmIO.Answered(io, OutputText(output_lines), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
   function FailureResult(): seq<string>
@@ -148,26 +128,13 @@ module Algorithm100Spec
     )
   }
 
-  predicate AllWhitesOnFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
-  {
-    // Frame must be within bounds
-    ValidScreen(n, m, screen) &&
-    IsFrameWithinBounds(n, m, r1, c1, d) &&
-    // All white pixels appear exactly on the frame border
-    forall r, c :: 0 <= r < n && 0 <= c < m ==>
-                     (screen[r][c] == 'w' ==> (r, c) in FramePixels(r1, c1, d))
-  }
-
+  // The frame of size d at (r1, c1) is on the screen and every white pixel lies on it.
   predicate IsValidFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
   {
     ValidScreen(n, m, screen) &&
     IsFrameWithinBounds(n, m, r1, c1, d) &&
-    AllWhitesOnFrame(n, m, screen, r1, c1, d) &&
-    // For all pixels in frame border, pixels are valid '.' or 'w'
-    (forall r :: 0 <= r < n ==>
-                   forall c :: 0 <= c < m ==>
-                                 ( (r, c) in FramePixels(r1, c1, d) ==> (screen[r][c] == 'w' || screen[r][c] == '.') )
-    )
+    forall r, c :: 0 <= r < n && 0 <= c < m ==>
+                     (screen[r][c] == 'w' ==> (r, c) in FramePixels(r1, c1, d))
   }
 
   predicate IsMinimalFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)

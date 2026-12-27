@@ -50,6 +50,44 @@ def test_invalid_argument(candidate: Path) -> None:
     assert exit_code == 2
 
 
+# Input outside the limits of the problem statement gets the invalid-input diagnostic.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1 0 0 2 2\n",
+        "12 0 0 12 1\n",
+        "2 45 15 10 3\n",
+        "3 15 0 6 3\n",
+        "13 0 0 1 2\n",
+        "1 60 0 3 4\n",
+        "1 0 0 0 4\n",
+    ],
+    ids=lambda value: "long" if len(value) > 40 else None,
+)
+def test_outside_limits(candidate: Path, text: str) -> None:
+    stdout, stderr, exit_code = run_bench_utility(
+        candidate, [], ROOT, input_data=text.encode("utf-8")
+    )
+    assert stdout == b""
+    assert stderr == b"algorithm3690: invalid input\n"
+    assert exit_code == 2
+
+
+# Input at the limits of the statement is accepted.
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12 0 0 1 11\n", b"YES\n"),
+    ],
+    ids=lambda value: "long" if len(value) > 40 else None,
+)
+def test_at_limits(candidate: Path, text: str, expected: bytes) -> None:
+    stdout, stderr, exit_code = run_bench_utility(
+        candidate, [], ROOT, input_data=text.encode("utf-8")
+    )
+    assert (stdout, stderr, exit_code) == (expected, b"", 0)
+
+
 # Local proof checks preserve the complete implementation and proof surface.
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize(

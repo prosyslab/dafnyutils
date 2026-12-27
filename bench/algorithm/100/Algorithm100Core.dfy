@@ -1,4 +1,3 @@
-include "Algorithm100TextCore.dfy"
 include "Algorithm100Schema.dfy"
 include "../../core/IO.dfy"
 include "Algorithm100Spec.dfy"
@@ -8,21 +7,20 @@ module Algorithm100Core {
   import BenchWorld
   import Schema = Algorithm100Schema
   import CliSpec = Algorithm100Spec
-  import Text = Algorithm100TextCore
+  import Utf8 = Utf8Semantics
+  import AlgorithmIO
 
   twostate predicate CoreSummary(raw: Schema.Algorithm100CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if CliSpec.Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists output_lines: seq<string> ::
-        AnswerSummary(raw.n, raw.m, raw.screen, output_lines) && CliSpec.Output(io, CliSpec.OutputText(output_lines), exit)
+        AnswerSummary(raw.n, raw.m, raw.screen, output_lines) && AlgorithmIO.Answered(io, CliSpec.OutputText(output_lines), exit)
     else
-      io.stdout() == old(io.stdout()) && CliSpec.InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, CliSpec.InvalidInputText(), exit)
   }
 
   method RunCore(raw: Schema.Algorithm100CmdRaw, io: BenchIO.IO) returns (exit: int)
-    requires CliSpec.Valid(raw) ==> ValidScreen(raw.n, raw.m, raw.screen)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
   {
@@ -32,66 +30,52 @@ module Algorithm100Core {
       return;
     }
     var output_lines := Solve(raw.n, raw.m, raw.screen);
-    var text := Text.OutputText(output_lines);
+    assert output_lines == CliSpec.FailureResult() || CliSpec.ValidOutputGrid(raw.n, raw.m, output_lines);
+    var text := Render(output_lines);
     var written := io.WriteStdout(text);
     exit := if written.Err? then 1 else 0;
   }
 
-  import Spec = Algorithm100Spec
-
-  function Min(a: int, b: int): int
+  // ASCII text is its own UTF-8 encoding, also in front of other text.
+  lemma EncodeAsciiPrefix(ascii: string, rest: string)
+    requires forall i :: 0 <= i < |ascii| ==> ascii[i] as int <= 0x7f
+    ensures Utf8.Encode(ascii + rest) == ascii + Utf8.Encode(rest)
   {
-    if a <= b then a else b
+    if ascii == "" {
+      assert ascii + rest == rest;
+    } else {
+      assert (ascii + rest)[1..] == ascii[1..] + rest;
+      EncodeAsciiPrefix(ascii[1..], rest);
+    }
   }
 
-  predicate ValidScreen(n: int, m: int, screen: seq<string>)
+  // Builds the bytes line by line. `Utf8.Encode` of the whole screen copies the rest of the text at each character.
+  method Render(lines: seq<string>) returns (bytes: BenchWorld.Bytes)
+    requires forall i, j :: 0 <= i < |lines| && 0 <= j < |lines[i]| ==> lines[i][j] as int <= 0x7f
+    ensures bytes == CliSpec.OutputText(lines)
   {
-    |screen| == n &&
-    forall r | 0 <= r < n ::
-      |screen[r]| == m &&
-      forall c | 0 <= c < m :: screen[r][c] == '.' || screen[r][c] == 'w'
+    bytes := [];
+    var i := |lines|;
+    while i > 0
+      invariant 0 <= i <= |lines|
+      invariant bytes == Utf8.Encode(CliSpec.LinesText(lines[i..]))
+    {
+      i := i - 1;
+      var line := lines[i] + "\n";
+      assert lines[i..][1..] == lines[i + 1..];
+      EncodeAsciiPrefix(line, CliSpec.LinesText(lines[i + 1..]));
+      bytes := line + bytes;
+    }
+    assert lines[0..] == lines;
   }
 
-  predicate ValidOutputGrid(n: int, m: int, output_lines: seq<string>)
-  {
-    |output_lines| == n &&
-    forall r | 0 <= r < n ::
-      |output_lines[r]| == m &&
-      forall c | 0 <= c < m ::
-        output_lines[r][c] == '.' || output_lines[r][c] == 'w' || output_lines[r][c] == '+'
-  }
-
-  predicate IsFrameWithinBounds(n: int, m: int, r1: int, c1: int, d: int)
-  {
-    1 <= d <= Min(n, m) &&
-    0 <= r1 <= n - d &&
-    0 <= c1 <= m - d
-  }
-
-  function FramePixels(r1: int, c1: int, d: int): set<(int, int)>
-  {
-    (set c {:trigger (r1, c)} | c1 <= c < c1 + d :: (r1, c)) +
-    (set c {:trigger (r1 + d - 1, c)} | c1 <= c < c1 + d :: (r1 + d - 1, c)) +
-    (set r {:trigger (r, c1)} | r1 + 1 <= r < r1 + d - 1 :: (r, c1)) +
-    (set r {:trigger (r, c1 + d - 1)} | r1 + 1 <= r < r1 + d - 1 :: (r, c1 + d - 1))
-  }
-
-  predicate AllWhitesOnFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
-  {
-    ValidScreen(n, m, screen) &&
-    IsFrameWithinBounds(n, m, r1, c1, d) &&
-    forall r, c :: 0 <= r < n && 0 <= c < m ==>
-                     (screen[r][c] == 'w' ==> OnFrame(r, c, r1, c1, d))
-  }
-
+  // The frame of size d at (r1, c1) is on the screen and every white pixel lies on it.
   predicate IsValidFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
   {
-    ValidScreen(n, m, screen) &&
-    IsFrameWithinBounds(n, m, r1, c1, d) &&
-    AllWhitesOnFrame(n, m, screen, r1, c1, d) &&
-    (forall r :: 0 <= r < n ==>
-                   forall c :: 0 <= c < m ==>
-                                 (OnFrame(r, c, r1, c1, d) ==> (screen[r][c] == 'w' || screen[r][c] == '.')))
+    CliSpec.ValidScreen(n, m, screen) &&
+    CliSpec.IsFrameWithinBounds(n, m, r1, c1, d) &&
+    forall r, c :: 0 <= r < n && 0 <= c < m ==>
+                     (screen[r][c] == 'w' ==> OnFrame(r, c, r1, c1, d))
   }
 
   predicate IsMinimalFrame(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
@@ -106,7 +90,7 @@ module Algorithm100Core {
 
   predicate FrameOutputLines(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int, output_lines: seq<string>)
   {
-    ValidScreen(n, m, screen) &&
+    CliSpec.ValidScreen(n, m, screen) &&
     |output_lines| == n &&
     forall r :: 0 <= r < n ==>
                   |output_lines[r]| == m &&
@@ -118,31 +102,26 @@ module Algorithm100Core {
                                   output_lines[r][c] == screen[r][c]
   }
 
-  predicate RuntimeAnswerSummary(n: int, m: int, screen: seq<string>, output_lines: seq<string>)
+  ghost predicate AnswerSummary(n: int, m: int, screen: seq<string>, output_lines: seq<string>)
   {
-    ValidScreen(n, m, screen) &&
+    CliSpec.ValidScreen(n, m, screen) &&
     (
-      (output_lines == Spec.FailureResult() &&
+      (output_lines == CliSpec.FailureResult() &&
        forall r1, c1, d ::
-         0 <= r1 <= n - d && 0 <= c1 <= m - d && 1 <= d <= Min(n, m) ==>
+         0 <= r1 <= n - d && 0 <= c1 <= m - d && 1 <= d <= CliSpec.Min(n, m) ==>
            !IsValidFrame(n, m, screen, r1, c1, d))
       ||
       (
-        ValidOutputGrid(n, m, output_lines) &&
+        CliSpec.ValidOutputGrid(n, m, output_lines) &&
         exists r1, c1, d ::
           0 <= r1 <= n - d &&
           0 <= c1 <= m - d &&
-          1 <= d <= Min(n, m) &&
+          1 <= d <= CliSpec.Min(n, m) &&
           IsValidFrame(n, m, screen, r1, c1, d) &&
           IsMinimalFrame(n, m, screen, r1, c1, d) &&
           FrameOutputLines(n, m, screen, r1, c1, d, output_lines)
       )
     )
-  }
-
-  ghost predicate AnswerSummary(n: int, m: int, screen: seq<string>, output_lines: seq<string>)
-  {
-    RuntimeAnswerSummary(n, m, screen, output_lines)
   }
 
   predicate OnFrame(r: int, c: int, r1: int, c1: int, d: int)
@@ -153,8 +132,8 @@ module Algorithm100Core {
   }
 
   function FrameOutputLine(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int, r: int): string
-    requires ValidScreen(n, m, screen)
-    requires IsFrameWithinBounds(n, m, r1, c1, d)
+    requires CliSpec.ValidScreen(n, m, screen)
+    requires CliSpec.IsFrameWithinBounds(n, m, r1, c1, d)
   {
     if 0 <= r < n then
       seq(m, c =>
@@ -168,16 +147,16 @@ module Algorithm100Core {
   }
 
   function BuildFrameOutput(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int): seq<string>
-    requires ValidScreen(n, m, screen)
-    requires IsFrameWithinBounds(n, m, r1, c1, d)
+    requires CliSpec.ValidScreen(n, m, screen)
+    requires CliSpec.IsFrameWithinBounds(n, m, r1, c1, d)
   {
     seq(n, r => FrameOutputLine(n, m, screen, r1, c1, d, r))
   }
 
   lemma BuildFrameOutputProperties(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
-    requires ValidScreen(n, m, screen)
-    requires IsFrameWithinBounds(n, m, r1, c1, d)
-    ensures ValidOutputGrid(n, m, BuildFrameOutput(n, m, screen, r1, c1, d))
+    requires CliSpec.ValidScreen(n, m, screen)
+    requires CliSpec.IsFrameWithinBounds(n, m, r1, c1, d)
+    ensures CliSpec.ValidOutputGrid(n, m, BuildFrameOutput(n, m, screen, r1, c1, d))
     ensures FrameOutputLines(n, m, screen, r1, c1, d, BuildFrameOutput(n, m, screen, r1, c1, d))
   {
   }
@@ -189,7 +168,7 @@ module Algorithm100Core {
 
   predicate BoundingBox(n: int, m: int, screen: seq<string>, minR: int, maxR: int, minC: int, maxC: int)
   {
-    ValidScreen(n, m, screen) &&
+    CliSpec.ValidScreen(n, m, screen) &&
     0 <= minR <= maxR < n &&
     0 <= minC <= maxC < m &&
     (exists c :: 0 <= c < m && screen[minR][c] == 'w') &&
@@ -216,8 +195,8 @@ module Algorithm100Core {
   }
 
   lemma WhitesOnFrameValid(n: int, m: int, screen: seq<string>, r1: int, c1: int, d: int)
-    requires ValidScreen(n, m, screen)
-    requires IsFrameWithinBounds(n, m, r1, c1, d)
+    requires CliSpec.ValidScreen(n, m, screen)
+    requires CliSpec.IsFrameWithinBounds(n, m, r1, c1, d)
     requires forall r, c :: 0 <= r < n && 0 <= c < m && screen[r][c] == 'w' ==>
                               OnFrame(r, c, r1, c1, d)
     ensures IsValidFrame(n, m, screen, r1, c1, d)
@@ -269,7 +248,7 @@ module Algorithm100Core {
       assert maxC - minC + 1 <= validD;
       var size := if maxR - minR >= maxC - minC then maxR - minR + 1 else maxC - minC + 1;
       assert size == BoundingSize(minR, maxR, minC, maxC);
-      assert 1 <= size <= Min(n, m);
+      assert 1 <= size <= CliSpec.Min(n, m);
       assert forall r, c :: 0 <= r < n && 0 <= c < m && screen[r][c] == 'w' ==>
                               OnFrame(r, c, validR, validC, validD);
       if maxR - minR >= maxC - minC {
@@ -377,7 +356,7 @@ module Algorithm100Core {
   }
 
   method Solve(n: int, m: int, screen: seq<string>) returns (output_lines: seq<string>)
-    requires ValidScreen(n, m, screen)
+    requires CliSpec.ValidScreen(n, m, screen)
     requires exists r, c :: 0 <= r < n && 0 <= c < m && screen[r][c] == 'w'
     ensures AnswerSummary(n, m, screen, output_lines)
   {
@@ -490,12 +469,12 @@ module Algorithm100Core {
       }
     }
 
-    output_lines := Spec.FailureResult();
-    if IsFrameWithinBounds(n, m, r1, c1, d) && IsValidFrame(n, m, screen, r1, c1, d) {
+    output_lines := CliSpec.FailureResult();
+    if CliSpec.IsFrameWithinBounds(n, m, r1, c1, d) && IsValidFrame(n, m, screen, r1, c1, d) {
       BoundingValidIsMinimal(n, m, screen, minR, maxR, minC, maxC, r1, c1, d);
       BuildFrameOutputProperties(n, m, screen, r1, c1, d);
       output_lines := BuildFrameOutput(n, m, screen, r1, c1, d);
-    } else if IsFrameWithinBounds(n, m, r2, c2, d) && IsValidFrame(n, m, screen, r2, c2, d) {
+    } else if CliSpec.IsFrameWithinBounds(n, m, r2, c2, d) && IsValidFrame(n, m, screen, r2, c2, d) {
       BoundingValidIsMinimal(n, m, screen, minR, maxR, minC, maxC, r2, c2, d);
       BuildFrameOutputProperties(n, m, screen, r2, c2, d);
       output_lines := BuildFrameOutput(n, m, screen, r2, c2, d);

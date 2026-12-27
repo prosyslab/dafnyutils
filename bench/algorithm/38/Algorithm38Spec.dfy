@@ -1,14 +1,13 @@
-include "../../core/Utf8.dfy"
 include "Algorithm38Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm38Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
   import Schema = Algorithm38Schema
 
   predicate Valid(raw: Schema.Algorithm38CmdRaw)
@@ -18,39 +17,19 @@ module Algorithm38Spec
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm38: invalid input\n" }
 
-
-  ghost function OutputText(result: string): BenchWorld.Bytes
+  function OutputText(result: string): BenchWorld.Bytes
   {
     Utf8.Encode(result + "\n")
   }
 
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
-  }
-
   twostate predicate Spec(raw: Schema.Algorithm38CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists result: string ::
-        Answer(raw.n, raw.L, raw.kefa, raw.sasha, result) && Output(io, OutputText(result), exit)
+        Answer(raw.n, raw.L, raw.kefa, raw.sasha, result) && AlgorithmIO.Answered(io, OutputText(result), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
   function PositiveResult(): string
@@ -63,9 +42,10 @@ module Algorithm38Spec
     "NO"
   }
 
-  predicate {:fuel 100} IsSorted(s: seq<int>)
+  // Distinct integers in ascending order.
+  predicate StrictlyAscending(s: seq<int>)
   {
-    forall i, j :: 0 <= i < j < |s| ==> s[i] <= s[j]
+    forall i, j :: 0 <= i < j < |s| ==> s[i] < s[j]
   }
 
   predicate ValidInput(n: int, L: int, kefa: seq<int>, sasha: seq<int>)
@@ -73,7 +53,7 @@ module Algorithm38Spec
     n >= 1 && n <= 50 &&
     L >= n && L <= 100 &&
     |kefa| == n && |sasha| == n &&
-    IsSorted(kefa) && IsSorted(sasha) &&
+    StrictlyAscending(kefa) && StrictlyAscending(sasha) &&
     (forall x :: x in kefa ==> 0 <= x < L) &&
     (forall x :: x in sasha ==> 0 <= x < L)
   }

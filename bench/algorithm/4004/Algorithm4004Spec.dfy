@@ -1,67 +1,44 @@
-include "../../core/Utf8.dfy"
 include "Algorithm4004Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Decimal.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm4004Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
+  import Decimal
   import Schema = Algorithm4004Schema
 
+  // 1 <= n <= 100 and n integers from 1 to 100.
   predicate Valid(raw: Schema.Algorithm4004CmdRaw)
   {
-    raw.parsed && true
+    raw.parsed &&
+    1 <= raw.n <= 100 &&
+    |raw.a| == raw.n &&
+    forall i :: 0 <= i < |raw.a| ==> 1 <= raw.a[i] <= 100
   }
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm4004: invalid input\n" }
 
-
-  ghost function IntegerText(value: int): string
-    decreases if value < 0 then 1 else 0, if value < 0 then -value else value
+  function OutputText(out: int): BenchWorld.Bytes
   {
-    if value < 0 then "-" + IntegerText(-value)
-    else if value < 10 then [(('0' as int) + value) as char]
-    else IntegerText(value / 10) + IntegerText(value % 10)
-  }
-
-  ghost function OutputText(out: int): BenchWorld.Bytes
-  {
-    Utf8.Encode(IntegerText(out) + "\n")
-  }
-
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
+    Utf8.Encode(Decimal.IntText(out) + "\n")
   }
 
   twostate predicate Spec(raw: Schema.Algorithm4004CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists out: int ::
-        Answer(raw.n, raw.a, out) && Output(io, OutputText(out), exit)
+        Answer(raw.a, out) && AlgorithmIO.Answered(io, OutputText(out), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
-  ghost predicate Answer(n: int, a: seq<int>, out: int)
+  ghost predicate Answer(a: seq<int>, out: int)
   {
     if out == -1 then
       forall D: int :: D >= 0 ==> !IsFeasible(a, D)

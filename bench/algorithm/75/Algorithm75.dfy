@@ -36,7 +36,6 @@ module Algorithm75 {
       modifies io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      if Spec.Valid(raw) { Proof.ValidGridSpecToCore(raw.n, raw.m, raw.grid); }
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);
     }

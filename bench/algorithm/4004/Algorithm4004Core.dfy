@@ -1,4 +1,3 @@
-include "Algorithm4004TextCore.dfy"
 include "Algorithm4004Spec.dfy"
 include "Algorithm4004Schema.dfy"
 include "../../core/IO.dfy"
@@ -7,17 +6,16 @@ module Algorithm4004Core {
   import BenchWorld
   import Schema = Algorithm4004Schema
   import CliSpec = Algorithm4004Spec
-  import Text = Algorithm4004TextCore
+  import AlgorithmIO
 
   twostate predicate CoreSummary(raw: Schema.Algorithm4004CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if CliSpec.Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists out: int ::
-        AnswerSummary(raw.n, raw.a, out) && CliSpec.Output(io, CliSpec.OutputText(out), exit)
+        AnswerSummary(raw.a, out) && AlgorithmIO.Answered(io, CliSpec.OutputText(out), exit)
     else
-      io.stdout() == old(io.stdout()) && CliSpec.InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, CliSpec.InvalidInputText(), exit)
   }
 
   method RunCore(raw: Schema.Algorithm4004CmdRaw, io: BenchIO.IO) returns (exit: int)
@@ -29,8 +27,8 @@ module Algorithm4004Core {
       exit := if written.Err? then 1 else 2;
       return;
     }
-    var out := Solve(raw.n, raw.a);
-    var text := Text.OutputText(out);
+    var out := Solve(raw.a);
+    var text := CliSpec.OutputText(out);
     var written := io.WriteStdout(text);
     exit := if written.Err? then 1 else 0;
   }
@@ -59,8 +57,8 @@ module Algorithm4004Core {
     forall i :: 0 <= i < |a| ==> a[i] == lo || a[i] == mid || a[i] == hi
   }
 
-  method Solve(n: int, a: seq<int>) returns (out: int)
-    ensures AnswerSummary(n, a, out)
+  method Solve(a: seq<int>) returns (out: int)
+    ensures AnswerSummary(a, out)
   {
     if |a| <= 1 {
       out := 0;
@@ -129,7 +127,7 @@ module Algorithm4004Core {
     }
   }
 
-  ghost predicate AnswerSummary(n: int, a: seq<int>, out: int)
+  ghost predicate AnswerSummary(a: seq<int>, out: int)
   {
     if |a| <= 1 then
       out == 0

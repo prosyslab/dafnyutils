@@ -1,7 +1,9 @@
+include "../../core/AlgorithmIO.dfy"
 include "../../core/CliTypes.dfy"
 
 module Algorithm4Schema {
   import CliTypes
+  import opened AlgorithmIO
 
   datatype Algorithm4CmdRaw = Algorithm4CmdRaw(parsed: bool, x: int, hh: int, mm: int)
 
@@ -10,76 +12,17 @@ module Algorithm4Schema {
     schema := CliTypes.CliSchema([]);
   }
 
-  predicate Whitespace(ch: char)
+  predicate TwoDigits(token: string)
   {
-    ch in {' ', '\t', '\r', '\n'} || ch as int == 11 || ch as int == 12
+    |token| == 2 && '0' <= token[0] <= '9' && '0' <= token[1] <= '9'
   }
 
-  method Tokens(input: string) returns (tokens: seq<string>)
-  {
-    tokens := [];
-    var i := 0;
-    while i < |input|
-      invariant 0 <= i <= |input|
-      decreases |input| - i
-    {
-      if Whitespace(input[i]) {
-        i := i + 1;
-      } else {
-        var start := i;
-        i := i + 1;
-        while i < |input| && !Whitespace(input[i])
-          invariant 0 <= start < i <= |input|
-          decreases |input| - i
-        {
-          i := i + 1;
-        }
-        tokens := tokens + [input[start..i]];
-      }
-    }
-  }
-
-  method Integer(token: string) returns (value: int, ok: bool)
-  {
-    value := 0;
-    ok := false;
-    var negative := |token| > 0 && token[0] == '-';
-    var start := if |token| > 0 && token[0] in {'-', '+'} then 1 else 0;
-    if start == |token| { return; }
-    var i := start;
-    while i < |token|
-      invariant 0 <= i <= |token|
-      decreases |token| - i
-    {
-      if token[i] < '0' || token[i] > '9' { return; }
-      value := value * 10 + (token[i] as int) - ('0' as int);
-      i := i + 1;
-    }
-    if negative { value := -value; }
-    ok := true;
-  }
-
-  method Integers(tokens: seq<string>) returns (values: seq<int>, ok: bool)
-  {
-    values := [];
-    ok := true;
-    var i := 0;
-    while i < |tokens|
-      invariant 0 <= i <= |tokens|
-      decreases |tokens| - i
-    {
-      var value, valid := Integer(tokens[i]);
-      values := values + [value];
-      ok := ok && valid;
-      i := i + 1;
-    }
-  }
-
+  // `hh` and `mm` are two-digit integers.
   method FromInput(input: string) returns (raw: Algorithm4CmdRaw)
   {
     raw := Algorithm4CmdRaw(false, 0, 0, 0);
     var tokens := Tokens(input);
-    if |tokens| != 3 { return; }
+    if |tokens| != 3 || !TwoDigits(tokens[1]) || !TwoDigits(tokens[2]) { return; }
     var x, ok0 := Integer(tokens[0]);
     var hh, ok1 := Integer(tokens[1]);
     var mm, ok2 := Integer(tokens[2]);

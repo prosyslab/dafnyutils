@@ -1,4 +1,3 @@
-include "Algorithm59TextCore.dfy"
 include "Algorithm59Schema.dfy"
 include "../../core/IO.dfy"
 include "Algorithm59Spec.dfy"
@@ -8,21 +7,19 @@ module Algorithm59Core {
   import BenchWorld
   import Schema = Algorithm59Schema
   import CliSpec = Algorithm59Spec
-  import Text = Algorithm59TextCore
+  import AlgorithmIO
 
   twostate predicate CoreSummary(raw: Schema.Algorithm59CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if CliSpec.Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists output: string ::
-        AnswerSummary(raw.n, raw.a, raw.s, output) && CliSpec.Output(io, CliSpec.OutputText(output), exit)
+        AnswerSummary(raw.a, raw.s, output) && AlgorithmIO.Answered(io, CliSpec.OutputText(output), exit)
     else
-      io.stdout() == old(io.stdout()) && CliSpec.InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, CliSpec.InvalidInputText(), exit)
   }
 
   method RunCore(raw: Schema.Algorithm59CmdRaw, io: BenchIO.IO) returns (exit: int)
-    requires CliSpec.Valid(raw) ==> ValidInput(raw.n, raw.a, raw.s)
     modifies io.stdoutRegion, io.stderrRegion
     ensures CoreSummary(raw, io, exit)
   {
@@ -31,96 +28,44 @@ module Algorithm59Core {
       exit := if written.Err? then 1 else 2;
       return;
     }
-    var output := Solve(raw.n, raw.a, raw.s);
-    var text := Text.OutputText(output);
+    var output := Solve(raw.a, raw.s);
+    var text := CliSpec.OutputText(output);
     var written := io.WriteStdout(text);
     exit := if written.Err? then 1 else 0;
   }
 
-  import Spec = Algorithm59Spec
-
-  predicate IsPermutation<T(==)>(a: seq<T>, b: seq<T>)
+  // Left of every position that forbids the swap there are only elements that belong there.
+  ghost predicate Closed(a: seq<int>, s: string)
+    requires |s| == |a| - 1
   {
-    multiset(a) == multiset(b)
+    forall b, k :: 0 <= b <= k < |s| && s[k] != '1' ==> a[b] <= k + 1
   }
 
-  function Range(lo: int, hi: int): seq<int>
-    decreases hi - lo
+  ghost predicate AnswerSummary(a: seq<int>, s: string, output: string)
   {
-    if lo >= hi then [] else [lo] + Range(lo + 1, hi)
+    |s| == |a| - 1 &&
+    output == if Closed(a, s) then CliSpec.PositiveResult() else CliSpec.NegativeResult()
   }
 
-  predicate ValidInput(n: int, a: seq<int>, s: string)
+  method Solve(a: seq<int>, s: string) returns (output: string)
+    requires |a| >= 1 && |s| == |a| - 1
+    ensures AnswerSummary(a, s, output)
   {
-    1 <= n && n <= 200000 &&
-    |a| == n &&
-    |s| == n - 1 &&
-    IsPermutation(a, Range(1, n + 1))
-  }
-
-  predicate IsAllowedSwap(s: string, i: int)
-  {
-    0 <= i < |s| && s[i] == '1'
-  }
-
-  function MaxR(s: string, n: int, start: int): int
-    requires 1 <= start <= n
-    requires |s| == n - 1
-    ensures start <= MaxR(s, n, start) <= n
-    decreases n - start
-  {
-    if start < n && IsAllowedSwap(s, start - 1) then MaxR(s, n, start + 1)
-    else start
-  }
-
-  function Segments(s: string, n: int): seq<(int, int)>
-    requires 1 <= n
-    requires |s| == n - 1
-  {
-    SegmentsFrom(s, n, 1)
-  }
-
-  function SegmentsFrom(s: string, n: int, start: int): seq<(int,int)>
-    requires 1 <= start
-    requires 1 <= n
-    requires |s| == n - 1
-    decreases n - start + 1
-  {
-    if start > n then []
-    else
-      var r := MaxR(s, n, start);
-      [(start, r)] + SegmentsFrom(s, n, r + 1)
-  }
-
-  predicate SegmentGood(a: seq<int>, seg: (int, int))
-  {
-    1 <= seg.0 <= seg.1 <= |a| &&
-    IsPermutation(a[seg.0 - 1 .. seg.1], Range(seg.0, seg.1 + 1))
-  }
-
-  predicate AllSegmentsGood(n: int, a: seq<int>, s: string)
-    requires ValidInput(n, a, s)
-  {
-    forall seg :: seg in Segments(s, n) ==> SegmentGood(a, seg)
-  }
-
-  predicate AnswerSummary(n: int, a: seq<int>, s: string, output: string)
-  {
-    ValidInput(n, a, s) &&
-    (
-      (AllSegmentsGood(n, a, s) && output == Spec.PositiveResult()) ||
-      (!AllSegmentsGood(n, a, s) && output == Spec.NegativeResult())
-    )
-  }
-
-  method Solve(n: int, a: seq<int>, s: string) returns (output: string)
-    requires ValidInput(n, a, s)
-    ensures AnswerSummary(n, a, s, output)
-  {
-    if AllSegmentsGood(n, a, s) {
-      output := Spec.PositiveResult();
-    } else {
-      output := Spec.NegativeResult();
+    var largest, closed := a[0], true;
+    ghost var at := 0;
+    for k := 0 to |s|
+      invariant 0 <= at < |a| && (at == 0 || at < k) && largest == a[at]
+      invariant forall b :: 0 <= b < k ==> a[b] <= largest
+      invariant closed <==> forall b, j :: 0 <= b <= j < k && s[j] != '1' ==> a[b] <= j + 1
+    {
+      if a[k] > largest {
+        largest := a[k];
+        at := k;
+      }
+      if s[k] != '1' && largest > k + 1 {
+        closed := false;
+      }
     }
+    output := if closed then CliSpec.PositiveResult() else CliSpec.NegativeResult();
   }
 }

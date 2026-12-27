@@ -1,14 +1,15 @@
-include "../../core/Utf8.dfy"
 include "Algorithm75Schema.dfy"
-include "../../core/IO.dfy"
-include "../../core/IOContract.dfy"
+include "../../core/AlgorithmIO.dfy"
+include "../../core/Decimal.dfy"
+include "../../core/Utf8.dfy"
 
 module Algorithm75Spec
 {
   import BenchIO
   import BenchWorld
   import Utf8 = Utf8Semantics
-  import C = IOContract
+  import AlgorithmIO
+  import Decimal
   import Schema = Algorithm75Schema
 
   predicate Valid(raw: Schema.Algorithm75CmdRaw)
@@ -18,47 +19,21 @@ module Algorithm75Spec
 
   function InvalidInputText(): BenchWorld.Bytes { "algorithm75: invalid input\n" }
 
-
-  ghost function IntegerText(value: int): string
-    decreases if value < 0 then 1 else 0, if value < 0 then -value else value
+  function OutputText(out_status: string, out_x: int, out_y: int): BenchWorld.Bytes
   {
-    if value < 0 then "-" + IntegerText(-value)
-    else if value < 10 then [(('0' as int) + value) as char]
-    else IntegerText(value / 10) + IntegerText(value % 10)
-  }
-
-  ghost function OutputText(out_status: string, out_x: int, out_y: int): BenchWorld.Bytes
-  {
-    Utf8.Encode(out_status + "\n" + (if out_status == PositiveResult() then IntegerText(out_x) + " " + IntegerText(out_y) + "\n" else ""))
-  }
-
-  twostate predicate Output(io: BenchIO.IO, text: BenchWorld.Bytes, exit: int)
-    reads io.stdoutRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStdoutWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stdout()), io.stdout(), text, committed, err) &&
-      exit == (if err == 0 then 0 else 1)
-  }
-
-  twostate predicate InvalidInput(io: BenchIO.IO, exit: int)
-    reads io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists committed: nat, err: int ::
-      C.TrustedWriteStderrWithOutcomeContractFields(
-        old(io.trustedStreams()), old(io.stderr()), io.stderr(), InvalidInputText(), committed, err) &&
-      exit == (if err == 0 then 2 else 1)
+    var cell := Decimal.IntText(out_x) + " " + Decimal.IntText(out_y) + "\n";
+    Utf8.Encode(out_status + "\n" + (if out_status == PositiveResult() then cell else ""))
   }
 
   twostate predicate Spec(raw: Schema.Algorithm75CmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     if Valid(raw) then
-      io.stderr() == old(io.stderr()) &&
       exists out_status: string, out_x: int, out_y: int ::
-        Answer(raw.n, raw.m, raw.grid, out_status, out_x, out_y) && Output(io, OutputText(out_status, out_x, out_y), exit)
+        Answer(raw.n, raw.m, raw.grid, out_status, out_x, out_y) &&
+        AlgorithmIO.Answered(io, OutputText(out_status, out_x, out_y), exit)
     else
-      io.stdout() == old(io.stdout()) && InvalidInput(io, exit)
+      AlgorithmIO.InvalidInput(io, InvalidInputText(), exit)
   }
 
   function PositiveResult(): string

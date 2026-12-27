@@ -3,6 +3,7 @@ include "Algorithm63Core.dfy"
 
 module Algorithm63Proof {
   import BenchIO
+  import AlgorithmIO
   import Schema = Algorithm63Schema
   import CliSpec = Algorithm63Spec
   import CliCore = Algorithm63Core
@@ -13,13 +14,10 @@ module Algorithm63Proof {
   {
     if CliSpec.Valid(raw) {
       var result :| CliCore.AnswerSummary(raw.n, raw.k, raw.a, result) &&
-                    CliSpec.Output(io, CliSpec.OutputText(result), exit);
+                    AlgorithmIO.Answered(io, CliSpec.OutputText(result), exit);
       AnswerSummaryImpliesAnswer(raw.n, raw.k, raw.a, result);
     }
   }
-
-  import SpecMod = Algorithm63Spec
-  import Core = Algorithm63Core
 
   ghost function ValidYs(
     n: int, k: int, a: seq<int>, x: int, lo: int): set<int>
@@ -28,7 +26,7 @@ module Algorithm63Proof {
     set y: int |
       lo <= y < n &&
       0 <= x && x + y < n &&
-      Core.IsValidSubdeck(a, x, y, k)
+      CliSpec.IsValidSubdeck(a, x, y, k)
       :: y
   }
 
@@ -38,30 +36,13 @@ module Algorithm63Proof {
   {
     set x: int, y: int |
       lo <= x < n && 0 <= y < n && x + y < n &&
-      Core.IsValidSubdeck(a, x, y, k)
+      CliSpec.IsValidSubdeck(a, x, y, k)
       :: (x, y)
   }
 
   ghost function PairRow(x: int, ys: set<int>): set<(int, int)>
   {
     set y | y in ys :: (x, y)
-  }
-
-  lemma ProductMatches(s: seq<int>)
-    ensures Core.Product(s) == SpecMod.Product(s)
-    decreases |s|
-  {
-    if |s| > 0 {
-      ProductMatches(s[1..]);
-    }
-  }
-
-  lemma ValidSubdeckMatches(a: seq<int>, x: int, y: int, k: int)
-    ensures Core.IsValidSubdeck(a, x, y, k) == SpecMod.IsValidSubdeck(a, x, y, k)
-  {
-    if 0 <= x && 0 <= y && x + y < |a| {
-      ProductMatches(a[x .. |a| - y]);
-    }
   }
 
   lemma PairRowCardinality(x: int, ys: set<int>)
@@ -80,24 +61,22 @@ module Algorithm63Proof {
     }
   }
 
-  lemma InnerFoldCardinality(
-    n: int, k: int, a: seq<int>, x: int, lo: int, startIndex: int, acc: int)
+  lemma InnerFoldCardinality(n: int, k: int, a: seq<int>, x: int, lo: int, acc: int)
     requires 0 <= lo <= n
-    ensures Core.FoldIFrom(
-              startIndex,
-              Core.Range(lo, n),
+    ensures CliCore.Fold(
+              CliCore.Range(lo, n),
               acc,
-              (yi: int, accy: int, y: int) =>
+              (accy: int, y: int) =>
                 accy +
                 (if 0 <= x && 0 <= y && x + y < n &&
-                    Core.IsValidSubdeck(a, x, y, k) then 1 else 0)) ==
+                    CliSpec.IsValidSubdeck(a, x, y, k) then 1 else 0)) ==
             acc + |ValidYs(n, k, a, x, lo)|
     decreases n - lo
   {
     if lo < n {
       var rest := ValidYs(n, k, a, x, lo + 1);
       var isValid :=
-        0 <= x && x + lo < n && Core.IsValidSubdeck(a, x, lo, k);
+        0 <= x && x + lo < n && CliSpec.IsValidSubdeck(a, x, lo, k);
       if isValid {
         assert ValidYs(n, k, a, x, lo) == {lo} + rest by {
           assert forall y ::
@@ -110,27 +89,23 @@ module Algorithm63Proof {
               y in ValidYs(n, k, a, x, lo) <==> y in rest;
         }
       }
-      InnerFoldCardinality(
-        n, k, a, x, lo + 1, startIndex + 1, acc + (if isValid then 1 else 0));
+      InnerFoldCardinality(n, k, a, x, lo + 1, acc + (if isValid then 1 else 0));
     }
   }
 
   lemma InnerCountCardinality(n: int, k: int, a: seq<int>, x: int)
     requires 0 <= n
-    ensures Core.InnerCount(n, k, a, x) == |ValidYs(n, k, a, x, 0)|
+    ensures CliCore.InnerCount(n, k, a, x) == |ValidYs(n, k, a, x, 0)|
   {
-    InnerFoldCardinality(n, k, a, x, 0, 0, 0);
+    InnerFoldCardinality(n, k, a, x, 0, 0);
   }
 
-  lemma OuterFoldCardinality(
-    n: int, k: int, a: seq<int>, lo: int, startIndex: int, acc: int)
+  lemma OuterFoldCardinality(n: int, k: int, a: seq<int>, lo: int, acc: int)
     requires 0 <= lo <= n
-    ensures Core.FoldIFrom(
-              startIndex,
-              Core.Range(lo, n),
+    ensures CliCore.Fold(
+              CliCore.Range(lo, n),
               acc,
-              (xi: int, accx: int, x: int) =>
-                Core.OuterCountStep(n, k, a, xi, accx, x)) ==
+              (accx: int, x: int) => accx + CliCore.InnerCount(n, k, a, x)) ==
             acc + |ValidPairs(n, k, a, lo)|
     decreases n - lo
   {
@@ -145,16 +120,13 @@ module Algorithm63Proof {
             p in ValidPairs(n, k, a, lo) <==> p in row + rest;
       }
       assert row * rest == {};
-      var step := (xi: int, accx: int, x: int) =>
-          Core.OuterCountStep(n, k, a, xi, accx, x);
+      var step := (accx: int, x: int) => accx + CliCore.InnerCount(n, k, a, x);
       calc {
-         Core.FoldIFrom(startIndex, Core.Range(lo, n), acc, step);
-      == Core.FoldIFrom(startIndex + 1, Core.Range(lo + 1, n),
-                        acc + Core.InnerCount(n, k, a, lo), step);
+         CliCore.Fold(CliCore.Range(lo, n), acc, step);
+      == CliCore.Fold(CliCore.Range(lo + 1, n), acc + CliCore.InnerCount(n, k, a, lo), step);
       == {
-           OuterFoldCardinality(
-             n, k, a, lo + 1, startIndex + 1, acc + Core.InnerCount(n, k, a, lo));
-         } acc + Core.InnerCount(n, k, a, lo) + |rest|;
+           OuterFoldCardinality(n, k, a, lo + 1, acc + CliCore.InnerCount(n, k, a, lo));
+         } acc + CliCore.InnerCount(n, k, a, lo) + |rest|;
       == acc + |ValidPairs(n, k, a, lo)|;
       }
     }
@@ -162,32 +134,24 @@ module Algorithm63Proof {
 
   lemma CountCardinality(n: int, k: int, a: seq<int>)
     requires 0 <= n
-    ensures Core.Count(n, k, a) == |ValidPairs(n, k, a, 0)|
+    ensures CliCore.Count(n, k, a) == |ValidPairs(n, k, a, 0)|
   {
-    OuterFoldCardinality(n, k, a, 0, 0, 0);
+    OuterFoldCardinality(n, k, a, 0, 0);
   }
 
   lemma ValidPairsMatchSpec(n: int, k: int, a: seq<int>)
     requires 0 <= n
     requires |a| == n
-    ensures ValidPairs(n, k, a, 0) == SpecMod.ValidSubdecks(a, k)
+    ensures ValidPairs(n, k, a, 0) == CliSpec.ValidSubdecks(a, k)
   {
-    assert forall p ::
-        p in ValidPairs(n, k, a, 0) <==> p in SpecMod.ValidSubdecks(a, k) by {
-      forall p
-        ensures p in ValidPairs(n, k, a, 0) <==>
-                p in SpecMod.ValidSubdecks(a, k)
-      {
-        ValidSubdeckMatches(a, p.0, p.1, k);
-      }
-    }
+    assert forall p :: p in ValidPairs(n, k, a, 0) <==> p in CliSpec.ValidSubdecks(a, k);
   }
 
   lemma AnswerSummaryImpliesAnswer(n: int, k: int, a: seq<int>, result: int)
-    ensures Core.AnswerSummary(n, k, a, result) ==>
-              SpecMod.Answer(n, k, a, result)
+    ensures CliCore.AnswerSummary(n, k, a, result) ==>
+              CliSpec.Answer(n, k, a, result)
   {
-    if Core.AnswerSummary(n, k, a, result) {
+    if CliCore.AnswerSummary(n, k, a, result) {
       CountCardinality(n, k, a);
       ValidPairsMatchSpec(n, k, a);
     }

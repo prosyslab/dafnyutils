@@ -50,6 +50,51 @@ def test_invalid_argument(candidate: Path) -> None:
     assert exit_code == 2
 
 
+# Input outside the limits of the problem statement gets the invalid-input diagnostic.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0 0\n",
+        "1 1\n.\n",
+        "1 1\nx\n",
+        "1 2\nw\n",
+        "1 2001\nw" + "." * 2000 + "\n",
+    ],
+    ids=lambda value: "long" if len(value) > 40 else None,
+)
+def test_outside_limits(candidate: Path, text: str) -> None:
+    stdout, stderr, exit_code = run_bench_utility(
+        candidate, [], ROOT, input_data=text.encode("utf-8")
+    )
+    assert stdout == b""
+    assert stderr == b"algorithm100: invalid input\n"
+    assert exit_code == 2
+
+
+# Input at the limits of the statement is accepted.
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1 1\nw\n", b"w\n"),
+        (
+            "2000 2000\nw" + "." * 1999 + "\n" + ("." * 2000 + "\n") * 1998 + "." * 1999 + "w\n",
+            b"w"
+            + b"+" * 1999
+            + b"\n"
+            + (b"+" + b"." * 1998 + b"+\n") * 1998
+            + b"+" * 1999
+            + b"w\n",
+        ),
+    ],
+    ids=lambda value: "long" if len(value) > 40 else None,
+)
+def test_at_limits(candidate: Path, text: str, expected: bytes) -> None:
+    stdout, stderr, exit_code = run_bench_utility(
+        candidate, [], ROOT, input_data=text.encode("utf-8")
+    )
+    assert (stdout, stderr, exit_code) == (expected, b"", 0)
+
+
 # Local proof checks preserve the complete implementation and proof surface.
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize(

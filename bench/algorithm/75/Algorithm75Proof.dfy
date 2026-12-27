@@ -3,6 +3,7 @@ include "Algorithm75Core.dfy"
 
 module Algorithm75Proof {
   import BenchIO
+  import AlgorithmIO
   import Schema = Algorithm75Schema
   import CliSpec = Algorithm75Spec
   import CliCore = Algorithm75Core
@@ -13,53 +14,31 @@ module Algorithm75Proof {
   {
     if CliSpec.Valid(raw) {
       var out_status, out_x, out_y :| CliCore.AnswerSummary(raw.n, raw.m, raw.grid, out_status, out_x, out_y) &&
-                                      CliSpec.Output(io, CliSpec.OutputText(out_status, out_x, out_y), exit);
+                                      AlgorithmIO.Answered(io, CliSpec.OutputText(out_status, out_x, out_y), exit);
       AnswerSummaryImpliesAnswer(raw.n, raw.m, raw.grid, out_status, out_x, out_y);
     }
   }
 
-  import SpecMod = Algorithm75Spec
-  import Core = Algorithm75Core
-
-  lemma ValidGridSpecToCore(n: int, m: int, grid: seq<string>)
-    requires SpecMod.ValidGrid(n, m, grid)
-    ensures Core.ValidGrid(n, m, grid)
-  {
-  }
-
   lemma AnswerSummaryImpliesAnswer(n: int, m: int, grid: seq<string>, out_status: string, out_x: int, out_y: int)
-    ensures Core.AnswerSummary(n, m, grid, out_status, out_x, out_y) ==>
-              SpecMod.Answer(n, m, grid, out_status, out_x, out_y)
+    ensures CliCore.AnswerSummary(n, m, grid, out_status, out_x, out_y) ==>
+              CliSpec.Answer(n, m, grid, out_status, out_x, out_y)
   {
-    if Core.AnswerSummary(n, m, grid, out_status, out_x, out_y) {
-      assert Core.ValidGrid(n, m, grid) ==> SpecMod.ValidGrid(n, m, grid);
-
-      if Core.ValidGrid(n, m, grid) {
-        assert SpecMod.ValidGrid(n, m, grid);
-        if out_status == SpecMod.PositiveResult() {
-          assert Core.Covers(n, m, grid, out_x - 1, out_y - 1);
-          assert 0 <= out_x - 1 < n;
-          assert 0 <= out_y - 1 < m;
-          assert 1 <= out_x <= n;
-          assert 1 <= out_y <= m;
-          assert forall r, c | 0 <= r < n && 0 <= c < m && grid[r][c] == '*' ::
-              r + 1 == out_x || c + 1 == out_y;
-          assert SpecMod.BombCoversAllWalls(n, m, grid, out_x, out_y);
-        } else if out_status == SpecMod.NegativeResult() {
-          assert out_x == 0;
-          assert out_y == 0;
-          assert !(exists x, y | 0 <= x < n && 0 <= y < m :: Core.Covers(n, m, grid, x, y));
-          if exists x, y | 1 <= x <= n && 1 <= y <= m :: SpecMod.BombCoversAllWalls(n, m, grid, x, y) {
-            var x, y :| 1 <= x <= n && 1 <= y <= m && SpecMod.BombCoversAllWalls(n, m, grid, x, y);
-            assert 0 <= x - 1 < n;
-            assert 0 <= y - 1 < m;
+    if CliCore.AnswerSummary(n, m, grid, out_status, out_x, out_y) {
+      if out_status == CliSpec.PositiveResult() {
+        assert CliCore.Covers(n, m, grid, out_x - 1, out_y - 1);
+        assert forall r, c | 0 <= r < n && 0 <= c < m && grid[r][c] == '*' ::
+            r + 1 == out_x || c + 1 == out_y;
+        assert CliSpec.BombCoversAllWalls(n, m, grid, out_x, out_y);
+      } else {
+        forall x, y | 1 <= x <= n && 1 <= y <= m
+          ensures !CliSpec.BombCoversAllWalls(n, m, grid, x, y)
+        {
+          if CliSpec.BombCoversAllWalls(n, m, grid, x, y) {
             assert forall r, c | 0 <= r < n && 0 <= c < m && grid[r][c] == '*' ::
                 r == x - 1 || c == y - 1;
-            assert Core.Covers(n, m, grid, x - 1, y - 1);
-            assert false;
+            assert CliCore.Covers(n, m, grid, x - 1, y - 1);
           }
         }
-        assert SpecMod.Answer(n, m, grid, out_status, out_x, out_y);
       }
     }
   }

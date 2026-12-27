@@ -36,7 +36,6 @@ module Algorithm3690 {
       modifies io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      if Spec.Valid(raw) { Proof.ValidInputSpecToCore(raw.h, raw.m, raw.s, raw.t1, raw.t2); }
       exit := Core.RunCore(raw, io);
       Proof.CoreSummaryImpliesSpec(raw, io, exit);
     }
