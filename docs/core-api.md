@@ -163,9 +163,20 @@ Observation providers are functions of their request keys. An identical key has
 the same result. Path-status calls carry a status ordinal even on failure, and
 typed cwd/directory operations advance an occurrence ordinal. Legacy
 mode/readlink/mutation calls and zero-commit stream retries can repeat a key,
-so they cannot independently change a transient result. The legacy
-`GetOpenDirectoryStatus` cursor advances only on success. These observations do
-not provide general per-syscall or live-kernel temporal completeness.
+so they cannot independently change a transient result. The adapter keeps two
+of these repeats equal: after a write of standard output or error fails with no
+byte committed, every later non-empty write of that stream fails with the same
+errno and writes nothing, and after a legacy `ReadDir` fails, the handle keeps
+failing with that errno. The legacy `GetOpenDirectoryStatus` cursor advances
+only on success. These observations do not provide general per-syscall or
+live-kernel temporal completeness.
+
+A status call samples four things that need no call of the command to change:
+the times, the allocated blocks, and for a directory the link count and the size
+(`StatusSample`). Two status calls on one path may report different samples.
+`C.DirectoryStatusSameStructure(expected, observed)` says that two statuses
+differ at most there, and `C.SampledStatusFields(status, sample)` builds the
+status of a sample.
 
 `directoryStateRegion` aliases `dirHandlesRegion`. That region contains one
 validated joint resource value; its legacy and live handle keys are disjoint.
@@ -306,9 +317,10 @@ and [standard-stream finalization](#standard-stream-finalization).
 
 `GetStandardFile(StandardInput | StandardOutput)` returns the kind, the host key
 and the position of the file behind a standard descriptor (`fstat`, then
-`lseek`). The request holds the input state and the output written so far, so an
-unchanged request has the same answer. `cat` needs it to refuse an input file
-that is also its output file.
+`lseek`). The request holds the input state and both outputs written so far, so
+an unchanged request has the same answer. Both outputs are in it because they may
+share one file position (`> f 2>&1`). `cat` needs this call to refuse an input
+file that is also its output file.
 
 ## Diagnostics and process context
 
@@ -537,7 +549,8 @@ views.
 A successful `chmod` may drop the set-group-ID bit without an error. The mode it
 applied is an observation of that call (`ObservedAppliedModeFields`): the
 requested mode, or the requested mode without that bit. A later call cannot be
-credited with the effect of an earlier one. Renaming a directory changes the
+credited with the effect of an earlier one. `CreateSpecialNode` may drop the bit
+in the same way (`AppliedModeFields` of the requested mode minus the umask). Renaming a directory changes the
 link counts of its old and new parent to values that the call observes; some
 file systems do not count subdirectories.
 
@@ -577,7 +590,16 @@ setter preserves its modeled timestamp state.
   observation, so utilities can implement GNU's inode-based directory ordering
   without adding metadata lookups. Below a mount point it is the number of the
   hidden directory, so it need not equal the inode of a status call; a name other
-  than `.` and `..` exists.
+  than `.` and `..` exists. `kind` is the type stored in the entry, so below a
+  mount point it can differ from the status: only "directory" and "symbolic
+  link" agree with it (`DirectoryEntryKindAgreesFields`).
+- A name, link target or working directory that is not valid UTF-8 has no string
+  in the model. The call that would return it (`ReadDir`,
+  `ReadDirectoryCapability`, `ReadLink`, `ReadLinkAtCwd`, `GetCwd`,
+  `ResolvePathIdentity`) fails with `EILSEQ`.
+- The adapter refuses a directory handle with `EMFILE` when half of the process's
+  descriptor limit minus 128 are open in one of the two handle kinds (at least 8
+  handles are always allowed). This keeps descriptors free for the other calls.
 - `ReadDirContractFields` requires `0 <= err`: an entry or end-of-directory
   returns zero, and failure returns a positive libc error number.
 - `CloseDir(handle)` → `IOResult<Unit>` consumes an owned handle on both
@@ -723,24 +745,32 @@ proof says nothing about a run that breaks one.
 
 1. No other process changes the files, directories or mounts that a command uses
    while it runs.
-2. Regular files have stable content. Files that the kernel computes on each read
-   (`/proc/uptime`), and links in `/proc` whose target text is not a path, are
-   outside the model. Their reported size may differ from their content.
+2. Regular files have stable content. `/proc` is outside the model, as are other
+   files that the kernel computes on each read: their reported size may differ
+   from their content, and links there may hold text that is not a path.
 3. A call that changes nothing in the model and is repeated on an unchanged model
    state has the same outcome. Transient errors such as `EINTR`, `EAGAIN`,
    `EMFILE` or `ENOMEM` may occur, but the same call does not succeed later. The
    same holds for the mode that a repeated `chmod` applies.
-4. Standard streams are not files that the command reads or changes through a
-   path. `cat` tests this with `GetStandardFile`.
+4. Standard streams are not files that the command reads, inspects or changes
+   through a path. `stat f > f` and `du . > out` inside the measured tree are
+   outside the model. `cat` tests its operands with `GetStandardFile`.
 5. No parent directory has a default ACL.
-6. Allocated blocks change only through calls of the command.
+6. A file in a lower layer of overlayfs has one name: changing a lower-layer hard
+   link copies only that name up, which turns one file into two. Overlayfs also
+   keeps inode numbers across copy-up (its layers are on one file system, or it
+   uses `xino`).
 7. A removed directory has link count 0. The adapter uses this to tell a removed
    working directory from an unreachable one. It was observed on overlayfs, tmpfs
    and ext4.
 8. Directories form one tree: climbing from a live directory to its parent
    reaches the root, and no bind mount shows a directory at a second place. A
    detached directory whose parent is itself, as in a lazily unmounted file
-   system, is outside the model.
+   system, is outside the model. A bind mount may show a file at a second name
+   that its link count does not include, so link counts bound the names of a
+   directory only. No mount shows or covers a symbolic link.
+9. Command-line arguments and the environment are valid UTF-8. The .NET runtime
+   replaces invalid bytes before the adapter sees them.
 
 Reads of devices, FIFOs and terminals, the clock and access times are not
 assumptions: each call is its own observation.
