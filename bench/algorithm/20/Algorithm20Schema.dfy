@@ -7,12 +7,7 @@ module Algorithm20Schema {
 
   method Schema() returns (schema: CliTypes.CliSchema)
   {
-    schema := CliTypes.CliSchema([], true);
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst, false, false, true);
+    schema := CliTypes.CliSchema([]);
   }
 
   predicate Whitespace(ch: char)

@@ -1,4 +1,4 @@
-include "CliSupport.dfy"
+include "../../core/CliSupport.dfy"
 include "Algorithm4Schema.dfy"
 include "Algorithm4Core.dfy"
 include "Algorithm4Proof.dfy"
@@ -19,14 +19,10 @@ module Algorithm4 {
 
     method Name() returns (name: string) { name := "algorithm-4"; }
     method Schema() returns (schema: CliTypes.CliSchema) { schema := SchemaMod.Schema(); }
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) { cfg := SchemaMod.ParserConfig(); }
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SchemaMod.Algorithm4CmdRaw) {
       raw := SchemaMod.FromInput(input);
     }
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchIO.BenchWorld.Bytes) {
-      msg := Spec.InvalidInputText();
-    }
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm4CmdRaw>)
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm4CmdRaw>)
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());

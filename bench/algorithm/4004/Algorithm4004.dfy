@@ -1,4 +1,4 @@
-include "CliSupport.dfy"
+include "../../core/CliSupport.dfy"
 include "Algorithm4004Schema.dfy"
 include "Algorithm4004Core.dfy"
 include "Algorithm4004Proof.dfy"
@@ -19,14 +19,10 @@ module Algorithm4004 {
 
     method Name() returns (name: string) { name := "algorithm-4004"; }
     method Schema() returns (schema: CliTypes.CliSchema) { schema := SchemaMod.Schema(); }
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) { cfg := SchemaMod.ParserConfig(); }
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SchemaMod.Algorithm4004CmdRaw) {
       raw := SchemaMod.FromInput(input);
     }
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchIO.BenchWorld.Bytes) {
-      msg := Spec.InvalidInputText();
-    }
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm4004CmdRaw>)
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm4004CmdRaw>)
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());

@@ -1,4 +1,4 @@
-include "CliSupport.dfy"
+include "../../core/CliSupport.dfy"
 include "Algorithm59Schema.dfy"
 include "Algorithm59Core.dfy"
 include "Algorithm59Proof.dfy"
@@ -19,14 +19,10 @@ module Algorithm59 {
 
     method Name() returns (name: string) { name := "algorithm-59"; }
     method Schema() returns (schema: CliTypes.CliSchema) { schema := SchemaMod.Schema(); }
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) { cfg := SchemaMod.ParserConfig(); }
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SchemaMod.Algorithm59CmdRaw) {
       raw := SchemaMod.FromInput(input);
     }
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchIO.BenchWorld.Bytes) {
-      msg := Spec.InvalidInputText();
-    }
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm59CmdRaw>)
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm59CmdRaw>)
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());

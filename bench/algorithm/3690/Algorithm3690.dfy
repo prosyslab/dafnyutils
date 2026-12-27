@@ -1,4 +1,4 @@
-include "CliSupport.dfy"
+include "../../core/CliSupport.dfy"
 include "Algorithm3690Schema.dfy"
 include "Algorithm3690Core.dfy"
 include "Algorithm3690Proof.dfy"
@@ -19,14 +19,10 @@ module Algorithm3690 {
 
     method Name() returns (name: string) { name := "algorithm-3690"; }
     method Schema() returns (schema: CliTypes.CliSchema) { schema := SchemaMod.Schema(); }
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) { cfg := SchemaMod.ParserConfig(); }
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SchemaMod.Algorithm3690CmdRaw) {
       raw := SchemaMod.FromInput(input);
     }
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchIO.BenchWorld.Bytes) {
-      msg := Spec.InvalidInputText();
-    }
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm3690CmdRaw>)
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<SchemaMod.Algorithm3690CmdRaw>)
     {
       if |argv| != 1 {
         plan := CliTypes.CliEarlyExit(2, [], Spec.InvalidInputText());
