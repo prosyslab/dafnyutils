@@ -1,9 +1,10 @@
 """Verify the core contracts, their admissibility lemmas and their negative guards.
 
 Positive files, `bench/core/*.dfy` and `tests/core/*.dfy`, must verify. A guard file in
-`tests/core/guards/` states something false about the contracts: every declaration marked
-with a `// GUARD` line must fail with a refuted assertion, not merely run out of time, and
-nothing else in the file may fail.
+`tests/core/guards/` states something false about the contracts. Every declaration marked
+with a `// GUARD` line ends some of its lines with `// GOAL`: the assertions and
+postconditions that state the false claim. Each of them must be refuted, not merely run out
+of time, and nothing else in the file may fail, not even a proof hint of the guard.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD_MARK = "// GUARD"
+GOAL_MARK = "// GOAL"
 REFUTED = "could not be proved"
 # Admissibility files of a specification that does not use the current contracts yet.
 WAITING_FOR_MIGRATION = {"nl_utf8_separator.dfy": "the nl specification is not migrated"}
@@ -26,6 +28,7 @@ MEMBER = re.compile(
     r"(?:lemma|method|function|predicate|datatype|type|newtype|const|class|trait|iterator)\b"
 )
 ERROR = re.compile(r"^(?P<file>.+?)\((?P<line>\d+),\d+\): Error")
+RELATED = re.compile(r"^(?P<file>.+?)\((?P<line>\d+),\d+\): Related location")
 FINISHED = re.compile(r"^Dafny program verifier finished with \d+ verified", re.MULTILINE)
 
 
@@ -59,30 +62,45 @@ def guard_ranges(text: str) -> list[range]:
     return ranges
 
 
+def failures(name: str, output: str) -> list[tuple[str, set[int]]]:
+    """Return every error with the lines of the file `name` that it points at."""
+    found: list[tuple[str, set[int]]] = []
+    for line in output.splitlines():
+        error = ERROR.match(line)
+        located = error or RELATED.match(line)
+        if error:
+            found.append((line, set()))
+        if located and found and Path(located["file"]).name == name:
+            found[-1][1].add(int(located["line"]))
+    return found
+
+
 def judge_guard(name: str, text: str, output: str) -> list[str]:
-    """Require a refutation of each guard and no failure anywhere else."""
+    """Require a refutation of each goal of each guard and no failure anywhere else."""
     ranges = guard_ranges(text)
     if not ranges:
         return ["no declaration is marked as a guard"]
-    if not FINISHED.search(output):
-        return ["Dafny did not finish verification"]
-    problems = []
-    refuted = set()
-    for line in output.splitlines():
-        found = ERROR.match(line)
-        if not found:
-            continue
-        number = int(found["line"]) if Path(found["file"]).name == name else 0
-        inside = next((span for span in ranges if number in span), None)
-        if inside is None:
-            problems.append(f"failure outside a guard: {line}")
-        elif REFUTED in line:
-            refuted.add(inside.start)
-    problems += [
-        f"the guard declared at line {span.start} was not refuted"
+    goals = {n for n, line in enumerate(text.splitlines(), 1) if line.rstrip().endswith(GOAL_MARK)}
+    problems = [
+        f"the guard declared at line {span.start} has no goal"
         for span in ranges
-        if span.start not in refuted
+        if not goals.intersection(span)
     ]
+    problems += [
+        f"the goal at line {goal} is outside every guard"
+        for goal in sorted(goals)
+        if not any(goal in span for span in ranges)
+    ]
+    if not FINISHED.search(output):
+        return [*problems, "Dafny did not finish verification"]
+    refuted: set[int] = set()
+    for line, lines in failures(name, output):
+        reached = goals.intersection(lines)
+        if not reached:
+            problems.append(f"failure away from a goal: {line}")
+        elif REFUTED in line:
+            refuted |= reached
+    problems += [f"the goal at line {goal} was not refuted" for goal in sorted(goals - refuted)]
     return problems
 
 
