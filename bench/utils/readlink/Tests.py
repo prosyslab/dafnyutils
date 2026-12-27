@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -276,7 +275,7 @@ def test_help_and_version_exit_successfully() -> None:
         for args in (["--help"], ["--version"]):
             ref = run_system_readlink(args, cwd)
             bench = run_bench_readlink(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.parametrize("args", [["--help", "--version"], ["--version", "--help"]])
@@ -286,7 +285,7 @@ def test_help_version_precedence_matches_coreutils(args: list[str]) -> None:
         cwd = Path(tmp_dir)
         ref = run_system_readlink(args, cwd)
         bench = run_bench_readlink(args, cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.parametrize("args", [["--bogus"], ["-/"]], ids=["unknown-long", "unknown-short"])

@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -335,9 +334,10 @@ def test_help_precedes_deferred_zero_validation_matches_coreutils() -> None:
     # upstream: none - follows coreutils/src/expand-common.c finalize_tab_stops
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_expand(["--tabs=0", "--help"], cwd),
             run_bench_expand(["--tabs=0", "--help"], cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
 
 
@@ -346,9 +346,10 @@ def test_help_before_later_unknown_option_matches_coreutils() -> None:
     # upstream: none - follows coreutils/src/expand.c getopt_long loop
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_expand(["--help", "--unknown"], cwd),
             run_bench_expand(["--help", "--unknown"], cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
 
 
@@ -443,9 +444,10 @@ def test_version_exit_successfully_matches_coreutils() -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_expand(["--version"], cwd),
             run_bench_expand(["--version"], cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
 
 

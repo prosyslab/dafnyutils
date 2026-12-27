@@ -44,15 +44,46 @@ module CsplitSpec {
   function HelpText(): BenchWorld.Bytes
   {
     "Usage: csplit [OPTION]... FILE PATTERN...\n"
-    + "Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...\n"
+    + "Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...,\n"
+    + "and output byte counts of each piece to standard output.\n"
     + "\n"
-    + "This benchmark slice supports positive numeric line-number patterns only.\n"
-    + "With FILE as -, read standard input.  Each numeric pattern N starts the\n"
-    + "next output file at line N.  Byte counts are printed after successful\n"
-    + "output file creation.\n"
+    + "Read standard input if FILE is -\n"
     + "\n"
-    + "      --help     display this help and exit\n"
-    + "      --version  output version information and exit\n"
+    + "Mandatory arguments to long options are mandatory for short options too.\n"
+    + "  -b, --suffix-format=FORMAT\n"
+    + "         use sprintf FORMAT instead of %02d\n"
+    + "  -f, --prefix=PREFIX\n"
+    + "         use PREFIX instead of 'xx'\n"
+    + "  -k, --keep-files\n"
+    + "         do not remove output files on errors\n"
+    + "      --suppress-matched\n"
+    + "         suppress the lines matching PATTERN\n"
+    + "  -n, --digits=DIGITS\n"
+    + "         use specified number of digits instead of 2\n"
+    + "  -s, --quiet, --silent\n"
+    + "         do not print counts of output file sizes\n"
+    + "  -z, --elide-empty-files\n"
+    + "         suppress empty output files\n"
+    + "      --help\n"
+    + "         display this help and exit\n"
+    + "      --version\n"
+    + "         output version information and exit\n"
+    + "\n"
+    + "Each PATTERN may be:\n"
+    + "  INTEGER            copy up to but not including specified line number\n"
+    + "  /REGEXP/[OFFSET]   copy up to but not including a matching line\n"
+    + "  %REGEXP%[OFFSET]   skip to, but not including a matching line\n"
+    + "  {INTEGER}          repeat the previous pattern specified number of times\n"
+    + "  {*}                repeat the previous pattern as many times as possible\n"
+    + "\n"
+    + "A line OFFSET is an integer optionally preceded by '+' or '-'\n"
+    + "\n"
+    + "Report bugs to: bug-coreutils@gnu.org\n"
+    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
+    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+    + "Report any translation bugs to <https://translationproject.org/team/>\n"
+    + "Full documentation <https://www.gnu.org/software/coreutils/csplit>\n"
+    + "or available locally via: info '(coreutils) csplit invocation'\n"
   }
 
   /** Returns the csplit version and copyright text. */
@@ -229,10 +260,10 @@ module CsplitSpec {
     0 < |pieces| <= |lines| + 1 &&
     var accepted := |pieces| - 1;
     (exists cuts: seq<nat> ::
-      PiecePartitionRelation(data, pieces, cuts) &&
-      (forall i :: 0 <= i < accepted ==>
-                     LineCutRelation(data, lines[i], cuts[i + 1]) &&
-                     cuts[i + 1] < |data|)) &&
+       PiecePartitionRelation(data, pieces, cuts) &&
+       (forall i :: 0 <= i < accepted ==>
+                      LineCutRelation(data, lines[i], cuts[i + 1]) &&
+                      cuts[i + 1] < |data|)) &&
     match plan
     case SplitComplete(_) => accepted == |lines|
     case SplitOutOfRange(_, line) =>

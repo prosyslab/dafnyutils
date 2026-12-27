@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -154,7 +153,7 @@ def test_help_and_version_exit_successfully() -> None:
         for args in (["--help"], ["--version"]):
             ref = run_system_du(args, cwd)
             bench = run_bench_du(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 def test_unsupported_default_accounting_reports_benchmark_diagnostic() -> None:

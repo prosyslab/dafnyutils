@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -196,7 +195,7 @@ def test_help_after_invalid_value_preserves_prior_diagnostic() -> None:
         cwd = Path(tmp_dir)
         ref = run_system_nl(["-n", "-", "--help", "-s"], cwd)
         bench = run_bench_nl(["-n", "-", "--help", "-s"], cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
         assert bench[1] == ref[1]
 
 
@@ -215,7 +214,7 @@ def test_help_and_version_exit_successfully() -> None:
         for args in (["--help"], ["--version"]):
             ref = run_system_nl(args, cwd)
             bench = run_bench_nl(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.dafny_verify

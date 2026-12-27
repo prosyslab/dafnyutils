@@ -14,7 +14,6 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -401,7 +400,7 @@ def test_time_arg_order_and_argmatch_before_help_match_coreutils(args: list[str]
 
         ref = run_system_touch(args, ref_cwd)
         bench = run_bench_touch(args, bench_cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 def test_time_abbreviation_creates_file_matches_coreutils() -> None:
@@ -1016,16 +1015,16 @@ def test_help_and_version_exit_successfully() -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        # Exact help/version text is unnecessary here.
-        # We only care that both commands surface the requested output behavior.
 
         help_ref = run_system_touch(["--help"], cwd)
         help_bench = run_bench_touch(["--help"], cwd)
-        assert_requested_message_behavior(help_ref, help_bench)
+        assert_result_matches_reference(help_ref, help_bench, ignore_stderr_when_exit_nonzero=False)
 
         version_ref = run_system_touch(["--version"], cwd)
         version_bench = run_bench_touch(["--version"], cwd)
-        assert_requested_message_behavior(version_ref, version_bench)
+        assert_result_matches_reference(
+            version_ref, version_bench, ignore_stderr_when_exit_nonzero=False
+        )
 
 
 def test_no_dereference_dangling_symlink_matches_coreutils() -> None:

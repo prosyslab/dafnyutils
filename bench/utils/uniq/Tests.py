@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -263,7 +262,7 @@ def test_help_and_version_win_over_left_out_options(args: list[str]) -> None:
         cwd = Path(tmp_dir)
         ref = run_system_uniq(args, cwd)
         bench = run_bench_uniq(args, cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 def test_extra_operand_reports_failure() -> None:
@@ -274,7 +273,7 @@ def test_extra_operand_reports_failure() -> None:
         args = ["input.txt", "-", "extra"]
         ref = run_system_uniq(args, cwd)
         bench = run_bench_uniq(args, cwd)
-        assert_result_matches_reference(ref, bench, stderr_mode="presence")
+        assert_result_matches_reference(ref, bench)
 
 
 # After "--" a "+N" operand is a file name. POSIXLY_CORRECT ends the options at the first operand.
@@ -312,7 +311,7 @@ def test_help_and_version_exit_successfully() -> None:
         for args in (["--help"], ["--version"]):
             ref = run_system_uniq(args, cwd)
             bench = run_bench_uniq(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 def test_deferred_uniq_regressions_placeholder() -> None:

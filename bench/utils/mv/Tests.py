@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -804,13 +803,15 @@ def test_help_and_version_exit_successfully() -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_mv(["--help"], cwd),
             run_bench_mv(["--help"], cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_mv(["--version"], cwd),
             run_bench_mv(["--version"], cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
 
 
@@ -822,7 +823,9 @@ def test_help_and_version_win_over_left_out_options(args: list[str]) -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(run_system_mv(args, cwd), run_bench_mv(args, cwd))
+        assert_result_matches_reference(
+            run_system_mv(args, cwd), run_bench_mv(args, cwd), ignore_stderr_when_exit_nonzero=False
+        )
 
 
 # Preserve GNU's same-entry rejection without changing the sole file.

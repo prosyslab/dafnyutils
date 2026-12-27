@@ -239,17 +239,6 @@ def test_parity_honors_strict_nonzero_error_text() -> None:
         )
 
 
-# Message checks compare stream presence while permitting different message text.
-def test_requested_messages_compare_presence() -> None:
-    support.assert_requested_message_behavior((b"help", b"", 0), (b"usage", b"", 0))
-
-
-# Message checks still fail when the requested output is missing.
-def test_requested_messages_reject_missing_output() -> None:
-    with pytest.raises(AssertionError):
-        support.assert_requested_message_behavior((b"help", b"", 0), (b"", b"", 0))
-
-
 # Explicit normalizers apply to both reference and candidate streams.
 def test_parity_normalizes_selected_streams() -> None:
     support.assert_result_matches_reference(

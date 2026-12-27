@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -515,7 +514,7 @@ def test_help_exits_successfully() -> None:
         cwd = Path(tmp_dir)
         ref = run_system_tail(["--help"], cwd)
         bench = run_bench_tail(["--help"], cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 # Version requests print version information and exit successfully.
@@ -525,7 +524,7 @@ def test_version_exits_successfully() -> None:
         cwd = Path(tmp_dir)
         ref = run_system_tail(["--version"], cwd)
         bench = run_bench_tail(["--version"], cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 # Deferred upstream regressions are inventoried with their unsupported host effects.

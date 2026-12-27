@@ -6,8 +6,9 @@ import os
 import subprocess
 import sys
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import Callable, Sequence, TypeVar
+from typing import Any, Callable, Sequence, TypeVar
 
 from tools.environment import (
     EVAL_BENCH_BUILD_SCRIPT_ENV,
@@ -60,11 +61,17 @@ GNULIB_DIRNAME_CLI_PATHS = (
 StreamT = TypeVar("StreamT", bytes, str)
 
 
+class StdoutFailure(StrEnum):
+    """Select how every write to standard output fails."""
+
+    FULL = "full"
+    CLOSED = "closed"
+
+
 class StreamMode(StrEnum):
-    """Select exact, presence-only, or ignored stream comparison."""
+    """Select exact or ignored stream comparison."""
 
     EXACT = "exact"
-    PRESENCE = "presence"
     IGNORE = "ignore"
 
 
@@ -342,10 +349,7 @@ def _assert_stream_matches(
     normalized_bench = _normalize_stream(bench, normalizer)
     if mode == StreamMode.IGNORE:
         return
-    if mode == StreamMode.EXACT:
-        assert normalized_bench == normalized_reference
-        return
-    assert bool(normalized_bench) == bool(normalized_reference)
+    assert normalized_bench == normalized_reference
 
 
 def assert_result_matches_reference(
@@ -377,14 +381,31 @@ def assert_result_matches_reference(
     )
 
 
-def assert_requested_message_behavior(
-    ref_result: tuple[StreamT, StreamT, int],
-    bench_result: tuple[StreamT, StreamT, int],
+def assert_failing_stdout_matches_reference(
+    reference: Path,
+    candidate: Path,
+    util: str,
+    args: list[str],
+    cwd: Path,
+    failure: StdoutFailure,
+    *,
+    input_data: bytes = b"",
 ) -> None:
-    """Compare whether candidate and reference output streams contain messages."""
-    assert_result_matches_reference(
-        ref_result,
-        bench_result,
-        stdout_mode=StreamMode.PRESENCE,
-        stderr_mode=StreamMode.PRESENCE,
-    )
+    """Compare diagnostics and exit status when standard output is full or closed.
+
+    Keep the output below 4096 bytes. GNU flushes larger outputs early, which the model omits.
+    """
+    with Path("/dev/full").open("wb") as full:
+        options: dict[str, Any] = {
+            "cwd": cwd,
+            "env": parity_env(),
+            "input": input_data,
+            "stdout": full,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 1) if failure == StdoutFailure.CLOSED else None,
+        }
+        expected = subprocess.run([util, *args], executable=str(reference), **options)
+        actual = run_candidate(candidate, args, **options)
+    assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)

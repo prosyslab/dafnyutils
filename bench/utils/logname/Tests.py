@@ -12,7 +12,6 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -165,12 +164,10 @@ def test_help_and_version_exit_successfully() -> None:
     # upstream: coreutils/tests/help/help-version-getopt.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        # Exact help/version text is unnecessary here.
-        # We only care that both commands surface the requested output behavior.
         for args in (["--help"], ["--version"]):
             ref = run_system_logname(args, cwd)
             bench = run_bench_logname(args, cwd)
-            assert_requested_message_behavior(ref, bench)
+            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.parametrize(
@@ -190,7 +187,7 @@ def test_help_version_precedence_matches_coreutils(args: list[str]) -> None:
         cwd = Path(tmp_dir)
         ref = run_system_logname(args, cwd)
         bench = run_bench_logname(args, cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.parametrize(
@@ -201,9 +198,10 @@ def test_request_precedes_later_parse_error(args: list[str]) -> None:
     # GNU exits for an earlier help/version request before diagnosing later options.
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
-        assert_requested_message_behavior(
+        assert_result_matches_reference(
             run_system_logname(args, cwd),
             run_bench_logname(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
         )
 
 

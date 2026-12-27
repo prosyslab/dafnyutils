@@ -11,7 +11,6 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
-    assert_requested_message_behavior,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -182,7 +181,7 @@ def test_help_version_and_mixed_arguments_match_coreutils(args: list[str]) -> No
         cwd = Path(tmp_dir)
         ref = run_system_false(args, cwd)
         bench = run_bench_false(args, cwd)
-        assert_requested_message_behavior(ref, bench)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.dafny_verify

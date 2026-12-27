@@ -150,7 +150,7 @@ def test_literal_format_ignores_extra_arguments_with_warning() -> None:
         cwd = Path(tmp_dir)
         ref = run_system_printf(["hello", "ignored"], cwd)
         bench = run_bench_printf(["hello", "ignored"], cwd)
-        assert_result_matches_reference(ref, bench, stderr_mode="presence")
+        assert_result_matches_reference(ref, bench)
 
 
 # Excess argument warnings use GNU's C-locale quotation of the unused operand.
