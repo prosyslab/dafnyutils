@@ -8,16 +8,10 @@ module {{CLASS_NAME}}Schema {
 
   method Schema() returns (schema: CliTypes.CliSchema)
   {
-    // TODO: declare the accepted options and their argument requirements.
+    // TODO: declare every option of the GNU utility in the order of its `longopts`. Use
+    // CliTypes.UnsupportedOption for a valid option that the benchmark leaves out.
     assert false;
-    schema := CliTypes.CliSchema([], true);
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    // TODO: choose parsing rules from the task's pinned source contract.
-    assert false;
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
+    schema := CliTypes.CliSchema([]);
   }
 
   method Decode(parsed: CliTypes.ParsedArgs) returns (raw: {{CLASS_NAME}}CmdRaw)

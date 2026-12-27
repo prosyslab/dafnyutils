@@ -56,8 +56,7 @@ the host's Docker, so use it only on a machine where you accept that.
 | Path | Purpose |
 | --- | --- |
 | `bench/utils/<utility>/` | Utility definition, description, oracle tests and local Makefile; Dafny sources under `Spec/`, `Impl/` and `Proof/` |
-| `bench/core/` | System model, native contracts, protocol types and trusted runtime adapters |
-| `bench/utils/<utility>/Impl/CliSupport.dfy`, `bench/algorithm/<number>/CliSupport.dfy` | Fixed task-local parser and process runner protocol |
+| `bench/core/` | System model, native contracts, command-line reader, process runner and trusted runtime adapters |
 | `coreutils/` | Pinned upstream GNU source and tests; keep its revision fixed |
 | `src/tools/scaffold.py` | Create incomplete contributions from the templates in `tools/benchmark_templates/` |
 | `tools/benchmark_templates/common/` | Common incomplete Dafny layout used by both scaffold kinds |
@@ -159,6 +158,9 @@ error occurred" or "the exit status is nonzero".
 
 Check the current API in `bench/core/IO.dfy` before choosing the options to implement.
 If an option cannot be implemented with this API, leave it out of the contribution.
+Declare it in the option table with `CliTypes.UnsupportedOption`, so that it is
+reported as not supported and never as invalid (see
+[Entry and CLI contract](docs/core-api.md#entry-and-cli-contract)).
 List each such option in the scope section of `base32.md` and in the PR's
 **Options left out due to IO.dfy** section. Explain what API support is missing.
 Write `None` in that PR section if no options were left out for this reason.
@@ -212,7 +214,7 @@ Complete these generated files:
 | File | What to put there |
 | --- | --- |
 | `base32.md` | Description generated from the GNU manual by `benchmarks.extract_nl_specs`; add the `## Benchmark scope` section only if something is left out |
-| `Spec/Base32Schema.dfy` | CLI schema/configuration, raw command types and decode behavior |
+| `Spec/Base32Schema.dfy` | Option table, raw command types and decode behavior |
 | `Spec/Base32Spec.dfy` | Declarative observable relation and fixed help/version/error text |
 | `Impl/Base32Core.dfy` | Executable algorithms and the values they construct to satisfy the specification |
 | `Proof/Base32Proof.dfy` | Lemmas connecting the implementation summary to the specification |

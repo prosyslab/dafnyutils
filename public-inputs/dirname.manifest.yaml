@@ -13,6 +13,8 @@ public_roots:
 - bench/core/IOContract.dfy
 - bench/core/SecurityModel.dfy
 - bench/core/CliTypes.dfy
+- bench/core/CliText.dfy
+- bench/core/CliSupport.dfy
 - bench/core/IOExtern.cs
 obligation:
   path: bench/utils/dirname/Impl/Dirname.dfy

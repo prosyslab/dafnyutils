@@ -1,11 +1,10 @@
-include "CliSupport.dfy"
+include "{{CORE_PREFIX}}CliSupport.dfy"
 include "{{SPEC_PREFIX}}{{CLASS_NAME}}Spec.dfy"
 include "{{IMPL_PREFIX}}{{CLASS_NAME}}Core.dfy"
 include "{{PROOF_PREFIX}}{{CLASS_NAME}}Proof.dfy"
 
 module {{CLASS_NAME}} {
   import BenchIO
-  import BenchWorld
   import BenchItem
   import CliTypes
   import S = {{CLASS_NAME}}Schema
@@ -24,18 +23,8 @@ module {{CLASS_NAME}} {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.{{CLASS_NAME}}CmdRaw) {
       raw := S.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes) {
-      // TODO: implement and test command-line parse errors, including early exits.
-      assert false;
-      msg := Spec.ParseErrorText(err);
     }
 
     method RunCore(raw: S.{{CLASS_NAME}}CmdRaw, io: BenchIO.IO) returns (exit: int)

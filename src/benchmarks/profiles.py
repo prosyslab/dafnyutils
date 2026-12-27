@@ -29,6 +29,8 @@ IMPLEMENTATION_SUPPORT_FILES = (
     "bench/core/IOContract.dfy",
     "bench/core/SecurityModel.dfy",
     "bench/core/CliTypes.dfy",
+    "bench/core/CliText.dfy",
+    "bench/core/CliSupport.dfy",
     *IMPLEMENTATION_COMPILER_DEPENDENCY_PATHS,
 )
 DAFNY_ANALYSIS_SUPPORT_FILES = tuple(
@@ -195,7 +197,7 @@ def utility_paths(utility_cfg: ResolvedBenchmark, utility_name: str) -> dict[str
         "proof": f"{proof_dir}/{class_name}Proof.dfy",
         "wrapper": f"{impl_dir}/{class_name}.dfy",
         "cli": f"{impl_dir}/{class_name}Cli.dfy",
-        "cli_support": f"{impl_dir}/CliSupport.dfy",
+        "cli_support": "bench/core/CliSupport.dfy",
     }
 
 
@@ -206,7 +208,7 @@ def derived_task_profile(
     paths = utility_paths(utility_cfg, utility_name)
     execution_entry = derived_dafny_entries(utility_cfg, utility_name)
     return _task_profile(
-        support_files=(*IMPLEMENTATION_SUPPORT_FILES, paths["cli_support"]),
+        support_files=IMPLEMENTATION_SUPPORT_FILES,
         required_checks=required_checks_for_evaluation_capabilities(utility_cfg.evaluation),
         required_outputs=_cli_required_outputs(
             paths,

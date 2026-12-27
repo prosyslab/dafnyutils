@@ -20,7 +20,7 @@ Core, Proof and CLI outputs whose includes must become empty modules during rele
 resolution. No implementation body occurs in a manifest.
 
 The existing `IMPLEMENTATION_SUPPORT_FILES` contract supplies explicit public
-support roots: the nine shared Dafny files and `IOExtern.cs`. Some specifications
+support roots: the eleven shared Dafny files and `IOExtern.cs`. Some specifications
 rely on these delivered modules without direct includes. The native build also
 needs the C# adapter. Each task also names its fixed `dfyconfig.toml` as a public-support root.
 Owners must review each needed exception;
@@ -63,11 +63,7 @@ project proofs; it does not claim these analysis-based release guarantees.
 
 ## Release requirements
 
-Manifests alone do not establish a valid release. The fixed support at task-local
-`Impl/CliSupport.dfy` (or flat algorithm `CliSupport.dfy`) occupies a candidate
-path. Including it in a hole scaffold or public specification blocks release.
-Additional candidate dependencies can
-also block a release; Chmod specifications reach `Impl/ChmodDescriptorCore.dfy`.
+Manifests alone do not establish a valid release. Candidate dependencies block a release; Chmod specifications reach `Impl/ChmodDescriptorCore.dfy`.
 Strict lock generation rejects candidate-path support. Move or split this
 support into public-support paths before generating a release lock. Missing or
 invalid locks block release.

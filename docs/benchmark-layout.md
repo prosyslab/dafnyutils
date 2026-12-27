@@ -22,7 +22,6 @@ the same runner interface.
 | `Proof/<Name>Proof.dfy` | Lemmas connecting the summary to Spec |
 | `Impl/<Name>.dfy` | BenchmarkItem class; RunCore directly ensures Spec(raw, io, exit) |
 | `Impl/<Name>Cli.dfy` | Native process entry and shared runner call |
-| `Impl/CliSupport.dfy` | Fixed task-local parser, stream checks and process runner |
 | `dfyconfig.toml` | Builds `Impl/<Name>Cli.dfy` with the common native IO adapter |
 | `Tests.py` | Benchmark-owned executable behavior checks and proof probes using local helpers |
 

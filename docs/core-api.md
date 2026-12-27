@@ -30,7 +30,9 @@ limits that utility specifications must retain.
 | [Errno.dfy](../bench/core/Errno.dfy) | Linux errno constants for contracts, utilities and native adapters |
 | [IOContract.dfy](../bench/core/IOContract.dfy) | Specification of IO APIs |
 | [IO.dfy](../bench/core/IO.dfy) | IO APIs for making effect (e.g., read, write on files ) on the system |
-| [CliTypes.dfy](../bench/core/CliTypes.dfy) | CLI protocol data types; no parsing algorithms or derived proofs |
+| [CliTypes.dfy](../bench/core/CliTypes.dfy) | Option tables, parse results and command plans |
+| [CliText.dfy](../bench/core/CliText.dfy) | GNU usage diagnostics, the "not supported" diagnostic and option-value words |
+| [CliSupport.dfy](../bench/core/CliSupport.dfy) | The getopt_long reader, `BenchItem` and `RunMain`; only entry classes include it |
 | [Utf8.dfy](../bench/core/Utf8.dfy), [StringEscaping.dfy](../bench/core/StringEscaping.dfy) | Executable pure encoding and byte-quoting definitions, also usable in specifications |
 
 ## Copy stdin with explicit error results
@@ -91,19 +93,33 @@ error tests, see the
 
 ## Entry and CLI contract
 
-A utility's local `CliSupport.dfy` defines `BenchItem.BenchmarkItemTwostate<CmdRaw>` with hooks `Name`,
-`Schema`, `ParseConfig`, `Decode`, `FormatParseError`, `PlanParsed`,
-`PlanParseFailure`, `PlanArgv` and `RunCore`. `BenchItem.RunMain(item, argv, io)`
-runs `RunCore` for `CliRun(raw)`, or writes the planned output and exit status
-for `CliEarlyExit`. Early-exit writes are checked explicitly; stdout failure
-appends the named GNU write-error diagnostic after the planned diagnostics, and
-either write failure returns exit status 1.
+An entry class extends `BenchItem.BenchmarkItemTwostate<CmdRaw>` from
+[CliSupport.dfy](../bench/core/CliSupport.dfy). It defines `Name`, `Schema`, `Decode` and `RunCore`.
+The other hooks have the usual GNU behavior and are overridden only for an exception:
 
-The parser and runner are task-local fixed protocol scaffolding. They preserve
-the command-line-to-raw-input mapping and call the shared pure UTF-8 definition
-for diagnostic encoding. Runtime algorithms and their derived proofs belong in
-the utility's editable Core and Proof sources, outside the fixed CLI dependency
-closure.
+| Hook | Default | Override it for |
+| --- | --- | --- |
+| `ParseConfig` | operands may be mixed with options | an optstring that starts with `+` or `-`, nl, du, seq |
+| `FailureExit` | 1 | another status for usage errors (ls, printenv) |
+| `EndsEarly(raw)` | false | values that GNU checks while it reads options |
+| `PlanParseFailure(result)` | the diagnostic of the first error | text between the diagnostic and the "Try" line, several errors |
+| `PlanArgv(argv, posixlyCorrect)` | `PlanOptions` | old syntax before getopt_long, programs without getopt_long |
+
+The reader follows `getopt_long`. It stops at `--help`, `--version` or an error, whichever comes first,
+so an earlier `--help` wins over a later error. `Decode` receives what was read up to that point.
+`Schema` lists every GNU option in the order of `longopts`: abbreviations and the ambiguity diagnostic
+depend on it.
+
+A valid option that the benchmark leaves out is declared with `CliTypes.UnsupportedOption`. The reader
+remembers it, keeps it out of `Decode` and reads on. So a later parse error, a value that ends the run
+(`EndsEarly`), `--help` and `--version` win, as they do in GNU. Otherwise the run ends where the options
+end, before any later check of `Decode`, Spec or RunCore, in
+`NAME: option '--x' is not supported by this benchmark` with the status of a usage error. The value of a
+left-out option is consumed but not checked.
+
+`BenchItem.RunMain(item, argv, io)` runs `RunCore` for `CliRun(raw)`, or writes the planned output and
+exit status for `CliEarlyExit`. A stdout failure appends the GNU write-error diagnostic, and either write
+failure returns `FailureExit`. `CliText` holds the diagnostics; use the same functions in Spec.
 
 - `RunCore` must ensure `Spec(raw, io, exit)` directly; a proof about a helper
   is not enough.
@@ -697,10 +713,10 @@ errno. None of these primitives implements robust_getcwd for the utility.
 
 | Module | Main names | Use |
 | --- | --- | --- |
-| `CliTypes` | `OptionDecl`, `CliSchema`, `ParseConfig`, `ParsedArgs`, `ParseError`, `CliPlan` | Shared protocol data types only |
-| Task-local `CliModel` | `ParseValue(argv, schema, cfg)` | Fixed CLI parser; config sets order, bundling and abbreviations |
-| Task-local `CliExtern` | `Cli.Parse`, `Cli.ParsePortable` | Fixed executable parser wrappers with the `ParseValue` result contract |
-| Task-local `BenchItem` | `BenchmarkItemTwostate<CmdRaw>`, `RunMain` | Fixed plan/decode/run protocol; hooks in [Entry and CLI contract](#entry-and-cli-contract) |
+| `CliTypes` | `OptionDecl`, `UnsupportedOption`, `CliSchema`, `ParseConfig`, `ParsedArgs`, `ParseError`, `CliPlan` | Option tables and parse results |
+| `CliText` | `ParseErrorText`, `OptionErrorText`, `TryHelpText`, `NotSupportedText`, `UnsupportedOptionText`, `MatchWord`, `InvalidWordText` | GNU usage diagnostics for Spec and Impl |
+| `CliModel` | `ParseValue(argv, schema, cfg)` | The getopt_long reader; only the runner calls it |
+| `BenchItem` | `BenchmarkItemTwostate<CmdRaw>`, `RunMain` | Fixed plan/decode/run protocol; hooks in [Entry and CLI contract](#entry-and-cli-contract) |
 | `Utf8Semantics` | `Encode`, `EncodeChar`, `ValidExternalText`, `UnicodeScalar` | Executable UTF-8 encoding and input validation |
 | `StringEscaping` | C, shell and locale quoting | Executable pure byte-quoting definitions |
 

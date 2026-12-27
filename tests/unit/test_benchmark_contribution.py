@@ -40,10 +40,10 @@ def test_profile_source_paths_follow_task_layout(
         ("core", "Impl"),
         ("proof", "Proof"),
         ("cli", "Impl"),
-        ("cli_support", "Impl"),
     ):
         expected = f"{directory}/{role}" if kind is BenchmarkKind.COREUTILS else directory
         assert str(Path(paths[key]).parent) == expected
+    assert paths["cli_support"] == "bench/core/CliSupport.dfy"
     assert paths["project_config"] == f"{directory}/dfyconfig.toml"
 
 

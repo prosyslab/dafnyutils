@@ -28,7 +28,6 @@ class _MemoryFiles:
             "UtilityProof.dfy",
             "UtilitySchema.dfy",
             "UtilitySpec.dfy",
-            "CliSupport.dfy",
             "Makefile",
             "dfyconfig.toml",
         )
@@ -130,7 +129,6 @@ def test_generation_specializes_common_and_kind_templates(
         f"{class_name}{suffix}.dfy" for suffix in ("", "Cli", "Core", "Proof", "Schema", "Spec")
     } | {
         f"{task_id}.md",
-        "CliSupport.dfy",
         "Makefile",
         "dfyconfig.toml",
         "Tests.py",
@@ -148,7 +146,6 @@ def test_generation_specializes_common_and_kind_templates(
             f"Impl/{class_name}.dfy",
             f"Impl/{class_name}Cli.dfy",
             f"Impl/{class_name}Core.dfy",
-            "Impl/CliSupport.dfy",
             f"Proof/{class_name}Proof.dfy",
         }
     else:
