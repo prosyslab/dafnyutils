@@ -15,6 +15,12 @@ public_roots:
 - bench/core/CliTypes.dfy
 - bench/core/CliText.dfy
 - bench/core/CliSupport.dfy
+- bench/core/Emission.dfy
+- bench/core/InputFiles.dfy
+- bench/core/Sequences.dfy
+- bench/core/Decimal.dfy
+- bench/core/PathNames.dfy
+- bench/core/AlgorithmIO.dfy
 - bench/core/IOExtern.cs
 obligation:
   path: bench/utils/printenv/Impl/Printenv.dfy

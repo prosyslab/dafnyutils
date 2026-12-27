@@ -12,6 +12,7 @@ limits that utility specifications must retain.
 - [Index](#index)
 - [Copy stdin with explicit error results](#copy-stdin-with-explicit-error-results)
 - [Entry and CLI contract](#entry-and-cli-contract)
+- [Reports and failed writes](#reports-and-failed-writes)
 - [Values and observations](#values-and-observations)
 - [Streams](#streams)
 - [Diagnostics and process context](#diagnostics-and-process-context)
@@ -33,6 +34,9 @@ limits that utility specifications must retain.
 | [CliTypes.dfy](../bench/core/CliTypes.dfy) | Option tables, parse results and command plans |
 | [CliText.dfy](../bench/core/CliText.dfy) | GNU usage diagnostics, the "not supported" diagnostic and option-value words |
 | [CliSupport.dfy](../bench/core/CliSupport.dfy) | The getopt_long reader, `BenchItem` and `RunMain`; only entry classes include it |
+| [Emission.dfy](../bench/core/Emission.dfy) | What a run prints and what a failed write changes; see [Reports](#reports-and-failed-writes) |
+| [InputFiles.dfy](../bench/core/InputFiles.dfy), [Sequences.dfy](../bench/core/Sequences.dfy), [Decimal.dfy](../bench/core/Decimal.dfy), [PathNames.dfy](../bench/core/PathNames.dfy) | Relations that several specifications share |
+| [AlgorithmIO.dfy](../bench/core/AlgorithmIO.dfy) | Input tokens and output relations of the algorithm tasks |
 | [Utf8.dfy](../bench/core/Utf8.dfy), [StringEscaping.dfy](../bench/core/StringEscaping.dfy) | Executable pure encoding and byte-quoting definitions, also usable in specifications |
 
 ## Copy stdin with explicit error results
@@ -130,6 +134,43 @@ failure returns `FailureExit`. `CliText` holds the diagnostics; use the same fun
   only transform values.
 - Note that we don't verify CLI parsing itself. In the formal specification,
   we assume that input arguments are well-formed.
+
+## Reports and failed writes
+
+A utility specification has two parts. `PreparedSpec` relates the command and the system state to a
+`Report`: everything that the run prints, in order, and its exit status. `Emitted` says how the report
+reaches standard output and standard error.
+
+```dafny
+const OnWriteError := OutputFailure("cat: write error", 1, AtOnce)
+
+twostate predicate Spec(raw: CatCmdRaw, io: BenchIO.IO, exit: int)
+  reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+{
+  exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+}
+```
+
+A report has one `Part` for each write, in print order: `Out(text)` for standard output or `Diag(text)` for
+standard error. An empty text writes nothing, so every operand can give the same number of parts.
+`Printed(text, 0)` and `Rejected(text, 1)` build the simple reports. A specification never describes the
+streams itself.
+
+GNU programs differ in the moment when they notice that standard output cannot be written. `Checking` names
+the four cases:
+
+| `Checking` | Diagnostics after a failed write | Reason in the last line | Used by |
+| --- | --- | --- | --- |
+| `AtExit` | all | only if output follows the last diagnostic | most utilities |
+| `AtNextOutput` | until the next output | as `AtExit`; always if the run stops early | comm, join, nl, readlink, realpath |
+| `AtOnce` | none | always | cat, du, wc |
+| `ByLine` | all | never | sum |
+
+A closed standard output (`EBADF`) always gives a reason and never stops a run of kind `AtNextOutput`.
+
+Limits: standard output is one buffer without a size limit. GNU writes early when its buffer of 4096 bytes is
+full, so a run with more output can end earlier than the model says. `EBADF` is taken as a closed descriptor;
+a descriptor that is open only for reading gives the same error.
 
 ## Values and observations
 
@@ -717,6 +758,12 @@ errno. None of these primitives implements robust_getcwd for the utility.
 | `CliText` | `ParseErrorText`, `OptionErrorText`, `TryHelpText`, `NotSupportedText`, `UnsupportedOptionText`, `MatchWord`, `InvalidWordText` | GNU usage diagnostics for Spec and Impl |
 | `CliModel` | `ParseValue(argv, schema, cfg)` | The getopt_long reader; only the runner calls it |
 | `BenchItem` | `BenchmarkItemTwostate<CmdRaw>`, `RunMain` | Fixed plan/decode/run protocol; hooks in [Entry and CLI contract](#entry-and-cli-contract) |
+| `Emission` | `Report`, `Part`, `Printed`, `Rejected`, `OutputFailure`, `Checking`, `Emitted`, `ErrorOutput`, `ErrorReason` | What a run prints; [Reports and failed writes](#reports-and-failed-writes) |
+| `InputFiles` | `Input`, `InputsOf`, `InputsRead`, `Texts` | The FILE operands of a program that reads each one to its end |
+| `Sequences` | `Concat` | All pieces of a sequence one after another |
+| `Decimal` | `NatText`, `IntText` | Decimal notation |
+| `PathNames` | `BasenameRelation`, `DirnameRelation`, `LastComponentSplit`, `WithoutTrailingSlashes`, `NumberedBackupPath` | Parts of a path as text |
+| `AlgorithmIO` | `Tokens`, `Integers`, `Answered`, `InvalidInput` | Text protocol of the algorithm tasks |
 | `Utf8Semantics` | `Encode`, `EncodeChar`, `ValidExternalText`, `UnicodeScalar` | Executable UTF-8 encoding and input validation |
 | `StringEscaping` | C, shell and locale quoting | Executable pure byte-quoting definitions |
 

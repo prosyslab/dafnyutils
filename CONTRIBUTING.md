@@ -215,9 +215,9 @@ Complete these generated files:
 | --- | --- |
 | `base32.md` | Description generated from the GNU manual by `benchmarks.extract_nl_specs`; add the `## Benchmark scope` section only if something is left out |
 | `Spec/Base32Schema.dfy` | Option table, raw command types and decode behavior |
-| `Spec/Base32Spec.dfy` | Declarative observable relation and fixed help/version/error text |
-| `Impl/Base32Core.dfy` | Executable algorithms and the values they construct to satisfy the specification |
-| `Proof/Base32Proof.dfy` | Lemmas connecting the implementation summary to the specification |
+| `Spec/Base32Spec.dfy` | `PreparedSpec`, the write-error line and the fixed help, version and error texts; see [Reports and failed writes](docs/core-api.md#reports-and-failed-writes) |
+| `Impl/Base32Core.dfy` | `Prepare` computes what the run prints, `Print` writes it |
+| `Proof/Base32Proof.dfy` | `ReportImpliesSpec` and the lemmas that Core needs |
 | `Impl/Base32.dfy` | Shared runner hooks; `RunCore` directly ensures the main `Spec(...)` |
 | `Impl/Base32Cli.dfy` | Process entry using `BenchIO.Process()`, the shared runner and `BenchIO.Exit` |
 | `Tests.py` | Evaluator-owned observable behavior and differential cases |
@@ -239,7 +239,7 @@ connect it to the observable output, explicit IO failures and exit status.
 See [the common benchmark layout](docs/benchmark-layout.md) for the complete
 interface and capability contract.
 
-The false Spec/CoreSummary relations and failing assertions deliberately block
+The false `PreparedSpec` relation and the failing assertions deliberately block
 verification. Replace them with the specified behavior and its proofs, not `true`, `assume`,
 or verification skips. `RunCore` and every method it calls must terminate, so none
 of them may use `decreases *`. Only the shared runner keeps it: the
@@ -258,7 +258,7 @@ Use the [core API guide](docs/core-api.md) for IO, byte conversion and reusable 
 ensures Spec(raw, io, exit)
 ```
 
-This is a contract line, not a complete method. Use the actual argument types and frames of your utility. A separate `CoreSummary ==> Spec` lemma helps prove this condition; it does not replace it. Use narrow `reads` and `modifies` clauses. Do not add `assume`, trust annotations, or verification skips.
+This is a contract line, not a complete method. Use the actual argument types and frames of your utility. The lemma `ReportImpliesSpec` helps prove this condition; it does not replace it. Use narrow `reads` and `modifies` clauses. Do not add `assume`, trust annotations, or verification skips.
 
 The shared runner calls `RunCore` only for a run plan. Help, version and parse errors may use an early-exit plan. Review and test that CLI path separately; a `RunCore` proof alone does not prove every early-exit branch.
 
@@ -492,7 +492,7 @@ Use descriptive names that follow the existing module and file structure. These 
 | Coreutils task ID and directory | Lowercase ID; hyphens separate words | `base32`, `bench/utils/base32/` |
 | Algorithm task ID and directory | `algorithm-<number>`; numeric directory | `algorithm-123`, `bench/algorithm/123/` |
 | Utility Dafny files and modules | Utility name plus responsibility in `PascalCase` | `Base32Spec.dfy`, `Base32Core`, `Base32Proof` |
-| Dafny methods and lemmas | Descriptive `PascalCase`, following the surrounding module | `RunCore`, `CoreSummaryImpliesSpec` |
+| Dafny methods and lemmas | Descriptive `PascalCase`, following the surrounding module | `RunCore`, `ReportImpliesSpec` |
 | Dafny parameters and fields | Follow the local lower-case or `camelCase` pattern | `raw`, `io`, `readErr`, `stdoutRegion` |
 | Python tests | `test_` plus the behavior in `snake_case` | `test_show_ends_crlf_across_files` |
 | Fuzzer utility modules | Utility name in a `.rs` file | `generators/cat.rs` |

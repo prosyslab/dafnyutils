@@ -31,6 +31,12 @@ IMPLEMENTATION_SUPPORT_FILES = (
     "bench/core/CliTypes.dfy",
     "bench/core/CliText.dfy",
     "bench/core/CliSupport.dfy",
+    "bench/core/Emission.dfy",
+    "bench/core/InputFiles.dfy",
+    "bench/core/Sequences.dfy",
+    "bench/core/Decimal.dfy",
+    "bench/core/PathNames.dfy",
+    "bench/core/AlgorithmIO.dfy",
     *IMPLEMENTATION_COMPILER_DEPENDENCY_PATHS,
 )
 DAFNY_ANALYSIS_SUPPORT_FILES = tuple(

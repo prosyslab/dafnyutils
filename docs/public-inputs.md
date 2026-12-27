@@ -20,7 +20,7 @@ Core, Proof and CLI outputs whose includes must become empty modules during rele
 resolution. No implementation body occurs in a manifest.
 
 The existing `IMPLEMENTATION_SUPPORT_FILES` contract supplies explicit public
-support roots: the eleven shared Dafny files and `IOExtern.cs`. Some specifications
+support roots: the shared Dafny files in `bench/core` and `IOExtern.cs`. Some specifications
 rely on these delivered modules without direct includes. The native build also
 needs the C# adapter. Each task also names its fixed `dfyconfig.toml` as a public-support root.
 Owners must review each needed exception;

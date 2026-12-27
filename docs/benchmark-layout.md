@@ -18,8 +18,8 @@ the same runner interface.
 | --- | --- |
 | `Spec/<Name>Schema.dfy` | Raw command datatype and input parsing |
 | `Spec/<Name>Spec.dfy` | Declarative observable relation and fixed diagnostic text |
-| `Impl/<Name>Core.dfy` | Executable implementation and its summary |
-| `Proof/<Name>Proof.dfy` | Lemmas connecting the summary to Spec |
+| `Impl/<Name>Core.dfy` | `Prepare` computes the report and ensures `PreparedSpec`; `Print` writes it and ensures `Emitted` |
+| `Proof/<Name>Proof.dfy` | `ReportImpliesSpec` and the lemmas that Core needs; it includes only Spec files |
 | `Impl/<Name>.dfy` | BenchmarkItem class; RunCore directly ensures Spec(raw, io, exit) |
 | `Impl/<Name>Cli.dfy` | Native process entry and shared runner call |
 | `dfyconfig.toml` | Builds `Impl/<Name>Cli.dfy` with the common native IO adapter |
@@ -28,7 +28,7 @@ the same runner interface.
 Put auxiliary specifications and mathematical models in `Spec/`, implementation
 modules in `Impl/`, and connecting lemmas in `Proof/`. Spec must not import
 implementation, proof or CLI modules. The final obligation is
-`RunCore ==> Spec(...)`; a summary-to-Spec lemma supports this obligation but
+`RunCore ==> Spec(...)`; `ReportImpliesSpec` supports this obligation but
 does not replace it. See the [bench rules](../bench/AGENTS.md).
 
 The common scaffold is in `tools/benchmark_templates/common`; category templates
@@ -83,9 +83,9 @@ spec-owned diagnostic text and returns 2 after a successful diagnostic write;
 a failed diagnostic write returns 1. The CLI checks input-read errors before
 parsing, so a plausible partial input cannot turn a failed read into success.
 
-The parsing code is local to each task's schema. It tokenizes ASCII whitespace,
-parses unbounded signed decimal integers, checks the input shape, and passes the
-decoded values to RunCore. Typed preconditions are expressed by `Valid`.
+[`AlgorithmIO`](../bench/core/AlgorithmIO.dfy) splits the input at ASCII whitespace, parses unbounded signed
+decimal integers and defines the output relations `Answered` and `InvalidInput`. Each schema checks the input
+shape and passes the decoded values to RunCore. Typed preconditions are expressed by `Valid`.
 Where Core and Spec have separate validity predicates, the entry invokes the
 validity bridge before calling the implementation.
 The CLI accepts no command arguments for these stdin-only problems. `RunCore` and
