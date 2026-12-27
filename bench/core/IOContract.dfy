@@ -40,6 +40,7 @@ module IOContract {
     reveals WriteFileContractFields, WriteFileWithCredentialsContractFields, ExistingAppendEffectFields, CompletedAppendEffectFields, AppendFileContractFields
     reveals CreateSymlinkFailureErrFields, CreateSymlinkContractFields, CreateSymlinkWithCredentialsContractFields, DeletePathFailureErrFields, DeletePathContractFields
     reveals DeletePathWithChangeTimeContractFields, AppliedModeFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields, SetTimesTargetOk
+    reveals ObservedAppliedModeFields, AppliedModeResultFields, CwdAppliedModeFields
     reveals ValidTimestampNanoseconds, TimestampUpdateMatchesFields, ObservedFileTimesResultFields, FileTimesResultFields, FileTimeStatusFields, TrustedSetFileTimesContractFields
     reveals TimestampUpdateValidFields, StdoutTimestampUpdateFields, SetStdoutTimesContractFields, ValidLeafName, EntryForNode
     reveals InodeTreeChildNodeFields, DirectoryEntriesForTreeFields, DirectoryEntriesForPathFields, DirectoryEntriesIncludingDotsForPathFields, OpenDirOutcomeFields
@@ -236,7 +237,7 @@ module IOContract {
 
   function NativeRequestHasInvalidAbiPath(request: NativeFailureRequest): bool
   {
-    if request.CapabilityStatusRequest? || request.StdoutTimesRequest? || request.OpenDirectoryStatusRequest? || request.ReadDirectoryRequest? || request.CloseDirectoryRequest? then false
+    if request.CapabilityStatusRequest? || request.StdoutTimesRequest? || request.OpenDirectoryStatusRequest? || request.ReadDirectoryRequest? || request.CloseDirectoryRequest? || request.AppliedModeRequest? then false
     else if request.RenameRequest? then (0 as char) in request.source || (0 as char) in request.target
     else if request.CreateSymlinkRequest? then (0 as char) in request.path || (0 as char) in request.target
     else (0 as char) in request.path
@@ -340,11 +341,13 @@ module IOContract {
     case OpenDirectoryRequest(fs, _, path, _) => OpenDirFailureErrFields(fs, path) == 0
     case ReadDirectoryRequest(_, handles, handle) => handle in handles
     case CloseDirectoryRequest(handles, handle) => handle in handles
+    case AppliedModeRequest(_) => true
   }
 
   ghost predicate ValidNativeFailureObservation(request: NativeFailureRequest, err: int)
   {
-    if err == 0 then NativeRequestCanSucceedFields(request)
+    if request.AppliedModeRequest? then true
+    else if err == 0 then NativeRequestCanSucceedFields(request)
     else NativeFailureErrnoFields(request, err)
   }
 
@@ -2684,6 +2687,33 @@ module IOContract {
     NormalizeMode(applied) == NormalizeMode(requested) & (3071 as bv32)
   }
 
+  // chmod may drop set-group-ID. Which of the two modes a successful call applied is an
+  // observation of that call, so the effect of a later call cannot be attributed to it.
+  function ObservedAppliedModeFields(
+    observations: (NativeFailureRequest) -> int, call: NativeFailureRequest, requested: bv32): bv32
+  {
+    if observations(AppliedModeRequest(call)) == 0 then requested else requested & (3071 as bv32)
+  }
+
+  ghost predicate AppliedModeResultFields(
+    before: FileSystem, after: FileSystem, path: Path, followSymlink: bool, applied: bv32)
+  {
+    match ResolvePathForMetadataFields(before, path, followSymlink)
+    case Err(_) => false
+    case Ok(target) =>
+      FsContainsPath(before, target) && FsContainsPath(after, target) &&
+      (!(!followSymlink && FsNodeAt(before, target).Symlink?) ==>
+         NormalizeMode(NodeMode(FsNodeAt(after, target))) == NormalizeMode(applied))
+  }
+
+  ghost predicate CwdAppliedModeFields(
+    fs: FileSystem, before: CwdContext, now: int, afterFs: FileSystem,
+    resolved: IOResult<CwdTarget>, applied: bv32)
+  {
+    CwdResolvedModeCanSucceedFields(fs, before, resolved) &&
+    afterFs == ModeChangedFilesystemFields(fs, CwdTargetRecordFields(fs, before, resolved.v).hostKey, applied, now)
+  }
+
   predicate SetModeTargetOk(before: FsNode, after: FsNode, desired: bv32, allowSuccessNoChange: bool)
   {
     if after == before then
@@ -3132,12 +3162,14 @@ module IOContract {
              DirHandleState(state.path, state.remaining - {entry})])
   }
 
+  // A returned name exists in the directory. `inode` is the number stored in the
+  // directory entry; on a mount point it is not the inode of the status of that
+  // name, so the model claims nothing about it.
   ghost predicate ReadDirInodeFields(fs: FileSystem, handles: map<int,DirHandleState>,
                                      handle: int, name: string, hasMore: bool, inode: int)
   {
     hasMore && handle in handles && name != "." && name != ".." ==>
-      var path := AppendPath(handles[handle].path,name);
-      FsContainsPath(fs,path) && inode == fs.inodes[FsIdAt(fs,path)].hostKey.inode
+      FsContainsPath(fs, AppendPath(handles[handle].path,name))
   }
 
   // Inspect the opened directory descriptor, which remains available to the
@@ -3262,11 +3294,15 @@ module IOContract {
     if ValidInodeFileSystemData(candidate) then candidate else fs
   }
 
+  // How a file system counts the links of a directory is its own choice, so the
+  // counts of both parents after a directory moved are observations.
   ghost function RenameDirectoryParentLinksFields(
     fs: FileSystem,
     renamed: InodeFileSystemData,
     source: Path,
-    target: Path
+    target: Path,
+    sourceParentLinks: LinkCountObservation,
+    targetParentLinks: LinkCountObservation
   ): InodeFileSystemData
     requires FsContainsPath(fs, source)
   {
@@ -3279,24 +3315,9 @@ module IOContract {
     then
       renamed
     else
-      var sourceParentId := FsIdAt(fs, sourceParent);
-      var targetParentId := FsIdAt(fs, targetParent);
-      var targetDirectoryExists := FsContainsPath(fs, target) &&
-                                   FsNodeAt(fs, target).Directory?;
-      if sourceParentId == targetParentId then
-        if targetDirectoryExists then
-          InodeFsDecrementRecordLinks(renamed, sourceParentId)
-        else
-          renamed
-      else
-        var withoutSourceDirectoryLink :=
-          InodeFsDecrementRecordLinks(renamed, sourceParentId);
-        if targetDirectoryExists then
-          withoutSourceDirectoryLink
-        else
-          InodeFsIncrementRecordLinks(
-            withoutSourceDirectoryLink, targetParentId
-          )
+      InodeFsSetRecordLinks(
+        InodeFsSetRecordLinks(renamed, FsIdAt(fs, sourceParent), sourceParentLinks),
+        FsIdAt(fs, targetParent), targetParentLinks)
   }
 
   ghost function RefreshRenameParentStorageFields(
@@ -3334,7 +3355,9 @@ module IOContract {
     target: Path,
     now: int,
     sourceParentStorage: StorageInfo,
-    targetParentStorage: StorageInfo
+    targetParentStorage: StorageInfo,
+    sourceParentLinks: LinkCountObservation,
+    targetParentLinks: LinkCountObservation
   ): InodeFileSystemData
     requires FsContainsPath(fs, source)
   {
@@ -3343,7 +3366,7 @@ module IOContract {
     var targetId := if targetExists then FsIdAt(fs, target) else sourceId;
     var renamed := RenameFs(fs, source, target);
     var withParentLinks := RenameDirectoryParentLinksFields(
-                             fs, renamed, source, target
+                             fs, renamed, source, target, sourceParentLinks, targetParentLinks
                            );
     var withMovedChange :=
       InodeFsTouchRecordChangeTime(withParentLinks, sourceId, now);
@@ -3441,11 +3464,13 @@ module IOContract {
              resolvedSource != resolvedTarget &&
              !HasPathPrefix(resolvedSource, resolvedTarget) &&
              RenameKindCompatible(fs, resolvedSource, resolvedTarget) &&
-             exists transitionNow: int, sourceParentStorage: StorageInfo, targetParentStorage: StorageInfo ::
+             exists transitionNow: int, sourceParentStorage: StorageInfo, targetParentStorage: StorageInfo,
+               sourceParentLinks: LinkCountObservation, targetParentLinks: LinkCountObservation ::
                DirectoryStorageObservationFields(sourceParentStorage) &&
                DirectoryStorageObservationFields(targetParentStorage) &&
                fs2 == RenameFsWithMetadataFields(fs, resolvedSource, resolvedTarget,
-                                                 transitionNow, sourceParentStorage, targetParentStorage))
+                                                 transitionNow, sourceParentStorage, targetParentStorage,
+                                                 sourceParentLinks, targetParentLinks))
   }
 
   ghost predicate RenamePathWithChangeTimeContractFields(
@@ -3469,8 +3494,8 @@ module IOContract {
            if InodeSameObject(fs, resolvedSource, resolvedTarget) then
              fs2 == fs
            else
-             exists sourceParentStorage: StorageInfo,
-               targetParentStorage: StorageInfo ::
+             exists sourceParentStorage: StorageInfo, targetParentStorage: StorageInfo,
+               sourceParentLinks: LinkCountObservation, targetParentLinks: LinkCountObservation ::
                DirectoryStorageObservationFields(sourceParentStorage) &&
                DirectoryStorageObservationFields(targetParentStorage) &&
                fs2 == RenameFsWithMetadataFields(
@@ -3479,7 +3504,9 @@ module IOContract {
                  resolvedTarget,
                  now,
                  sourceParentStorage,
-                 targetParentStorage
+                 targetParentStorage,
+                 sourceParentLinks,
+                 targetParentLinks
                ))
   }
 
@@ -4465,7 +4492,11 @@ module IOContract {
   {
     NativeFailureContractFields(failures,SetModeAtDirRequest(beforeFs,beforeNow,beforeContext,parent,path,followSymlink,mode),err) &&
     SetFileModeFromCwdTargetContractFields(beforeFs,beforeContext,beforeNow,afterFs,afterContext,
-                                           ResolvePathAtDirContextForMetadataFields(beforeFs,beforeContext,parent,path,followSymlink),mode,ok,err)
+                                           ResolvePathAtDirContextForMetadataFields(beforeFs,beforeContext,parent,path,followSymlink),mode,ok,err) &&
+    (ok ==>
+       CwdAppliedModeFields(beforeFs,beforeContext,beforeNow,afterFs,
+                            ResolvePathAtDirContextForMetadataFields(beforeFs,beforeContext,parent,path,followSymlink),
+                            ObservedAppliedModeFields(failures,SetModeAtDirRequest(beforeFs,beforeNow,beforeContext,parent,path,followSymlink,mode),mode)))
   }
 
   ghost predicate OpenDirAtDirSpec(
@@ -4496,7 +4527,11 @@ module IOContract {
   {
     NativeFailureContractFields(failures,SetModeAtCwdRequest(beforeFs,beforeContext,beforeNow,path,followSymlink,mode),err) &&
     SetFileModeFromCwdTargetContractFields(beforeFs,beforeContext,beforeNow,afterFs,afterContext,
-                                           ResolvePathAtCwdForMetadataFields(beforeFs,beforeContext,path,followSymlink),mode,ok,err)
+                                           ResolvePathAtCwdForMetadataFields(beforeFs,beforeContext,path,followSymlink),mode,ok,err) &&
+    (ok ==>
+       CwdAppliedModeFields(beforeFs,beforeContext,beforeNow,afterFs,
+                            ResolvePathAtCwdForMetadataFields(beforeFs,beforeContext,path,followSymlink),
+                            ObservedAppliedModeFields(failures,SetModeAtCwdRequest(beforeFs,beforeContext,beforeNow,path,followSymlink,mode),mode)))
   }
 
   ghost predicate OpenDirAtCwdSpec(
@@ -4574,7 +4609,11 @@ module IOContract {
       beforeFs, beforeNow, path, followSymlink, mode, ok, err, afterFs
     ) &&
     SetFileModeContractFields(beforeFs, path, followSymlink, mode, ok, err, afterFs) &&
-    FileSystemTopologyUnchangedExceptMode(beforeFs, afterFs)
+    FileSystemTopologyUnchangedExceptMode(beforeFs, afterFs) &&
+    (ok ==>
+       AppliedModeResultFields(
+         beforeFs, afterFs, path, followSymlink,
+         ObservedAppliedModeFields(failures, SetModeRequest(beforeFs, beforeNow, path, followSymlink, mode), mode)))
   }
 
   ghost predicate GetUmaskSpec(beforeUmask: bv32, mask: bv32)

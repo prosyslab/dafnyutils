@@ -203,6 +203,9 @@ module BenchWorld {
     | OpenDirectoryRequest(preFs: FileSystem, handles: map<int, DirHandleState>, path: Path, includeDots: bool)
     | ReadDirectoryRequest(preFs: FileSystem, handles: map<int, DirHandleState>, handle: int)
     | CloseDirectoryRequest(handles: map<int, DirHandleState>, handle: int)
+      // Not a failure: the observed value for the successful mode change `call` is 0 when
+      // the requested mode was applied, and another number when set-group-ID was dropped.
+    | AppliedModeRequest(call: NativeFailureRequest)
 
   datatype DirEntry =
     | DirEntry(name: string, isDir: bool, isSymlink: bool)
@@ -814,37 +817,19 @@ module BenchWorld {
     )
   }
 
-  function InodeRecordWithIncrementedLinks(
-    record: InodeRecord
+  function InodeRecordWithLinks(
+    record: InodeRecord,
+    links: LinkCountObservation
   ): InodeRecord
   {
-    match record.links
-    case LinkCountKnown(count) => InodeRecord(
+    InodeRecord(
       record.hostKey,
       record.node,
-      LinkCountKnown(count + 1),
+      links,
       record.ownership,
       record.storage,
       record.kind
     )
-    case LinkCountUnknown => record
-  }
-
-  function InodeRecordWithDecrementedLinks(
-    record: InodeRecord
-  ): InodeRecord
-  {
-    match record.links
-    case LinkCountKnown(count) =>
-      if count <= 2 then record else InodeRecord(
-        record.hostKey,
-        record.node,
-        LinkCountKnown(count - 1),
-        record.ownership,
-        record.storage,
-        record.kind
-      )
-    case LinkCountUnknown => record
   }
 
   datatype InodeTree = InodeTreeNode(
@@ -1222,28 +1207,16 @@ module BenchWorld {
       )])
   }
 
-  function InodeFsIncrementRecordLinks(
+  function InodeFsSetRecordLinks(
     fs: InodeFileSystemData,
-    id: InodeId
+    id: InodeId,
+    links: LinkCountObservation
   ): InodeFileSystemData
   {
     if id !in fs.inodes then
       fs
     else
-      fs.(inodes :=
-      fs.inodes[id := InodeRecordWithIncrementedLinks(fs.inodes[id])])
-  }
-
-  function InodeFsDecrementRecordLinks(
-    fs: InodeFileSystemData,
-    id: InodeId
-  ): InodeFileSystemData
-  {
-    if id !in fs.inodes then
-      fs
-    else
-      fs.(inodes :=
-      fs.inodes[id := InodeRecordWithDecrementedLinks(fs.inodes[id])])
+      fs.(inodes := fs.inodes[id := InodeRecordWithLinks(fs.inodes[id], links)])
   }
 
   ghost function InodeFsTouchPathModificationAndChangeTimestamp(
