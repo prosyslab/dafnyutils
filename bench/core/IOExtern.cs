@@ -602,6 +602,9 @@ public static partial class IOExtern {
   [DllImport("libc")]
   private static extern IntPtr strerror(int errnum);
 
+  [DllImport("libc")]
+  private static extern IntPtr getenv(string name);
+
   private const int F_GETFL = 3;
   private const int O_APPEND = 0x400;
   private const int SEEK_SET = 0;
@@ -1421,23 +1424,21 @@ public static partial class IOExtern {
     if (string.IsNullOrEmpty(nameStr) || nameStr.IndexOf('\0') >= 0 || nameStr.IndexOf('=') >= 0) {
       return;
     }
-    var env = Environment.GetEnvironmentVariable(nameStr);
-    if (env == null) {
+    var found = getenv(nameStr);
+    if (found == IntPtr.Zero) {
       return;
     }
     ok = true;
-    value = Sequence<Dafny.Rune>.UnicodeFromString(env);
+    value = Sequence<Dafny.Rune>.UnicodeFromString(Marshal.PtrToStringUTF8(found));
   }
 
+  // The environment block of the process, in its order. getenv reads the same block.
   public static ISequence<ISequence<Dafny.Rune>> GetEnvironment() {
     var entries = new List<ISequence<Dafny.Rune>>();
-    foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables()) {
-      var key = entry.Key?.ToString() ?? string.Empty;
-      if (string.IsNullOrEmpty(key)) {
-        continue;
-      }
-      var value = entry.Value?.ToString() ?? string.Empty;
-      entries.Add(Sequence<Dafny.Rune>.UnicodeFromString(key + "=" + value));
+    var block = Marshal.ReadIntPtr(NativeLibrary.GetExport(NativeLibrary.GetMainProgramHandle(), "environ"));
+    for (var offset = 0; Marshal.ReadIntPtr(block, offset) != IntPtr.Zero; offset += IntPtr.Size) {
+      var entry = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(block, offset));
+      entries.Add(Sequence<Dafny.Rune>.UnicodeFromString(entry));
     }
     return Sequence<ISequence<Dafny.Rune>>.FromArray(entries.ToArray());
   }

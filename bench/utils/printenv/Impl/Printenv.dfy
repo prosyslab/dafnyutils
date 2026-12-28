@@ -1,9 +1,7 @@
 include "../../../core/CliSupport.dfy"
-include "../../../core/CliTypes.dfy"
-include "../Proof/PrintenvProof.dfy"
-include "../Spec/PrintenvSchema.dfy"
 include "../Spec/PrintenvSpec.dfy"
 include "PrintenvCore.dfy"
+include "../Proof/PrintenvProof.dfy"
 
 module Printenv {
   import BenchIO
@@ -41,15 +39,16 @@ module Printenv {
 
     method FailureExit() returns (exit: int)
     {
-      exit := PS.FailureExit();
+      exit := PS.FailureExit;
     }
 
     method RunCore(raw: PrintenvSchema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
       ensures PS.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      PP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      PP.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

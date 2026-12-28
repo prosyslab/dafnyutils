@@ -1,21 +1,19 @@
-include "../../../core/CliText.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "PrintenvSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
 
 module PrintenvSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
+  import C = IOContract
   import CliText
-  import Schema = PrintenvSchema
-  import BenchWorld
-  import IOContract
   import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened PrintenvSchema
+  import opened Sequences
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: printenv [OPTION] [VARIABLE]...\n"
     + "Print the values of the specified environment VARIABLE(s).\n"
@@ -40,7 +38,7 @@ module PrintenvSpec {
     + "or available locally via: info '(coreutils) printenv invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "printenv (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -52,149 +50,63 @@ module PrintenvSpec {
   }
 
   // The exit status of usage errors and of failed output.
-  function FailureExit(): int
-  {
-    2
-  }
+  const FailureExit := 2
 
-  function Terminator(nullTerminated: bool): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("printenv: write error", FailureExit, AtExit)
+
+  function Terminator(nullTerminated: bool): Bytes
   {
     if nullTerminated then [(0 as char)] else "\n"
   }
 
-  ghost predicate EnvironmentOutputRelation(
-    entries: seq<string>,
-    terminator: BenchWorld.Bytes,
-    out: BenchWorld.Bytes
-  )
-    decreases |entries|
+  // Every entry of the block in its order, each one ended.
+  ghost function Listing(entries: seq<string>, end: Bytes): Bytes
   {
-    if |entries| == 0 then
-      out == []
-    else
-      exists rest: BenchWorld.Bytes ::
-        EnvironmentOutputRelation(entries[1..], terminator, rest) &&
-        out == Utf8.Encode(entries[0]) + terminator + rest
+    Concat(seq(|entries|, i requires 0 <= i < |entries| => Utf8.Encode(entries[i]) + end))
   }
 
-  ghost predicate OperandResultRelation(
-    env: map<string, string>,
-    operands: seq<string>,
-    terminator: BenchWorld.Bytes,
-    out: BenchWorld.Bytes,
-    exit: int
-  )
-    decreases |operands|
+  // The entry sets the operand `name`. GNU skips a name with '=', and the empty name matches no entry.
+  predicate Sets(entry: string, name: string)
   {
-    if |operands| == 0 then
-      out == [] && exit == 0
-    else
-      exists rest: BenchWorld.Bytes, restExit: int ::
-        OperandResultRelation(
-          env, operands[1..], terminator, rest, restExit
-        ) &&
-        if operands[0] in env then
-          out == Utf8.Encode(env[operands[0]]) + terminator + rest &&
-          exit == restExit
-        else
-          out == rest &&
-          exit == 1
+    name != "" && '=' !in name && C.SetsVariable(entry, name)
   }
 
-  twostate predicate PreparedSpec(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
+  // The values of the entries that set `name`, in the order of the block, each one ended.
+  ghost function Values(entries: seq<string>, name: string, end: Bytes): Bytes
   {
-    if raw.mode == Schema.ModeHelp then
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if raw.mode == Schema.ModeUsage then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + CliText.TryHelpText("printenv") &&
-      exit == FailureExit()
-    else if |raw.operands| == 0 then
-      exists entries: seq<string>, out: BenchWorld.Bytes ::
-        IOContract.GetEnvironmentContractFields(old(io.env()), entries) &&
-        EnvironmentOutputRelation(
-          entries, Terminator(raw.nullTerminated), out) &&
-        plannedStdout == old(io.stdout()) + out &&
-        plannedStderr == old(io.stderr()) &&
-        exit == 0
-    else
-      exists out: BenchWorld.Bytes ::
-        OperandResultRelation(
-          old(io.env()),
-          raw.operands,
-          Terminator(raw.nullTerminated),
-          out,
-          exit
-        ) &&
-        plannedStdout == old(io.stdout()) + out &&
-        plannedStderr == old(io.stderr())
+    Concat(seq(|entries|, i requires 0 <= i < |entries| =>
+             if Sets(entries[i], name) then Utf8.Encode(entries[i][|name| + 1..]) + end else []))
   }
 
-  function Emits(raw: Schema.PrintenvCmdRaw): bool
+  // The output for the operands, in their order.
+  ghost function Selection(entries: seq<string>, names: seq<string>, end: Bytes): Bytes
   {
-    true
+    Concat(seq(|names|, k requires 0 <= k < |names| => Values(entries, names[k], end)))
   }
 
-  function StreamWriteErrorText(message: string): string
+  ghost predicate IsSet(entries: seq<string>, name: string)
   {
-    "printenv: write error: " + message + "\n"
+    exists i :: 0 <= i < |entries| && Sets(entries[i], name)
   }
 
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
+  twostate predicate PreparedSpec(raw: PrintenvCmdRaw, io: BenchIO.IO, report: Report)
   {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeUsage => report == Rejected(CliText.TryHelpText("printenv"), FailureExit)
+    case ModeRun =>
+      var entries := old(io.environ());
+      var end := Terminator(raw.nullTerminated);
+      report ==
+      if raw.operands == [] then Printed(Listing(entries, end), 0)
+      else Printed(Selection(entries, raw.operands, end),
+                   if forall k | 0 <= k < |raw.operands| :: IsSet(entries, raw.operands[k]) then 0 else 1)
   }
 
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then FailureExit() else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: PrintenvCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

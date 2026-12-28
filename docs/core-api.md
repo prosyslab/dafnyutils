@@ -172,6 +172,10 @@ Limits: standard output is one buffer without a size limit. GNU writes early whe
 full, so a run with more output can end earlier than the model says. `EBADF` is taken as a closed descriptor;
 a descriptor that is open only for reading gives the same error.
 
+A standard descriptor that is closed when the program starts stays closed, and every call on it fails with
+`EBADF`. The .NET runtime opens its own files on the free numbers; the adapter recognizes them by the
+close-on-exec flag, which an inherited descriptor never has.
+
 ## Values and observations
 
 `IOResult<T>` is `Results.Result<T, IOError>`, i.e. `Ok(v) | Err(e)` from
@@ -203,6 +207,7 @@ Direct access to `*Region` field is not allowed.
 | `stdout()`, `stderr()` | Output written so far |
 | `cwd()` | Absolute working directory path, `""` when it has none |
 | `env()`, `props()` | Environment, process properties |
+| `environ()` | Environment block in its order |
 | `cwdContext()` | Authenticated current directory context and operation ordinal |
 | `directoryState()`, `directoryModel()` | Validated live state; FS-indexed model and immutable response provider |
 | `directoryTopology()`, `directoryPosition()` | Current full-record directory view and position token |
@@ -406,7 +411,7 @@ file that is also its output file.
 | `QuoteArgument` | `QuoteArgumentSpec` | `none` |
 | `GetCwd` | `DirectoryOperationSpec` with `DirectoryGetCwd`; success returns `fs().cwd` | `directoryStateRegion` |
 | `GetEnv` | `GetEnvSpec` | `none` |
-| `GetEnvironment` | `ValidEnvironment`; `GetEnvironmentSpec` | `none` |
+| `GetEnvironment` | `ValidEnvironment`; returns `environ()` under `GetEnvironmentSpec` | `none` |
 | `GetLoginName` | `GetLoginNameSpec` | `none` |
 | `GetUmask` | `GetUmaskSpec` | `none` |
 | `Now` | `NowSpec` | `nowRegion` |
@@ -426,7 +431,10 @@ reading unknown; a specification prints or parses `old(io.now())`. The environme
 map and the umask are supplied process-context observations, and `umask()` is the
 only source of the umask.
 POSIX `umask` has no error return; its adapter observes and restores the actual
-value. Invalid environment keys cannot be found in the validated map. `GetCwd`
+value. Invalid environment keys cannot be found in the validated map.
+`GetEnvironment` returns the block in its order, with repeated names and with
+entries that set no name. `env()` maps each name to the value of its first setting
+(`EnvEntriesRepresentEnv`), which is what `GetEnv` returns. `GetCwd`
 is different: it returns `IOResult<Path>` from libc `getcwd(NULL, 0)`, preserves
 the immediate native errno, and frees a successful allocation. It has no `"."`
 substitute. Success identifies the genuine pathname of the authenticated current
@@ -794,7 +802,6 @@ them.
   file on empty input, appends exactly the bytes to the file (or symlink target)
   on success, and leaves other inodes alone; mode and timestamp effects are
   host-specific.
-- `GetEnvironment` may list the same map in different orders.
 - Ghost credentials are not real UID/GID or name-service lookups.
 - Path metadata adapters retain the actual `ENAMETOOLONG` errno.
 - `TruncateFile` does not create a missing file. Path `Sync` lacks GNU's
@@ -819,7 +826,8 @@ proof says nothing about a run that breaks one.
    same holds for the mode that a repeated `chmod` applies.
 4. Standard streams are not files that the command reads, inspects or changes
    through a path. `stat f > f` and `du . > out` inside the measured tree are
-   outside the model. `cat` tests its operands with `GetStandardFile`.
+   outside the model. `cat` compares its operands with the file that `GetStandardFile` reports and refuses
+   an input that is its output file.
 5. No parent directory has a default ACL.
 6. A file in a lower layer of overlayfs has one name: changing a lower-layer hard
    link copies only that name up, which turns one file into two. Overlayfs also

@@ -1,14 +1,19 @@
 """Check printenv environment-output parity against GNU coreutils and verify proof surface."""
 
+import ctypes
 import fcntl
 import os
 import re
+import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -90,18 +95,6 @@ def run_system_printenv(args: list[str], cwd: Path) -> tuple[bytes, bytes, int]:
     )
 
 
-def normalize_records(separator: bytes):
-    def normalize(data: bytes) -> bytes:
-        if not data:
-            return b""
-        records = data.split(separator)
-        if records and records[-1] == b"":
-            records = records[:-1]
-        return b"\n".join(sorted(records))
-
-    return normalize
-
-
 def normalize_stderr(stderr: bytes) -> bytes:
     text = stderr.decode("utf-8")
     text = text.replace("‘", "'").replace("’", "'")
@@ -113,32 +106,56 @@ def normalize_stderr(stderr: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def assert_printenv_parity(
-    args: list[str],
-    *,
-    stdout_normalizer=None,
-) -> None:
+def assert_printenv_parity(args: list[str]) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
         ref = run_system_printenv(args, cwd)
         bench = run_bench_printenv(args, cwd)
-        assert_result_matches_reference(
-            ref,
-            bench,
-            stdout_normalizer=stdout_normalizer,
-            stderr_normalizer=normalize_stderr,
-        )
+        assert_result_matches_reference(ref, bench, stderr_normalizer=normalize_stderr)
+
+
+def environment_block(entries: list[bytes]) -> Callable[[], None]:
+    """Make the next exec of the child pass `entries` as they are, also a name set twice."""
+    block = (ctypes.c_char_p * (len(entries) + 1))(*entries, None)
+    environ = ctypes.c_void_p.in_dll(ctypes.CDLL(None), "environ")
+
+    def install() -> None:
+        environ.value = ctypes.addressof(block)
+
+    return install
 
 
 def test_lists_environment_as_name_value_records() -> None:
     # upstream: coreutils/tests/misc/printenv.sh
-    assert_printenv_parity([], stdout_normalizer=normalize_records(b"\n"))
+    assert_printenv_parity([])
 
 
 def test_null_option_lists_environment_as_nul_records() -> None:
     # upstream: coreutils/tests/env/env-null.sh
-    assert_printenv_parity(["-0"], stdout_normalizer=normalize_records(b"\0"))
-    assert_printenv_parity(["--null"], stdout_normalizer=normalize_records(b"\0"))
+    assert_printenv_parity(["-0"])
+    assert_printenv_parity(["--null"])
+
+
+# The listing keeps the order of the environment block, and a name that is set twice has two values.
+@pytest.mark.parametrize("args", [[], ["B"], ["-0", "A", "B"], ["", "A"], ["A=1"], ["C", "B"]])
+def test_environment_block_order_and_repeated_names(args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/printenv.sh
+    own = [f"{name}={value}".encode() for name, value in printenv_env().items()]
+    block = [b"B=1", b"A=2", b"B=3", b"=nameless", b"PLAIN", *own, b"A=4"]
+    options: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        "preexec_fn": environment_block(block),
+    }
+    ref = subprocess.run(["printenv", *args], executable=str(COREUTILS_PRINTENV), **options)
+    bench = run_candidate(BENCH_PRINTENV_DLL, args, cwd=ROOT, **options)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
 
 
 @pytest.mark.parametrize(
@@ -180,7 +197,7 @@ def test_unicode_environment_listing_matches_coreutils() -> None:
         env["UNICODE"] = "é☃"
         ref = run_coreutils_utility(COREUTILS_PRINTENV, "printenv", [], cwd, env=env)
         bench = run_bench_utility(BENCH_PRINTENV_DLL, [], cwd, env=env)
-        assert_result_matches_reference(ref, bench, stdout_normalizer=normalize_records(b"\n"))
+        assert_result_matches_reference(ref, bench)
 
 
 # Informational modes match GNU output byte for byte.

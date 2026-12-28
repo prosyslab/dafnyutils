@@ -27,7 +27,7 @@ module BenchIO {
     provides IO.fsRegion, IO.fs
     provides IO.propsRegion, IO.props
     provides IO.cwd
-    provides IO.envRegion, IO.env
+    provides IO.envRegion, IO.env, IO.environ
     provides IO.stdinRegion, IO.stdin
     provides IO.stdoutRegion, IO.stdout
     provides IO.stderrRegion, IO.stderr
@@ -106,11 +106,13 @@ module BenchIO {
   // The representation and its named constructor are not exported.
   class EnvRegion {
     ghost var value: C.Environment
+    ghost var block: seq<string>
 
-    ghost constructor Init(initial: C.Environment)
-      ensures value == initial
+    ghost constructor Init(initial: C.Environment, initialBlock: seq<string>)
+      ensures value == initial && block == initialBlock
     {
       value := initial;
+      block := initialBlock;
     }
   }
 
@@ -298,7 +300,8 @@ module BenchIO {
       ghost var initialPropsRegion: map<string, string> :| true;
       propsRegion := new PropsRegion.Init(initialPropsRegion);
       ghost var initialEnvRegion: C.Environment :| true;
-      envRegion := new EnvRegion.Init(initialEnvRegion);
+      ghost var initialEnvBlock: seq<string> :| true;
+      envRegion := new EnvRegion.Init(initialEnvRegion, initialEnvBlock);
       ghost var initialStdinRegion: InputState :| true;
       stdinRegion := new StdinRegion.Init(initialStdinRegion);
       ghost var initialStdoutRegion: Bytes :| true;
@@ -419,6 +422,13 @@ module BenchIO {
       reads envRegion
     {
       envRegion.value
+    }
+
+    // The environment block in its order.
+    ghost function environ(): seq<string>
+      reads envRegion
+    {
+      envRegion.block
     }
 
     // The unread standard input and the moment of the next input call.
@@ -727,9 +737,10 @@ module BenchIO {
     method {:extern "GetEnv"} {:axiom} GetEnv(key: string) returns (r: IOResult<string>)
       ensures C.GetEnvSpec(old(env()), key, r)
 
-    // Returns the current environment as KEY=VALUE entries.
+    // Returns the environment block in its order.
     method {:extern "GetEnvironment"} {:axiom} GetEnvironment() returns (entries: seq<string>)
       requires C.ValidEnvironment(env())
+      ensures entries == old(environ())
       ensures C.GetEnvironmentSpec(old(env()), entries)
 
     // Looks up the login user name.

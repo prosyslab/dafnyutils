@@ -1,285 +1,118 @@
-include "../../../core/CliText.dfy"
-include "../../../core/Utf8.dfy"
 include "../Spec/PrintenvSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/PrintenvSchema.dfy"
 
 module PrintenvCore {
-  import StreamContract = IOContract
-
   import BenchIO
+  import C = IOContract
   import CliText
-  import Schema = PrintenvSchema
-  import BenchWorld
-  import IOContract
-  import Spec = PrintenvSpec
   import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened PrintenvSchema
+  import opened PrintenvSpec
+  import opened Sequences
 
-  function RenderEnvEntries(entries: seq<string>, terminator: BenchWorld.Bytes): BenchWorld.Bytes
-    decreases |entries|
+  method ListEntries(entries: seq<string>, end: Bytes) returns (output: Bytes)
+    ensures output == Listing(entries, end)
   {
-    if |entries| == 0 then
-      []
-    else
-      Utf8.Encode(entries[0]) + terminator + RenderEnvEntries(entries[1..], terminator)
-  } by method {
-    if |entries| == 0 {
-      return [];
-    } else {
-      var rest := RenderEnvEntries(entries[1..], terminator);
-      return Utf8.Encode(entries[0]) + terminator + rest;
+    ghost var pieces := seq(|entries|, i requires 0 <= i < |entries| => Utf8.Encode(entries[i]) + end);
+    output := [];
+    for i := 0 to |entries|
+      invariant output == Concat(pieces[..i])
+    {
+      assert pieces[..i + 1][..i] == pieces[..i];
+      output := output + Utf8.Encode(entries[i]) + end;
     }
+    assert pieces[..|pieces|] == pieces;
   }
 
-  datatype EnvLookup = Missing | Found(value: string)
-
-  function FindEquals(text: string, i: nat): nat
-    requires i <= |text|
-    ensures i <= FindEquals(text, i) <= |text|
-    decreases |text| - i
+  method SelectValues(entries: seq<string>, name: string, end: Bytes) returns (output: Bytes, found: bool)
+    ensures output == Values(entries, name, end)
+    ensures found == IsSet(entries, name)
   {
-    if i >= |text| || text[i] == '=' then
-      i
-    else
-      FindEquals(text, i + 1)
-  } by method {
-    if i >= |text| || text[i] == '=' {
-      return i;
-    } else {
-      return FindEquals(text, i + 1);
-    }
-  }
-
-  function EntryName(entry: string): string
-  {
-    var eq := FindEquals(entry, 0);
-    entry[..eq]
-  } by method {
-    var eq := FindEquals(entry, 0);
-    return entry[..eq];
-  }
-
-  function EntryValue(entry: string): string
-  {
-    var eq := FindEquals(entry, 0);
-    if eq < |entry| then entry[eq + 1..] else ""
-  } by method {
-    var eq := FindEquals(entry, 0);
-    if eq < |entry| {
-      return entry[eq + 1..];
-    } else {
-      return "";
-    }
-  }
-
-  function LookupEntry(name: string, entries: seq<string>): EnvLookup
-    decreases |entries|
-  {
-    if |entries| == 0 then
-      Missing
-    else if EntryName(entries[0]) == name then
-      Found(EntryValue(entries[0]))
-    else
-      LookupEntry(name, entries[1..])
-  } by method {
-    if |entries| == 0 {
-      return Missing;
-    } else {
-      var entryName := EntryName(entries[0]);
-      if entryName == name {
-        var entryValue := EntryValue(entries[0]);
-        return Found(entryValue);
-      } else {
-        return LookupEntry(name, entries[1..]);
+    ghost var pieces := seq(|entries|, i requires 0 <= i < |entries| =>
+      if Sets(entries[i], name) then Utf8.Encode(entries[i][|name| + 1..]) + end else []);
+    output, found := [], false;
+    for i := 0 to |entries|
+      invariant output == Concat(pieces[..i])
+      invariant found == exists j | 0 <= j < i :: Sets(entries[j], name)
+    {
+      assert pieces[..i + 1][..i] == pieces[..i];
+      if Sets(entries[i], name) {
+        output := output + Utf8.Encode(entries[i][|name| + 1..]) + end;
+        found := true;
       }
     }
+    assert pieces[..|pieces|] == pieces;
   }
 
-  function LookupOutput(operands: seq<string>, entries: seq<string>, terminator: BenchWorld.Bytes): BenchWorld.Bytes
-    decreases |operands|
+  method SelectOperands(entries: seq<string>, names: seq<string>, end: Bytes) returns (output: Bytes, missing: bool)
+    ensures output == Selection(entries, names, end)
+    ensures missing <==> exists k | 0 <= k < |names| :: !IsSet(entries, names[k])
   {
-    if |operands| == 0 then
-      []
-    else
-      match LookupEntry(operands[0], entries)
-      case Missing => LookupOutput(operands[1..], entries, terminator)
-      case Found(value) => Utf8.Encode(value) + terminator + LookupOutput(operands[1..], entries, terminator)
-  } by method {
-    if |operands| == 0 {
-      return [];
-    } else {
-      var rest := LookupOutput(operands[1..], entries, terminator);
-      var lookup := LookupEntry(operands[0], entries);
-      match lookup
-      case Missing =>
-        return rest;
-      case Found(value) =>
-        return Utf8.Encode(value) + terminator + rest;
+    ghost var pieces := seq(|names|, k requires 0 <= k < |names| => Values(entries, names[k], end));
+    output, missing := [], false;
+    for k := 0 to |names|
+      invariant output == Concat(pieces[..k])
+      invariant missing <==> exists j | 0 <= j < k :: !IsSet(entries, names[j])
+    {
+      assert pieces[..k + 1][..k] == pieces[..k];
+      var values, found := SelectValues(entries, names[k], end);
+      output := output + values;
+      missing := missing || !found;
     }
+    assert pieces[..|pieces|] == pieces;
   }
 
-  function AnyMissing(operands: seq<string>, entries: seq<string>): bool
-    decreases |operands|
+  method Prepare(raw: PrintenvCmdRaw, io: BenchIO.IO) returns (report: Report)
+    ensures PreparedSpec(raw, io, report)
   {
-    |operands| > 0 &&
-    (LookupEntry(operands[0], entries) == Missing || AnyMissing(operands[1..], entries))
-  } by method {
-    if |operands| == 0 {
-      return false;
-    } else {
-      var lookup := LookupEntry(operands[0], entries);
-      if lookup == Missing {
-        return true;
-      } else {
-        return AnyMissing(operands[1..], entries);
+    hide HelpText, VersionText;
+    match raw.mode
+    case ModeHelp => return Printed(HelpText(), 0);
+    case ModeVersion => return Printed(VersionText(), 0);
+    case ModeUsage => return Rejected(CliText.TryHelpText("printenv"), FailureExit);
+    case ModeRun =>
+      var entries := io.GetEnvironment();
+      var end := Terminator(raw.nullTerminated);
+      if raw.operands == [] {
+        var listing := ListEntries(entries, end);
+        return Printed(listing, 0);
       }
-    }
+      var output, missing := SelectOperands(entries, raw.operands, end);
+      return Printed(output, if missing then 1 else 0);
   }
 
-  function Output(cmd: Schema.PrintenvCmdRaw, entries: seq<string>): BenchWorld.Bytes
-  {
-    if |cmd.operands| == 0 then
-      RenderEnvEntries(entries, Spec.Terminator(cmd.nullTerminated))
-    else
-      LookupOutput(cmd.operands, entries, Spec.Terminator(cmd.nullTerminated))
-  } by method {
-    var terminator := Spec.Terminator(cmd.nullTerminated);
-    if |cmd.operands| == 0 {
-      return RenderEnvEntries(entries, terminator);
-    } else {
-      return LookupOutput(cmd.operands, entries, terminator);
-    }
-  }
-
-  function ExitStatus(cmd: Schema.PrintenvCmdRaw, entries: seq<string>): int
-  {
-    if |cmd.operands| > 0 && AnyMissing(cmd.operands, entries) then 1 else 0
-  } by method {
-    return
-      if |cmd.operands| > 0 && AnyMissing(cmd.operands, entries)
-      then 1
-      else 0;
-  }
-
-  twostate predicate PreparedSummary(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    if raw.mode == Schema.ModeHelp then
-      plannedStdout == old(io.stdout()) + Spec.HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      plannedStdout == old(io.stdout()) + Spec.VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if raw.mode == Schema.ModeUsage then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + CliText.TryHelpText("printenv") &&
-      exit == Spec.FailureExit()
-    else
-      exists entries: seq<string> ::
-        IOContract.GetEnvironmentContractFields(old(io.env()), entries) &&
-        plannedStdout == old(io.stdout()) + Output(raw, entries) &&
-        plannedStderr == old(io.stderr()) &&
-        exit == ExitStatus(raw, entries)
-  }
-
-  method Prepare(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-
-    ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-  {
-    plannedOut := [];
-    plannedErr := [];
-    ghost var initialStdout := io.stdout();
-    ghost var initialStderr := io.stderr();
-
-    ghost var preEnv := io.env();
-    ghost var preStdout := (initialStdout + plannedOut);
-
-    if raw.mode == Schema.ModeHelp {
-      var out := Spec.HelpTextSpec();
-      plannedOut := plannedOut + out;
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr);
-      return;
-    }
-
-    if raw.mode == Schema.ModeVersion {
-      var out := Spec.VersionTextSpec();
-      plannedOut := plannedOut + out;
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr);
-      return;
-    }
-
-    if raw.mode == Schema.ModeUsage {
-      plannedErr := CliText.TryHelpText("printenv");
-      exit := Spec.FailureExit();
-      return;
-    }
-
-    var entries := io.GetEnvironment();
-    assert IOContract.GetEnvironmentContractFields(preEnv, entries);
-    var out := Output(raw, entries);
-    var status := ExitStatus(raw, entries);
-    plannedOut := plannedOut + out;
-    exit := status;
-    assert (initialStdout + plannedOut) == preStdout + out;
-    assert PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr);
-  }
-
-  twostate predicate CoreSummary(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
-  }
-
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then Spec.FailureExit() else normalExit;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: PrintenvCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
-    } else {
-      exit := normalExit;
-    }
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

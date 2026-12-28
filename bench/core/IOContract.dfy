@@ -18,7 +18,7 @@ module IOContract {
     reveals NativeRequestHasInvalidAbiPath, NativeErrnoFields, PathFailureErrnoFields, UnknownParentFields, AdapterRejectsFields, AdapterErrnoFields, NativeFailureErrnoFields, NativeRequestCanSucceedFields, ValidNativeFailureObservation
     reveals NativeFailureWitness, ValidNativeFailureObservations, ObservedNativeStatusResultFields, ObservedNativeStatusAtCwdResultFields, ObservedNativeFileStatusAtCwdContractFields
     reveals ObservedNativeStatusAtDirResultFields, ObservedNativeFileStatusAtDirContractFields, NativeFailureContractFields
-    reveals GetEnvContractFields, EnvironmentKey, ValidEnvironment, Environment, EnvEntriesRepresentEnv
+    reveals GetEnvContractFields, EnvironmentKey, ValidEnvironment, Environment, SetsVariable, EnvEntriesRepresentEnv
     reveals GetEnvironmentContractFields, GetLoginNameContractFields, TrustedTimeParseResultFields, ParseTimestampContractFields, ParseDateContractFields
     reveals ResolvePathThroughSymlinkComponentsFields, HasTrailingSlash, ResolvePathThroughSymlinkComponentsWithVisitedFields, RawPathSegmentsFields, HasRawTerminalSpecialFields
     reveals IsNonRootRawEntryPathFields, ResolvePathThroughSymlinkExactWithVisitedFields, DirectNoFollowResultFields, TerminalNoFollowResultFields, ResolveRawSymlinkSegmentsFields
@@ -481,17 +481,21 @@ module IOContract {
   type Environment = env: map<string, string> | ValidEnvironment(env)
     witness map[]
 
+  // The environment block entry `entry` sets the variable `key`.
+  predicate SetsVariable(entry: string, key: string)
+  {
+    |key| < |entry| && entry[..|key| + 1] == key + "="
+  }
+
+  // `entries` is the environment block in its order. It may set a name twice, and it may hold entries that set
+  // no name. `env` holds the value of the first setting of each name, which is what getenv returns.
   ghost predicate EnvEntriesRepresentEnv(env: map<string, string>, entries: seq<string>)
   {
-    (forall i, j :: 0 <= i < j < |entries| ==> entries[i] != entries[j]) &&
     (forall key :: key in env ==> EnvironmentKey(key)) &&
-    (exists keys: seq<string> ::
-       |keys| == |entries| &&
-       (forall i :: 0 <= i < |entries| ==>
-                      keys[i] in env &&
-                      entries[i] == keys[i] + "=" + env[keys[i]])) &&
     (forall key :: key in env ==>
-                     exists i :: 0 <= i < |entries| && entries[i] == key + "=" + env[key])
+                     exists i :: 0 <= i < |entries| && entries[i] == key + "=" + env[key] &&
+                                 (forall j :: 0 <= j < i ==> !SetsVariable(entries[j], key))) &&
+    (forall i, key :: 0 <= i < |entries| && EnvironmentKey(key) && SetsVariable(entries[i], key) ==> key in env)
   }
 
   ghost predicate GetEnvironmentContractFields(
