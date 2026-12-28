@@ -27,9 +27,7 @@ obligation:
   symbol: Rmdir.RmdirBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: S.RmdirCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies if raw.mode != S.ModeRun || |raw.operands| == 0
-                   then {io.stdoutRegion as object, io.stderrRegion}
-                   else {io.fsRegion, io.stdoutRegion, io.stderrRegion, io.dirHandlesRegion}
+          modifies io.fsRegion, io.dirHandlesRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

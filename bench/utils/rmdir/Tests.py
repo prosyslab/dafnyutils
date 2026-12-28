@@ -5,13 +5,16 @@ import stat
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -300,6 +303,10 @@ def test_information_options(
         ["--ignore=1"],
         ["--="],
         ["--=x"],
+        ["--path=x"],
+        ["--parents=1"],
+        ["-vé"],
+        ["--vers=1"],
     ],
 )
 def test_cli_errors(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
@@ -375,47 +382,40 @@ def test_ignore_unreadable_permission_failure(
                 (parent / "y").chmod(0o755)
 
 
-# A failed verbose flush preserves both completed removals and reports the write error.
-def test_verbose_write_failure(executables: tuple[Path, Path], tmp_path: Path) -> None:
+# A failed verbose flush keeps the removals, and its reason depends on what was still to be written.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize(
+    "operands",
+    [["first", "last"], ["missing", "first"], ["first", "missing"], ["missing"], ["missing", "x"]],
+)
+def test_verbose_write_failure(
+    executables: tuple[Path, Path], tmp_path: Path, operands: list[str], failure: StdoutFailure
+) -> None:
     # upstream: coreutils/tests/misc/write-errors.sh
-    # Apply its /dev/full ENOSPC scenario to rmdir's finite verbose output.
+    # Apply its /dev/full scenario, and a closed stdout, to rmdir's finite verbose output.
     reference, candidate = executables
     reference_dir, candidate_dir = tmp_path / "reference", tmp_path / "candidate"
     for cwd in (reference_dir, candidate_dir):
         cwd.mkdir()
         (cwd / "first").mkdir()
         (cwd / "last").mkdir()
-    args = ["-v", "first", "last"]
+    args = ["-v", *operands]
     with Path("/dev/full").open("wb") as full:
+        options: dict[str, Any] = {
+            "stdout": full,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "env": parity_env(),
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 1) if failure == StdoutFailure.CLOSED else None,
+        }
         expected = subprocess.run(
-            [UTILITY, *args],
-            executable=str(reference),
-            cwd=reference_dir,
-            stdout=full,
-            stderr=subprocess.PIPE,
-            check=False,
-            env=parity_env(),
-            timeout=BENCH_COMMAND_TIMEOUT_SEC,
+            [UTILITY, *args], executable=str(reference), cwd=reference_dir, **options
         )
-        actual = run_candidate(
-            candidate,
-            args,
-            cwd=candidate_dir,
-            stdout=full,
-            stderr=subprocess.PIPE,
-            check=False,
-            env=parity_env(),
-            timeout=BENCH_COMMAND_TIMEOUT_SEC,
-        )
-    assert_result_matches_reference(
-        (b"", expected.stderr, expected.returncode),
-        (b"", actual.stderr, actual.returncode),
-        ignore_stderr_when_exit_nonzero=False,
-    )
-    assert expected.stderr == b"rmdir: write error: No space left on device\n"
+        actual = run_candidate(candidate, args, cwd=candidate_dir, **options)
+    assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
     assert expected.returncode == 1
     assert snapshot(candidate_dir) == snapshot(reference_dir)
-    assert set(snapshot(candidate_dir)) == {"."}
 
 
 # Verify the candidate proof closure separately from runtime oracle comparisons.

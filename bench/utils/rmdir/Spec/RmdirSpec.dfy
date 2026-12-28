@@ -1,429 +1,242 @@
 include "RmdirSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "RmdirPathSpec.dfy"
-include "../Impl/CliSupport.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/PathNames.dfy"
+include "../../../core/Sequences.dfy"
 
 module RmdirSpec {
   import BenchIO
-  import opened BenchWorld
   import C = IOContract
   import Errno = Errnos
-  import S = RmdirSchema
-  import Path = RmdirPathSpec
+  import CliText
   import Utf8 = Utf8Semantics
-  import CliTypes
-  import CliModel
+  import PathNames
+  import Sequences
+  import opened BenchWorld
+  import opened Emission
+  import opened RmdirSchema
 
-  function HelpText(): Bytes {
-    "Usage: rmdir [OPTION]... DIRECTORY...\n" +
-    "Remove the DIRECTORY(ies), if they are empty.\n\n" +
-    "      --ignore-fail-on-non-empty\n" +
-    "         ignore each failure to remove a non-empty directory\n" +
-    "  -p, --parents\n" +
-    "         remove DIRECTORY and its ancestors;\n" +
-    "         e.g., 'rmdir -p a/b' is similar to 'rmdir a/b a'\n" +
-    "  -v, --verbose\n" +
-    "         output a diagnostic for every directory processed\n" +
-    "      --help\n         display this help and exit\n" +
-    "      --version\n         output version information and exit\n\n" +
-    "Report bugs to: bug-coreutils@gnu.org\n" +
-    "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n" +
-    "General help using GNU software: <https://www.gnu.org/gethelp/>\n" +
-    "Report any translation bugs to <https://translationproject.org/team/>\n" +
-    "Full documentation <https://www.gnu.org/software/coreutils/rmdir>\n" +
-    "or available locally via: info '(coreutils) rmdir invocation'\n"
+  function HelpText(): Bytes
+  {
+    "Usage: rmdir [OPTION]... DIRECTORY...\n"
+    + "Remove the DIRECTORY(ies), if they are empty.\n"
+    + "\n"
+    + "      --ignore-fail-on-non-empty\n"
+    + "         ignore each failure to remove a non-empty directory\n"
+    + "  -p, --parents\n"
+    + "         remove DIRECTORY and its ancestors;\n"
+    + "         e.g., 'rmdir -p a/b' is similar to 'rmdir a/b a'\n"
+    + "  -v, --verbose\n"
+    + "         output a diagnostic for every directory processed\n"
+    + "      --help\n"
+    + "         display this help and exit\n"
+    + "      --version\n"
+    + "         output version information and exit\n"
+    + "\n"
+    + "Report bugs to: bug-coreutils@gnu.org\n"
+    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
+    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+    + "Report any translation bugs to <https://translationproject.org/team/>\n"
+    + "Full documentation <https://www.gnu.org/software/coreutils/rmdir>\n"
+    + "or available locally via: info '(coreutils) rmdir invocation'\n"
   }
 
-  function VersionText(): Bytes {
-    "rmdir (GNU coreutils) 9.10.13-2cf49\n" +
-    "Copyright (C) 2026 Free Software Foundation, Inc.\n" +
-    "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n" +
-    "This is free software: you are free to change and redistribute it.\n" +
-    "There is NO WARRANTY, to the extent permitted by law.\n\n" +
-    "Written by David MacKenzie.\n"
+  function VersionText(): Bytes
+  {
+    "rmdir (GNU coreutils) 9.10.13-2cf49\n"
+    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
+    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+    + "This is free software: you are free to change and redistribute it.\n"
+    + "There is NO WARRANTY, to the extent permitted by law.\n"
+    + "\n"
+    + "Written by David MacKenzie.\n"
   }
 
-  function MissingOperandText(): Bytes {
-    "rmdir: missing operand\nTry 'rmdir --help' for more information.\n"
+  function MissingOperandText(): Bytes
+  {
+    "rmdir: missing operand\n" + CliText.TryHelpText("rmdir")
   }
 
-  function AttemptText(quoted: Bytes): Bytes {
+  // The line that --verbose prints before each removal.
+  function VerboseText(quoted: Bytes): Bytes
+  {
     "rmdir: removing directory, " + quoted + "\n"
   }
 
-  function FailureTextPart1(): BenchWorld.Bytes
+  // `what` is "directory " for a parent that -p expects to be a directory, and empty otherwise.
+  function CannotRemoveText(what: string, quoted: Bytes, reason: string): Bytes
   {
-    "rmdir: failed to remove "
+    "rmdir: failed to remove " + Utf8.Encode(what) + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function FailureTextPart2(): BenchWorld.Bytes
+  function NotFollowedText(quoted: Bytes): Bytes
   {
-    "directory "
+    "rmdir: failed to remove " + quoted + ": Symbolic link not followed\n"
   }
 
-  function FailureTextPart3(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("rmdir: write error", 1, AtExit)
+
+  // Some component follows a slash, so there is a parent for -p to remove.
+  predicate HasParent(path: string)
   {
-    ""
+    exists i, j | 0 <= i < j < |path| :: path[i] == '/' && path[j] != '/'
   }
 
-  function FailureTextPart4(): BenchWorld.Bytes
+  // `parent` is what comes before the last component of `path`, without the slashes that end it.
+  ghost predicate ParentName(path: string, parent: string)
   {
-    ": "
+    exists head: string, name: string, trailing: string ::
+      PathNames.LastComponentSplit(path, head, name, trailing) && head != "" &&
+      if PathNames.SlashesOnly(head) then parent == "/" else PathNames.WithoutTrailingSlashes(head, parent)
   }
 
-  function FailureTextPart5(): BenchWorld.Bytes
+  // `path` without the slashes at its end; a path of slashes only stands for the root.
+  ghost predicate StrippedSlashes(path: string, stripped: string)
   {
-    "Symbolic link not followed"
+    if path != "" && PathNames.SlashesOnly(path) then stripped == "/"
+    else PathNames.WithoutTrailingSlashes(path, stripped)
   }
 
-  function FailureTextPart6(): BenchWorld.Bytes
+  // One rmdir call: its argument, whether -p reached it, the file system before and after, the errno (0 for
+  // success) and the diagnostic, which is empty for a success and for an ignored failure.
+  datatype Removal = Removal(
+    path: Path, parent: bool, before: FileSystem, after: FileSystem, err: int, note: Bytes)
+
+  // -p makes the call `next` after the successful call `last`, on the parent that the text of its path names.
+  ghost predicate ParentStep(raw: RmdirCmdRaw, last: Removal, next: Removal)
   {
-    "\n"
+    raw.parents && last.err == 0 && next.parent && ParentName(last.path, next.path)
   }
 
-  function FailureText(parent: bool, err: int, custom: bool,
-                       quoted: Bytes, reason: string): Bytes
+  // The calls for one operand: the operand, then with -p its parents for as long as the removals succeed.
+  ghost predicate OperandRemovals(raw: RmdirCmdRaw, operand: string, chain: seq<Removal>)
   {
-    FailureTextPart1() +
-    (if parent && err != Errno.ENOTDIR then FailureTextPart2() else FailureTextPart3()) + quoted +
-    FailureTextPart4() + (if custom then FailureTextPart5() else Utf8.Encode(reason)) + FailureTextPart6()
+    chain != [] && chain[0].path == operand && !chain[0].parent &&
+    (forall i {:trigger chain[i]} | 0 < i < |chain| :: ParentStep(raw, chain[i - 1], chain[i])) &&
+    var last := chain[|chain| - 1];
+    last.err != 0 || !raw.parents || !HasParent(last.path)
   }
 
-  function ShortOptionText(ch: Bytes): Bytes {
-    "rmdir: invalid option -- '" + ch + "'\nTry 'rmdir --help' for more information.\n"
-  }
-
-  function ParseErrorTextPart1(): BenchWorld.Bytes
+  // Each call starts on the file system that the one before it left.
+  ghost predicate Linked(before: FileSystem, after: FileSystem, calls: seq<Removal>)
   {
-    "--p"
+    calls != [] && calls[0].before == before && calls[|calls| - 1].after == after &&
+    forall k | 0 < k < |calls| :: calls[k].before == calls[k - 1].after
   }
 
-  function ParseErrorTextPart2(): BenchWorld.Bytes
+  // One read of the listing `handle`: `found` says whether it gave an entry.
+  ghost predicate ReadsEntry(
+    fs: FileSystem, handles: map<int, DirHandleState>, failures: NativeFailureRequest -> int, handle: int,
+    found: bool)
   {
-    "--pa"
+    exists after: map<int, DirHandleState>, name: string, kind: DirectoryEntryKind, err: int ::
+      C.ReadDirSpec(fs, handles, failures, after, handle, found, name, kind, err)
   }
 
-  function ParseErrorTextPart3(): BenchWorld.Bytes
+  // Opening the directory `path` and reading one entry besides "." and "..".
+  ghost predicate FirstEntry(
+    fs: FileSystem, handles: map<int, DirHandleState>, failures: NativeFailureRequest -> int, path: Path,
+    found: bool)
   {
-    "--pat"
+    exists listing: map<int, DirHandleState>, ok: bool, handle: int, err: int ::
+      C.OpenDirSpec(fs, handles, failures, listing, path, false, ok, handle, err) &&
+      if !ok then !found else ReadsEntry(fs, listing, failures, handle, found)
   }
 
-  function ParseErrorTextPart4(): BenchWorld.Bytes
+  // Whether GNU sees an entry in the directory `path`. It does not follow a final symbolic link, and a
+  // directory that cannot be opened or read does not count.
+  ghost predicate SeenNonempty(
+    fs: FileSystem, handles: map<int, DirHandleState>, failures: NativeFailureRequest -> int, path: Path,
+    nonempty: bool)
   {
-    "--path"
-  }
-
-  function ParseErrorTextPart5(): BenchWorld.Bytes
-  {
-    "--parents"
-  }
-
-  function ParseErrorTextPart6(): BenchWorld.Bytes
-  {
-    "--verbose"
-  }
-
-  function ParseErrorTextPart7(): BenchWorld.Bytes
-  {
-    "--version"
-  }
-
-  function ParseErrorTextPart8(): BenchWorld.Bytes
-  {
-    "--help"
-  }
-
-  function ParseErrorTextPart9(): BenchWorld.Bytes
-  {
-    "--ignore-fail-on-non-empty"
-  }
-
-  function ParseErrorTextPart10(): BenchWorld.Bytes
-  {
-    "rmdir: option '"
-  }
-
-  function ParseErrorTextPart11(): BenchWorld.Bytes
-  {
-    "' doesn't allow an argument\n"
-  }
-
-  function ParseErrorTextPart12(): BenchWorld.Bytes
-  {
-    "Try 'rmdir --help' for more information.\n"
-  }
-
-  function ParseErrorTextPart13(): BenchWorld.Bytes
-  {
-    "' is ambiguous; possibilities:"
-  }
-
-  function ParseErrorTextPart14(): BenchWorld.Bytes
-  {
-    "--"
-  }
-
-  function ParseErrorTextPart15(): BenchWorld.Bytes
-  {
-    " '--ignore-fail-on-non-empty' '--path' '--parents' '--verbose' '--help' '--version'\n"
-  }
-
-  function ParseErrorTextPart16(): BenchWorld.Bytes
-  {
-    " '--verbose' '--version'\n"
-  }
-
-  function ParseErrorTextPart17(): BenchWorld.Bytes
-  {
-    "rmdir: unrecognized option '"
-  }
-
-  function ParseErrorTextPart18(): BenchWorld.Bytes
-  {
-    "'\nTry 'rmdir --help' for more information.\n"
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): Bytes
-  {
-    var end := CliModel.FindChar(e.rawToken, '=');
-    var name := if end < 0 then e.rawToken else e.rawToken[..end];
-    var full := if name in {ParseErrorTextPart1(), ParseErrorTextPart2(), ParseErrorTextPart3(), ParseErrorTextPart4()} then ParseErrorTextPart4()
-                else if CliModel.HasPrefix(ParseErrorTextPart5(), name) then ParseErrorTextPart5()
-                else if CliModel.HasPrefix(ParseErrorTextPart6(), name) then ParseErrorTextPart6()
-                else if CliModel.HasPrefix(ParseErrorTextPart7(), name) then ParseErrorTextPart7()
-                else if CliModel.HasPrefix(ParseErrorTextPart8(), name) then ParseErrorTextPart8()
-                else if CliModel.HasPrefix(ParseErrorTextPart9(), name) then ParseErrorTextPart9()
-                else name;
-    if e.kind == CliTypes.UnexpectedValue then
-      ParseErrorTextPart10() + Utf8.Encode(full) + ParseErrorTextPart11() +
-      ParseErrorTextPart12()
-    else if e.kind == CliTypes.Ambiguous then
-      ParseErrorTextPart10() + Utf8.Encode(e.rawToken) +
-      ParseErrorTextPart13() +
-      (if name == ParseErrorTextPart14() then
-         ParseErrorTextPart15()
-       else ParseErrorTextPart16()) +
-      ParseErrorTextPart12()
-    else
-      ParseErrorTextPart17() + Utf8.Encode(e.rawToken) +
-      ParseErrorTextPart18()
-  }
-
-  function MayBeNonempty(err: int): bool {
-    err in {Errno.EACCES, Errno.EPERM, Errno.EROFS, Errno.EBUSY}
-  }
-
-  function KnownNonempty(err: int): bool {
-    err == Errno.ENOTEMPTY || err == Errno.EEXIST
-  }
-
-  ghost predicate Trimmed(path: string, trimmed: string) {
-    if path == "" then trimmed == ""
-    else if Path.SlashesOnly(path) then trimmed == "/"
-    else exists trailing: string ::
-           Path.PathWithoutTrailingSlashes(path, trimmed, trailing)
-  }
-
-  predicate HasParent(path: string) {
-    exists i, j :: 0 <= i < j < |path| && path[i] == '/' && path[j] != '/'
-  }
-
-  ghost predicate ParentRelation(path: string, parent: string) {
-    HasParent(path) && Path.DirnameRelation(path, parent)
-  }
-
-  datatype ObservationContext = ObservationContext(
-    ghost failures: (NativeFailureRequest) -> int,
-    ghost handles: map<int, DirHandleState>)
-
-  ghost function ObservationContextFor(io: BenchIO.IO): ObservationContext
-    reads io.trustedNativeFailuresRegion, io.dirHandlesRegion
-  {
-    ObservationContext(io.trustedNativeFailures(), io.dirHandles())
-  }
-
-  // GNU directory_status preserves the read result across cleanup-close errors.
-  ghost predicate NonemptyObservation(context: ObservationContext,
-                                      fs: FileSystem, path: string, nonempty: bool) {
     exists linkOk: bool, link: bool, linkErr: int ::
-      C.IsSymlinkSpec(fs, context.failures, path, linkOk, link, linkErr) &&
-      if linkOk && link then !nonempty
-      else exists openState: map<int, DirHandleState>,
-             handle: int, openOk: bool, openErr: int ::
-             C.OpenDirSpec(fs, context.handles, context.failures, openState,
-                           path, false, openOk, handle, openErr) &&
-             (if !openOk then !nonempty else
-              exists afterRead: map<int, DirHandleState>, more: bool, name: string,
-                kind: DirectoryEntryKind, readErr: int,
-                closeOk: bool, closeErr: int ::
-                C.ReadDirSpec(fs, openState, context.failures, afterRead,
-                              handle, more, name, kind, readErr) &&
-                C.CloseDirSpec(afterRead, context.failures, context.handles,
-                               handle, closeOk, closeErr) &&
-                nonempty == (more && readErr == 0))
+      C.IsSymlinkSpec(fs, failures, path, linkOk, link, linkErr) &&
+      if linkOk && link then !nonempty else FirstEntry(fs, handles, failures, path, nonempty)
   }
 
-  ghost predicate IgnoredFailure(context: ObservationContext, raw: S.RmdirCmdRaw, fs: FileSystem,
-                                 path: string, err: int, ignored: bool) {
+  // Whether --ignore-fail-on-non-empty hides the failure `err` of removing `path`.
+  ghost predicate Ignorable(
+    raw: RmdirCmdRaw, fs: FileSystem, handles: map<int, DirHandleState>, failures: NativeFailureRequest -> int,
+    path: Path, err: int, ignored: bool)
+  {
     if !raw.ignoreNonempty then !ignored
-    else if KnownNonempty(err) then ignored
-    else if MayBeNonempty(err) then NonemptyObservation(context, fs, path, ignored)
+    else if err in {Errno.ENOTEMPTY, Errno.EEXIST} then ignored
+    else if err in {Errno.EACCES, Errno.EPERM, Errno.EROFS, Errno.EBUSY} then
+      SeenNonempty(fs, handles, failures, path, ignored)
     else !ignored
   }
 
-  // GNU only strips the diagnostic operand after the stat test succeeds.
-  ghost predicate FailureDisplay(context: ObservationContext, fs: FileSystem, path: string, parent: bool,
-                                 err: int, display: string, custom: bool) {
+  // The diagnostic for a failure that is not ignored. Linux refuses to remove through "link/", so GNU says that
+  // the link is not followed if stat does not rule out a directory and the name without slashes is a link. In
+  // the other such cases it names the operand without its slashes.
+  ghost predicate FailureLine(
+    fs: FileSystem, failures: NativeFailureRequest -> int, path: Path, parent: bool, err: int, line: Bytes)
+  {
+    var reason := C.CLocaleErrnoTextResult(err);
     if parent || err != Errno.ENOTDIR || !C.HasTrailingSlash(path) then
-      display == path && !custom
-    else exists statOk: bool, directory: bool, statErr: int ::
-           C.IsDirectorySpec(fs, context.failures, path, true, statOk, directory, statErr) &&
-           if (!statOk && statErr != Errno.ENOTDIR) || (statOk && directory) then
-             exists stripped: string, linkOk: bool, link: bool, linkErr: int ::
-               Trimmed(path, stripped) &&
-               C.IsSymlinkSpec(fs, context.failures, stripped, linkOk, link, linkErr) &&
-               custom == (linkOk && link) && display == (if custom then path else stripped)
-           else display == path && !custom
+      line == CannotRemoveText(if parent && err != Errno.ENOTDIR then "directory " else "",
+                               C.QuoteafPathResult(path), reason)
+    else exists statOk: bool, isDir: bool, statErr: int ::
+           C.IsDirectorySpec(fs, failures, path, true, statOk, isDir, statErr) &&
+           if (statOk && !isDir) || (!statOk && statErr == Errno.ENOTDIR) then
+             line == CannotRemoveText("", C.QuoteafPathResult(path), reason)
+           else exists stripped: string, linkOk: bool, link: bool, linkErr: int ::
+                  StrippedSlashes(path, stripped) &&
+                  C.IsSymlinkSpec(fs, failures, stripped, linkOk, link, linkErr) &&
+                  line == if linkOk && link then NotFollowedText(C.QuoteafPathResult(path))
+                  else CannotRemoveText("", C.QuoteafPathResult(stripped), reason)
   }
 
-  datatype Removal = Removal(path: string, parent: bool, before: FileSystem,
-                             after: FileSystem, err: int, ignored: bool, display: string, custom: bool)
-
-  ghost predicate RemovalRelation(context: ObservationContext, raw: S.RmdirCmdRaw, now: int,
-                                  trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult, r: Removal) {
-    C.RemoveDirectorySpec(r.before, now, trusted, r.after, r.path, r.err == 0, r.err) &&
-    (if r.err == 0 then !r.ignored && !r.custom && r.display == r.path
-     else (IgnoredFailure(context, raw, r.after, r.path, r.err, r.ignored) &&
-           (if r.ignored then !r.custom && r.display == r.path
-            else FailureDisplay(context, r.after, r.path, r.parent, r.err, r.display, r.custom))))
-  }
-
-  ghost function OutputChunk(raw: S.RmdirCmdRaw, r: Removal): Bytes {
-    if raw.verbose then AttemptText(C.QuoteafPathResult(r.path)) else []
-  }
-
-  ghost function ErrorChunk(r: Removal): Bytes
+  // The call is one that the system allows, and its diagnostic is the one that GNU prints for its result.
+  ghost predicate Called(
+    raw: RmdirCmdRaw, now: int, trusted: TrustedFilesystemRequest -> TrustedFilesystemResult,
+    handles: map<int, DirHandleState>, failures: NativeFailureRequest -> int, call: Removal)
   {
-    if r.err == 0 || r.ignored then [] else
-    FailureText(r.parent, r.err, r.custom, C.QuoteafPathResult(r.display),
-                C.CLocaleErrnoTextResult(r.err))
+    C.RemoveDirectorySpec(call.before, now, trusted, call.after, call.path, call.err == 0, call.err) &&
+    if call.err == 0 then call.note == []
+    else exists ignored: bool ::
+           Ignorable(raw, call.after, handles, failures, call.path, call.err, ignored) &&
+           if ignored then call.note == []
+           else FailureLine(call.after, failures, call.path, call.parent, call.err, call.note)
   }
 
-  ghost predicate BytePartition(parts: seq<Bytes>, whole: Bytes, cuts: seq<nat>) {
-    |cuts| == |parts| + 1 && cuts[0] == 0 && cuts[|parts|] == |whole| &&
-    (forall i {:trigger cuts[i]} :: 0 <= i < |parts| ==>
-                                      cuts[i] <= cuts[i + 1] <= |whole| && whole[cuts[i]..cuts[i + 1]] == parts[i])
-  }
-
-  ghost predicate ChainPrefix(context: ObservationContext, raw: S.RmdirCmdRaw, path: string, now: int,
-                              trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult, rs: seq<Removal>) {
-    (forall i :: 0 <= i < |rs| ==> RemovalRelation(context, raw, now, trusted, rs[i])) &&
-    (|rs| > 0 ==> rs[0].path == path && !rs[0].parent) &&
-    (forall i {:trigger rs[i]} :: 0 < i < |rs| ==>
-                                    rs[i].parent && rs[i - 1].err == 0 && raw.parents &&
-                                    ParentRelation(rs[i - 1].path, rs[i].path) && rs[i - 1].after == rs[i].before)
-  }
-
-  ghost predicate {:isolate_assertions} ChainWitness(context: ObservationContext, raw: S.RmdirCmdRaw, path: string, now: int,
-                                                     trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-                                                     before: FileSystem, after: FileSystem, out: Bytes, error: Bytes, good: bool,
-                                                     rs: seq<Removal>, outCuts: seq<nat>, errCuts: seq<nat>) {
-    |rs| > 0 && ChainPrefix(context, raw, path, now, trusted, rs) &&
-    rs[0].before == before && rs[|rs| - 1].after == after &&
-    (rs[|rs| - 1].err != 0 || !raw.parents || !HasParent(rs[|rs| - 1].path)) &&
-    good == (forall i :: 0 <= i < |rs| ==> rs[i].err == 0 || rs[i].ignored) &&
-    BytePartition(seq(|rs|, i requires 0 <= i < |rs| => OutputChunk(raw, rs[i])), out, outCuts) &&
-    (hide *;
-     BytePartition(seq(|rs|, i requires 0 <= i < |rs| => ErrorChunk(rs[i])), error, errCuts))
-  }
-
-  ghost predicate ChainEffect(context: ObservationContext, raw: S.RmdirCmdRaw, path: string, now: int,
-                              trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-                              before: FileSystem, after: FileSystem, out: Bytes, error: Bytes, good: bool) {
-    exists rs: seq<Removal>, outCuts: seq<nat>, errCuts: seq<nat> ::
-      ChainWitness(context, raw, path, now, trusted, before, after, out, error, good,
-                   rs, outCuts, errCuts)
-  }
-
-  ghost predicate BatchWitness(context: ObservationContext, raw: S.RmdirCmdRaw, paths: seq<string>, now: int,
-                               trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-                               before: FileSystem, after: FileSystem, out: Bytes, error: Bytes, good: bool,
-                               states: seq<FileSystem>, outputs: seq<Bytes>, errors: seq<Bytes>,
-                               goods: seq<bool>, outCuts: seq<nat>, errCuts: seq<nat>) {
-    |states| == |paths| + 1 && |outputs| == |paths| && |errors| == |paths| &&
-    |goods| == |paths| && states[0] == before && states[|paths|] == after &&
-    (forall i :: 0 <= i < |paths| ==>
-                   ChainEffect(context, raw, paths[i], now, trusted, states[i], states[i + 1],
-                               outputs[i], errors[i], goods[i])) &&
-    good == (forall i :: 0 <= i < |goods| ==> goods[i]) &&
-    BytePartition(outputs, out, outCuts) && BytePartition(errors, error, errCuts)
-  }
-
-  ghost predicate BatchEffect(context: ObservationContext, raw: S.RmdirCmdRaw, now: int,
-                              trusted: (TrustedFilesystemRequest) -> TrustedFilesystemResult,
-                              before: FileSystem, after: FileSystem, out: Bytes, error: Bytes, good: bool) {
-    exists states: seq<FileSystem>, outputs: seq<Bytes>, errors: seq<Bytes>,
-      goods: seq<bool>, outCuts: seq<nat>, errCuts: seq<nat> ::
-      BatchWitness(context, raw, raw.operands, now, trusted, before, after, out, error,
-                   good, states, outputs, errors, goods, outCuts, errCuts)
-  }
-
-  function WriteErrorTextPart1(): BenchWorld.Bytes
+  ghost function CallParts(raw: RmdirCmdRaw, call: Removal): seq<Part>
   {
-    "rmdir: write error: "
+    [Out(if raw.verbose then VerboseText(C.QuoteafPathResult(call.path)) else []), Diag(call.note)]
   }
 
-  function WriteErrorTextPart2(): BenchWorld.Bytes
+  // Each call prints its --verbose line and then its diagnostic. Any diagnostic makes the run fail.
+  ghost function RunReport(raw: RmdirCmdRaw, calls: seq<Removal>): Report
   {
-    "\n"
+    Report(Sequences.Concat(seq(|calls|, k requires 0 <= k < |calls| => CallParts(raw, calls[k]))),
+           if forall k | 0 <= k < |calls| :: calls[k].note == [] then 0 else 1)
   }
 
-  function WriteErrorText(reason: string): Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  function PriorWriteErrorText(): Bytes {
-    "rmdir: write error\n"
-  }
-
-  ghost predicate StreamResults(beforeOut: Bytes, afterOut: Bytes,
-                                beforeErr: Bytes, afterErr: Bytes,
-                                observations: (TrustedStreamRequest) -> TrustedStreamResult,
-                                output: Bytes, diagnostics: Bytes, removalExit: int, exit: int) {
-    var outObservation := observations(StreamWriteStdout(beforeOut, output));
-    outObservation.StreamWriteResult? &&
-    var finalDiagnostic := diagnostics + (if outObservation.err == 0 then []
-                                          else if |diagnostics| != 0 then PriorWriteErrorText()
-                                          else WriteErrorText(C.CLocaleErrnoTextResult(outObservation.err)));
-    var errObservation := observations(StreamWriteStderr(beforeErr, finalDiagnostic));
-    errObservation.StreamWriteResult? &&
-    C.WriteStdoutSpec(beforeOut, observations, afterOut, output,
-                      outObservation.committed, outObservation.err) &&
-    C.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostic,
-                      errObservation.committed, errObservation.err) &&
-    exit == (if removalExit == 0 && outObservation.err == 0 && errObservation.err == 0 then 0 else 1)
-  }
-
-  twostate predicate Spec(raw: S.RmdirCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.stdoutRegion, io.stderrRegion, io.nowRegion,
-          io.trustedFilesystemRegion, io.trustedStreamsRegion, io.trustedNativeFailuresRegion, io.dirHandlesRegion
+  // The file system effect of the run and what it prints.
+  twostate predicate PreparedSpec(raw: RmdirCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.dirHandlesRegion
   {
     io.dirHandles() == old(io.dirHandles()) &&
-    if raw.mode == S.ModeHelp then
-      StreamResults(old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                    io.trustedStreams(), HelpText(), [], 0, exit)
-    else if raw.mode == S.ModeVersion then
-      StreamResults(old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                    io.trustedStreams(), VersionText(), [], 0, exit)
-    else if |raw.operands| == 0 then
-      StreamResults(old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                    io.trustedStreams(), [], MissingOperandText(), 1, exit)
-    else exists out: Bytes, error: Bytes, good: bool ::
-           BatchEffect(old(ObservationContextFor(io)), raw, io.now(), io.trustedFilesystem(), old(io.fs()), io.fs(),
-                       out, error, good) &&
-           StreamResults(old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                         io.trustedStreams(), out, error, if good then 0 else 1, exit)
+    if raw.mode.ModeRun? && raw.operands != [] then
+      exists calls: seq<Removal>, chains: seq<seq<Removal>> ::
+        |chains| == |raw.operands| && calls == Sequences.Concat(chains) &&
+        (forall i | 0 <= i < |chains| :: OperandRemovals(raw, raw.operands[i], chains[i])) &&
+        Linked(old(io.fs()), io.fs(), calls) &&
+        (forall k | 0 <= k < |calls| ::
+           Called(raw, old(io.now()), old(io.trustedFilesystem()), old(io.dirHandles()),
+                  old(io.trustedNativeFailures()), calls[k])) &&
+        report == RunReport(raw, calls)
+    else
+      io.fs() == old(io.fs()) &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun => Rejected(MissingOperandText(), 1)
+  }
+
+  twostate predicate Spec(raw: RmdirCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.dirHandlesRegion, io.stdoutRegion, io.stderrRegion
+  {
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
