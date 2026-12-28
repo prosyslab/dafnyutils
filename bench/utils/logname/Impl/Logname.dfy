@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/LognameSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "LognameCore.dfy"
 include "../Proof/LognameProof.dfy"
-include "../Spec/LognameSpec.dfy"
 
 module Logname {
   import BenchIO
-  import LP = LognameProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import LognameSchema
+  import CliTypes
+  import S = LognameSchema
   import Core = LognameCore
-  import LS = LognameSpec
+  import Proof = LognameProof
+  import Spec = LognameSpec
 
-  class {:termination false} LognameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<LognameSchema.LognameCmdRaw> {
-    constructor()
-    {
-    }
+  class LognameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.LognameCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,21 @@ module Logname {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := LognameSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.LognameCmdRaw)
     {
-      cfg := LognameSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: LognameSchema.LognameCmdRaw)
-    {
-      raw := LognameSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := LognameSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<LognameSchema.LognameCmdRaw>)
-    {
-      plan := LognameSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: LognameSchema.LognameCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.LognameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures LS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      LP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

@@ -12,6 +12,8 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -247,12 +249,57 @@ def test_invalid_short_option_matches_coreutils() -> None:
         assert_same_result(ref, bench)
 
 
-def test_version_write_error_placeholder() -> None:
-    # Not ported yet: exact generated help/version text and write failures need
-    # stdout redirection or closed stdout support beyond the current runner.
+# Usage errors match GNU, and an earlier information option wins over a later error.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--hel", "--foo"],
+        ["--vers", "x"],
+        ["--help=foo"],
+        ["--version=1", "--help"],
+        ["--=x"],
+        ["-ab"],
+        ["-é"],
+        ["x", "y"],
+        ["-"],
+        ["--", "--help"],
+        ["x", "--bogus"],
+    ],
+)
+def test_usage_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/help/help-version-getopt.sh
+    assert_result_matches_reference(
+        run_system_logname(args, tmp_path),
+        run_bench_logname(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# With POSIXLY_CORRECT the first operand ends the options.
+@pytest.mark.parametrize("args", [["x", "--help"], ["x", "--bogus"], ["--help", "x"]])
+def test_posixly_correct_matches_coreutils(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/help/help-version-getopt.sh
+    monkeypatch.setenv("POSIXLY_CORRECT", "1")
+    assert_result_matches_reference(
+        run_system_logname(args, tmp_path),
+        run_bench_logname(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# Text that cannot be written ends in a write error with its reason.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], [], ["extra"]])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
     # upstream: coreutils/tests/help/help-version.sh
     # upstream: coreutils/tests/misc/io-errors.sh
-    pytest.skip("requires stdout redirection or closed stdout support in the runner")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_LOGNAME, BENCH_LOGNAME_DLL, "logname", args, tmp_path, failure
+    )
 
 
 @pytest.mark.dafny_verify

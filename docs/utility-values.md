@@ -159,21 +159,16 @@ returns it directly, and a failed write of the text is covered by the shared
 
 ### Implementation
 
-[`Prepare`](../bench/utils/logname/Impl/LognameCore.dfy) handles help and version,
-rejects any operand, then calls `GetLoginName`. A successful lookup prints the
-name followed by newline and returns 0. Failure emits the fixed no-login-name
-diagnostic and returns 1. The name comes from the login-name IO contract,
-rather than an environment-variable lookup.
+[`Prepare`](../bench/utils/logname/Impl/LognameCore.dfy) prints the help or version text, rejects the first
+operand, and otherwise asks `GetLoginName`. A successful lookup prints the name and a newline; a failed one
+ends with `logname: no login name` and status 1. The name comes from the login-name contract, not from an
+environment variable.
 
 ### Proof idea
 
-[`PreparedSpec`](../bench/utils/logname/Spec/LognameSpec.dfy) selects success by
-the presence of `loginName` in the modeled properties map and specifies its
-encoded value and terminator. The implementation retains the result as a
-`LoginNameResultFields` witness tied to `GetLoginNameContractFields`.
-[`PreparedSummaryImpliesPreparedSpec`](../bench/utils/logname/Proof/LognameProof.dfy)
-splits that result into success and failure, deriving the corresponding map
-property and output. The native lookup itself remains behind the IO contract.
+[`PreparedSpec`](../bench/utils/logname/Spec/LognameSpec.dfy) states the report from the mode, the operands
+and the property `loginName`. `GetLoginNameSpec` says that the lookup succeeds exactly when that property
+exists, so `Prepare` needs no further lemma.
 
 ## printenv
 

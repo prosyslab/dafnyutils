@@ -1,19 +1,17 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/StringEscaping.dfy"
 include "LognameSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 
 module LognameSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
+  import C = IOContract
+  import CliText
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import Schema = LognameSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened LognameSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: logname [OPTION]\n"
     + "Print the user's login name.\n"
@@ -31,7 +29,7 @@ module LognameSpec {
     + "or available locally via: info '(coreutils) logname invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "logname (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -42,125 +40,34 @@ module LognameSpec {
     + "Written by David MacKenzie.\n"
   }
 
-  function ExtraOperandPrefix(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("logname: write error", 1, AtExit)
+
+  ghost function ExtraOperandText(operand: string): Bytes
   {
-    "logname: extra operand "
+    "logname: extra operand " + C.QuoteArgumentResult(Utf8.Encode(operand)) + "\n" +
+    CliText.TryHelpText("logname")
   }
 
-  function ExtraOperandSuffix(): BenchWorld.Bytes
-  {
-    "\n"
-    + "Try 'logname --help' for more information.\n"
-  }
-
-  function ExtraOperandMessageSpec(op: string): BenchWorld.Bytes
-  {
-    ExtraOperandPrefix() + SE.SpecLocaleQuoteBytes(Utf8.Encode(op)) + ExtraOperandSuffix()
-  }
-
-  function NoLoginNameMessageSpec(): BenchWorld.Bytes
+  function NoLoginNameText(): Bytes
   {
     "logname: no login name\n"
   }
 
-  function HasLoginNameProps(props: map<string, string>): bool
+  // `props` holds "loginName" if the system knows the name of the user who logged in.
+  ghost predicate PreparedSpec(raw: LognameCmdRaw, props: map<string, string>, report: Report)
   {
-    "loginName" in props
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands != [] then report == Rejected(ExtraOperandText(raw.operands[0]), 1)
+      else if "loginName" in props then report == Printed(Utf8.Encode(props["loginName"]) + "\n", 0)
+      else report == Rejected(NoLoginNameText(), 1)
   }
 
-  function LoginNameTerminator(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function LoginNameOutput(name: string): BenchWorld.Bytes
-  {
-    Utf8.Encode(name) + LoginNameTerminator()
-  }
-
-  twostate predicate PreparedSpec(raw: Schema.LognameCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp then
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if |cmd.operands| > 0 then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + ExtraOperandMessageSpec(cmd.operands[0]) &&
-      exit == 1
-    else if HasLoginNameProps(old(io.props())) then
-      plannedStdout == old(io.stdout()) + LoginNameOutput(old(io.props())["loginName"]) &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + NoLoginNameMessageSpec() &&
-      exit == 1
-  }
-
-  function Emits(raw: Schema.LognameCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorText(message: string): string
-  {
-    "logname: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.LognameCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: LognameCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.LognameCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, old(io.props()), report) && Emitted(io, report, OnWriteError, exit)
   }
 }
