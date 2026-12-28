@@ -4,6 +4,7 @@ import fcntl
 import os
 import subprocess
 import tempfile
+import tty
 from pathlib import Path
 
 import pytest
@@ -333,8 +334,8 @@ def test_deferred_uniq_regressions_placeholder() -> None:
     # Not ported yet: locale-sensitive collation and multibyte character
     # width/counting behavior is outside the deterministic C-locale slice.
     # Not ported yet: it targets huge `-f` skip counts, an unimplemented option.
-    # Not ported yet: /dev/full, closed-pipe, and injected EIO behavior require
-    # write-failure and fault-injection surfaces not modeled by the runner.
+    # Not ported yet: closed-pipe (SIGPIPE) and injected EIO behavior require
+    # fault-injection surfaces not modeled by the runner.
     # upstream: coreutils/tests/uniq/uniq.pl
     # upstream: coreutils/tests/uniq/uniq-collate.sh
     # upstream: coreutils/tests/uniq/uniq-perf.sh
@@ -372,8 +373,8 @@ def test_extra_operand_diagnostic_escaping_matches_coreutils(operand: str) -> No
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-# GNU names a file that does not open. After that every failure is "error reading" the quoted name, '-' for
-# standard input. A stdin_path of None closes standard input.
+# GNU names a file that does not open. After that every failure is "error reading" the quoted name,
+# '-' for standard input. A stdin_path of None closes standard input.
 @pytest.mark.parametrize(
     ("args", "stdin_path"),
     [([], "."), (["-"], "."), ([], None), (["/proc/self/mem"], "/dev/null")],
@@ -404,6 +405,41 @@ def test_read_failure_diagnostics_match_coreutils(args: list[str], stdin_path: s
         ref.stderr,
         ref.returncode,
     )
+
+
+# A read that fails after a part of the input: GNU drops the unfinished line and, with -c, -d or -u,
+# the last group. A terminal whose other end is closed gives its data and then fails with EIO.
+@pytest.mark.parametrize("args", [[], ["-c"], ["-d"], ["-u"], ["-i"], ["-1"]])
+@pytest.mark.parametrize("payload", [b"a\na\nb\nc", b"a\na\nb\nc\n", b"q\nr\nr\n", b"x"])
+def test_read_failure_after_data_matches_coreutils(args: list[str], payload: bytes) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        results = []
+        for run_bench in (False, True):
+            master, slave = os.openpty()
+            try:
+                tty.setraw(slave)
+                _ = os.write(slave, payload)
+                os.close(slave)
+                options: dict = {
+                    "cwd": Path(tmp_dir),
+                    "env": parity_env(),
+                    "stdin": master,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "check": False,
+                    "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+                }
+                if run_bench:
+                    done = run_candidate(BENCH_UNIQ_DLL, args, **options)
+                else:
+                    done = subprocess.run(
+                        ["uniq", *args], executable=str(COREUTILS_UNIQ), **options
+                    )
+            finally:
+                os.close(master)
+            results.append((done.stdout, done.stderr, done.returncode))
+    assert results[1] == results[0]
 
 
 @pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])

@@ -1,112 +1,76 @@
 include "../../../core/CliTypes.dfy"
-include "../../../core/World.dfy"
 
 module UniqSchema {
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype UniqMode =
-    | ModeRun
-    | ModeHelp
-    | ModeVersion
-    | ModeUnsupportedOutput(output: string)
-    | ModeUnsupportedSkipChars(operand: string)
-    | ModeExtraOperand(operand: string)
+  datatype UniqMode = ModeRun | ModeHelp | ModeVersion
 
-  datatype Input = Stdin | File(path: BenchWorld.Path)
-
-  // The first `operandsAmongOptions` operands were met before "--".
+  // The first `operandsAmongOptions` operands were met before the options ended, at "--" for example.
   datatype UniqCmdRaw = UniqCmdRaw(
+    mode: UniqMode,
     seenCount: bool,
     seenRepeated: bool,
     seenUnique: bool,
     seenIgnoreCase: bool,
     skipFields: nat,
-    seenHelp: bool,
-    seenVersion: bool,
     operands: seq<string>,
     operandsAmongOptions: nat
   )
 
-  datatype UniqCmd = UniqCmd(
-    mode: UniqMode,
-    countOccurrences: bool,
-    outputUnique: bool,
-    outputRepeated: bool,
-    ignoreCase: bool,
-    skipFields: nat,
-    input: Input
-  )
-
-  method Schema() returns (s: CliTypes.CliSchema)
+  method Schema() returns (s: CliSchema)
   {
-    s := CliTypes.CliSchema(
+    s := CliSchema(
       [
-        CliTypes.OptionDecl("uniq.count", ['c'], ["count"], CliTypes.NoArg),
-        CliTypes.OptionDecl("uniq.repeated", ['d'], ["repeated"], CliTypes.NoArg),
-        CliTypes.UnsupportedOption(['D'], [], CliTypes.NoArg),
-        CliTypes.UnsupportedOption([], ["all-repeated"], CliTypes.OptArg),
-        CliTypes.UnsupportedOption([], ["group"], CliTypes.OptArg),
-        CliTypes.OptionDecl("uniq.ignore_case", ['i'], ["ignore-case"], CliTypes.NoArg),
-        CliTypes.OptionDecl("uniq.unique", ['u'], ["unique"], CliTypes.NoArg),
-        CliTypes.UnsupportedOption(['f'], ["skip-fields"], CliTypes.ReqArg),
-        CliTypes.UnsupportedOption(['s'], ["skip-chars"], CliTypes.ReqArg),
-        CliTypes.UnsupportedOption(['w'], ["check-chars"], CliTypes.ReqArg),
-        CliTypes.UnsupportedOption(['z'], ["zero-terminated"], CliTypes.NoArg),
-        CliTypes.OptionDecl("uniq.legacy_skip_fields", "0123456789", [], CliTypes.NoArg),
-        CliTypes.OptionDecl("uniq.help", [], ["help"], CliTypes.NoArg, CliTypes.Exits),
-        CliTypes.OptionDecl("uniq.version", [], ["version"], CliTypes.NoArg, CliTypes.Exits)
+        OptionDecl("uniq.count", ['c'], ["count"], NoArg),
+        OptionDecl("uniq.repeated", ['d'], ["repeated"], NoArg),
+        UnsupportedOption(['D'], [], NoArg),
+        UnsupportedOption([], ["all-repeated"], OptArg),
+        UnsupportedOption([], ["group"], OptArg),
+        OptionDecl("uniq.ignore_case", ['i'], ["ignore-case"], NoArg),
+        OptionDecl("uniq.unique", ['u'], ["unique"], NoArg),
+        UnsupportedOption(['f'], ["skip-fields"], ReqArg),
+        UnsupportedOption(['s'], ["skip-chars"], ReqArg),
+        UnsupportedOption(['w'], ["check-chars"], ReqArg),
+        UnsupportedOption(['z'], ["zero-terminated"], NoArg),
+        OptionDecl("uniq.legacy_skip_fields", "0123456789", [], NoArg),
+        OptionDecl("uniq.help", [], ["help"], NoArg, Exits),
+        OptionDecl("uniq.version", [], ["version"], NoArg, Exits)
       ]
     );
   }
 
-  function AllDigits(text: string): bool
-    decreases |text|
+  // While GNU still reads options, an operand "+N" is the old way to skip N characters, not a file name.
+  predicate IsSkipCharsOperand(operand: string)
   {
-    if |text| == 0 then
-      true
+    |operand| > 1 && operand[0] == '+' && forall ch <- operand[1..] :: '0' <= ch <= '9'
+  }
+
+  // The "+N" operands if `skips`, else the file operands, in command-line order.
+  function Operands(operands: seq<string>, amongOptions: nat, skips: bool): seq<string>
+  {
+    if operands == [] then []
     else
-      '0' <= text[0] <= '9' && AllDigits(text[1..])
+      var rest := Operands(operands[1..], if amongOptions > 0 then amongOptions - 1 else 0, skips);
+      if (amongOptions > 0 && IsSkipCharsOperand(operands[0])) == skips then [operands[0]] + rest else rest
   }
 
-  function IsTraditionalSkipCharsOperand(text: string): bool
+  method Decode(parsed: ParsedArgs) returns (raw: UniqCmdRaw)
   {
-    |text| > 1 && text[0] == '+' && AllDigits(text[1..])
-  }
-
-  // GNU reads the operands in order while it still reads options: "+N" is not a file name there, and a
-  // third file name ends the run. After "--", "+N" is a file name. A third file name wins over "+N",
-  // which the benchmark only leaves out.
-  function OperandMode(operands: seq<string>, amongOptions: nat, files: nat): UniqMode
-    decreases |operands|
-  {
-    if operands == [] then ModeRun
-    else if amongOptions > 0 && IsTraditionalSkipCharsOperand(operands[0]) then
-      var later := OperandMode(operands[1..], amongOptions - 1, files);
-      if later.ModeExtraOperand? then later else ModeUnsupportedSkipChars(operands[0])
-    else if files == 2 then ModeExtraOperand(operands[0])
-    else OperandMode(operands[1..], if amongOptions > 0 then amongOptions - 1 else 0, files + 1)
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: UniqCmdRaw)
-  {
-    raw := UniqCmdRaw(false, false, false, false, 0, false, false, p.positionals, p.operandsAmongOptions);
-    for i := 0 to |p.options| {
-      match p.options[i].key {
+    raw := UniqCmdRaw(ModeRun, false, false, false, false, 0, parsed.positionals, parsed.operandsAmongOptions);
+    for i := 0 to |parsed.options| {
+      var option := parsed.options[i];
+      match option.key {
         case "uniq.count" => raw := raw.(seenCount := true);
         case "uniq.repeated" => raw := raw.(seenRepeated := true);
         case "uniq.unique" => raw := raw.(seenUnique := true);
         case "uniq.ignore_case" => raw := raw.(seenIgnoreCase := true);
         case "uniq.legacy_skip_fields" =>
-          match p.options[i].src {
-            case Short(ch) =>
-              if '0' <= ch <= '9' {
-                raw := raw.(skipFields := raw.skipFields * 10 + (ch as int - '0' as int));
-              }
-            case Long(_) =>
+          // The digits of "-N" may be split over several arguments.
+          if option.src.Short? && '0' <= option.src.ch <= '9' {
+            raw := raw.(skipFields := raw.skipFields * 10 + (option.src.ch as int - '0' as int));
           }
-        case "uniq.help" => raw := raw.(seenHelp := true);
-        case "uniq.version" => raw := raw.(seenVersion := true);
+        case "uniq.help" => raw := raw.(mode := ModeHelp);
+        case "uniq.version" => raw := raw.(mode := ModeVersion);
         case _ =>
       }
     }

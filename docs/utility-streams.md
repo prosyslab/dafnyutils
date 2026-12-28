@@ -413,25 +413,18 @@ trust boundary.
 
 ### Implementation
 
-[`GroupsFrom`](../bench/utils/uniq/Impl/UniqCore.dfy) forms consecutive runs of equal
-lines, keeping each run's first original line and its count. Equality can skip a
-specified number of blank-separated fields and compare the remaining bytes with
-ASCII case folding. `RenderGroups` selects singleton and/or repeated runs and
-optionally prefixes their counts; emitted lines end with newline. This operates
-on adjacent runs, so equal lines separated by a different line stay in separate
-groups. A stdin stream failure can still supply partial data for rendering.
+[`SplitLines`](../bench/utils/uniq/Impl/UniqCore.dfy) cuts the data at newlines and drops the unfinished last
+line if the read failed. `Key` leaves out the fields of `-N` and folds ASCII case for `-i`, `Heads` collects
+the lines whose key differs from the one before, and `Filter` writes one text for each group. After a failed
+read, `-c`, `-d` and `-u` do not write the last group, as GNU had not reached its end.
 
 ### Proof idea
 
-[`RunPartitionWitnessRelation`](../bench/utils/uniq/Spec/UniqSpec.dfy) requires nonempty
-runs that concatenate to the input records, records each run's exact length and
-first line, and requires neighboring run representatives to differ under the
-chosen comparison. `GroupRenderRelation` constrains filtering and count prefixes;
-`OutputRelation` combines the record, run, and output partitions.
-[`GroupsWitness` and `OutputRelationForCore`](../bench/utils/uniq/Proof/UniqProof.dfy)
-construct those partitions and rendering fragments. Field-skip canonicality
-lemmas connect the executable comparison to the specified field boundaries before
-the grouping argument uses it.
+[`Filtered`](../bench/utils/uniq/Spec/UniqSpec.dfy) takes the lines, one key for each line, the group heads and
+one text for each group as witnesses, and the output is the texts joined. The loops keep these witnesses in
+their invariants. The only lemmas are about one more line at the end of the data
+([`TerminatedAppend`](../bench/utils/uniq/Proof/UniqProof.dfy)) and about the field ends passed by one step of
+the field loop (`OneMoreField`).
 
 ## wc
 

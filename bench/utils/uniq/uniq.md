@@ -144,8 +144,9 @@ uniq
 Implemented: adjacent-line grouping of newline-delimited records from standard input or one
 input operand (`-` reads standard input); the output operand `-`; the default mode; `-c`/`--count`;
 `-d`/`--repeated`; `-u`/`--unique`; `-d -u` together; `-i`/`--ignore-case` with ASCII case
-folding; traditional `-N` field skipping; `--help` and `--version`. An option or operand from the
-list below is reported as not supported.
+folding; traditional `-N` field skipping; failed reads, also after a part of the input was read;
+failed writes to standard output; `--help` and `--version`. An option or operand from the list
+below is reported as not supported.
 
 Not implemented. Upstream paths are under `coreutils/tests`:
 
@@ -160,10 +161,16 @@ Not implemented. Upstream paths are under `coreutils/tests`:
   and `-u` (`uniq/uniq.pl` cases `110`-`119` and `128`-`145`, and `misc/option-aliases.sh`).
 - Output operands other than `-`: GNU writes to the named file, including truncation and
   output-is-input handling (the `triple_test` file-output variants of `uniq/uniq.pl`). That
-  needs `World` file write and truncation effects.
+  needs `World` file write and truncation effects. The benchmark reports them before it opens
+  the input, so a missing input file is not named.
 - Locale-sensitive collation, locale blank classification and multibyte character and case
   behavior (`uniq/uniq-collate.sh`, the `schar` case of `uniq/uniq.pl`, and the generated
   `*-mb` and `w1-mb` cases).
 - Injected host IO faults (`misc/io-errors.sh`) and death by `SIGPIPE` on a closed pipe.
 - `+N` under `_POSIX2_VERSION=200112`: GNU then reads it as a file name. The benchmark always
-  takes `+N` as the old skip option.
+  takes `+N` as the old skip option. With `POSIXLY_CORRECT` a leading `+N` ends the options like
+  any other operand, while GNU reads the options after it.
+- With standard input closed, GNU reports a file operand that does not open as `Bad file
+  descriptor`; the benchmark gives the reason why the open failed.
+- When a read fails and at least 4096 bytes of output cannot be written, GNU ends at the failed
+  write and does not report the read; the benchmark reports both.

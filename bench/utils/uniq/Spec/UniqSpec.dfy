@@ -1,32 +1,25 @@
 include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
 include "../../../core/StringEscaping.dfy"
-include "../../../core/World.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "UniqSchema.dfy"
 
 module UniqSpec {
-
-  const StreamWriteErrorMessageText0: BenchWorld.Bytes := "uniq: write error: "
-
-  const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
+  import opened BenchWorld
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import Utf8 = Utf8Semantics
+  import C = IOContract
   import CliText
-  import UniqSchema
-  import SE = StringEscaping
+  import Decimal
+  import Quote = StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened UniqSchema
 
-  datatype Group = Group(line: BenchWorld.Bytes, count: nat)
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: uniq [OPTION]... [INPUT [OUTPUT]]\n"
     + "Filter adjacent matching lines from INPUT (or standard input),\n"
@@ -78,7 +71,7 @@ module UniqSpec {
     + "or available locally via: info '(coreutils) uniq invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "uniq (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -89,476 +82,165 @@ module UniqSpec {
     + "Written by Richard M. Stallman and David MacKenzie.\n"
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  const OnWriteError := OutputFailure("uniq: write error", 1, AtExit)
+
+  // `operand` as GNU quotes it in a diagnostic.
+  function Quoted(operand: string): Bytes
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    Quote.SpecLocaleQuoteBytes(Utf8.Encode(operand))
   }
 
-  function QuoteIfNeeded(path: string): BenchWorld.Bytes
+  // GNU names a file that does not open. Every later failure, and every failure of standard input, is a
+  // read error.
+  function InputErrorText(input: Input, error: IOError, reason: string): Bytes
   {
-    SE.SpecQuoteFBytes(Utf8.Encode(path))
+    var name := Utf8.Encode(if input.File? then input.path else "-");
+    var line := if input.File? && !C.IOErrorIsReadFailure(error) then Quote.SpecQuoteFBytes(name)
+                else "error reading " + Quote.SpecQuoteAfBytes(name);
+    "uniq: " + line + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function StdinReadErrorMessage(error: BenchWorld.IOError): BenchWorld.Bytes
+  // Each line with its newline, one after another.
+  function Terminated(lines: seq<Bytes>): Bytes
   {
-    "uniq: error reading '-': " + Utf8.Encode(ErrnoText(error)) + "\n"
+    Concat<RawByte>(seq(|lines|, i requires 0 <= i < |lines| => lines[i] + "\n"))
   }
 
-  // GNU names a file that does not open. After the open, every failure is an error reading it.
-  function ReadErrorMessageSpec(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  // The lines of the data that was read. A newline ends a line, and text after the last one is a line too,
+  // unless the read failed there.
+  ghost predicate LinesRead(data: Bytes, failed: bool, lines: seq<Bytes>)
   {
-    if err.ReadFailure? && !err.readStage.OpenFailed? then
-      "uniq: error reading " + SE.SpecQuoteAfBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(ErrnoText(err)) + "\n"
-    else
-      "uniq: " + QuoteIfNeeded(path) + ": " + Utf8.Encode(ErrnoText(err)) + "\n"
+    exists ended: seq<Bytes>, rest: Bytes ::
+      (forall line <- ended :: '\n' !in line) && '\n' !in rest &&
+      data == Terminated(ended) + rest &&
+      lines == ended + (if rest == [] || failed then [] else [rest])
   }
 
-  // Formal specification gap: non-"-" OUTPUT operands are intentionally
-  // rejected in this benchmark relation until World/IO can model file-content
-  // writes and truncation.
-  function UnsupportedOutputMessageSpec(path: BenchWorld.Path): BenchWorld.Bytes
-  {
-    CliText.NotSupportedText("uniq", "output file " + SE.SpecLocaleQuoteBytes(Utf8.Encode(path)))
-  }
-
-  function UnsupportedSkipCharsMessageSpec(operand: string): BenchWorld.Bytes
-  {
-    CliText.NotSupportedText("uniq", "operand " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)))
-  }
-
-  function ExtraOperandMessageSpec(operand: string): BenchWorld.Bytes
-  {
-    "uniq: extra operand " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" + CliText.TryHelpText("uniq")
-  }
-
-  function InputFromOperands(operands: seq<string>): UniqSchema.Input
-  {
-    if |operands| > 0 && operands[0] != "-" then
-      UniqSchema.File(operands[0])
-    else
-      UniqSchema.Stdin
-  }
-
-  function Command(raw: UniqSchema.UniqCmdRaw): UniqSchema.UniqCmd
-  {
-    var operandMode := UniqSchema.OperandMode(raw.operands, raw.operandsAmongOptions, 0);
-    var mode :=
-      if operandMode.ModeExtraOperand? then operandMode
-      else if raw.seenHelp then UniqSchema.ModeHelp
-      else if raw.seenVersion then UniqSchema.ModeVersion
-      else if operandMode != UniqSchema.ModeRun then operandMode
-      else if |raw.operands| == 2 && raw.operands[1] != "-" then UniqSchema.ModeUnsupportedOutput(raw.operands[1])
-      else UniqSchema.ModeRun;
-    UniqSchema.UniqCmd(
-      mode,
-      raw.seenCount,
-      !raw.seenRepeated,
-      !raw.seenUnique,
-      raw.seenIgnoreCase,
-      raw.skipFields,
-      InputFromOperands(raw.operands)
-    )
-  }
-
-  function LowerAscii(ch: BenchWorld.RawByte): BenchWorld.RawByte
-  {
-    var code := ch as int;
-    if ('A' as int) <= code <= ('Z' as int) then
-      (code + (('a' as int) - ('A' as int))) as char
-    else
-      ch
-  }
-
-  function EqualFoldAscii(a: BenchWorld.Bytes, b: BenchWorld.Bytes): bool
-    decreases |a|
-  {
-    if |a| != |b| then
-      false
-    else if |a| == 0 then
-      true
-    else
-      LowerAscii(a[0]) == LowerAscii(b[0]) && EqualFoldAscii(a[1..], b[1..])
-  }
-
-  function IsFieldBlank(ch: BenchWorld.RawByte): bool
+  predicate IsBlank(ch: RawByte)
   {
     ch == ' ' || ch == '\t'
   }
 
-  ghost predicate FieldStepWitness(
-    line: BenchWorld.Bytes, lo: nat, hi: nat, middle: nat
-  )
+  // A field is a run of blanks and then a run of other bytes. One ends at position `at`.
+  predicate FieldEnd(line: Bytes, at: nat)
   {
-    lo < hi <= |line| &&
-    lo <= middle <= hi &&
-    (forall i: nat :: lo <= i < middle ==> IsFieldBlank(line[i])) &&
-    (forall i: nat :: middle <= i < hi ==> !IsFieldBlank(line[i])) &&
-    (middle == hi ==> hi == |line|) &&
-    (hi < |line| ==> IsFieldBlank(line[hi]))
+    0 < at <= |line| && !IsBlank(line[at - 1]) && (at == |line| || IsBlank(line[at]))
   }
 
-  ghost predicate FieldStep(line: BenchWorld.Bytes, lo: nat, hi: nat)
+  ghost function FieldEnds(line: Bytes, upTo: nat): set<nat>
   {
-    exists middle: nat :: FieldStepWitness(line, lo, hi, middle)
+    set at: nat | at <= upTo && FieldEnd(line, at)
   }
 
-  ghost predicate FieldSkipFromRelation(
-    line: BenchWorld.Bytes, start: nat, count: nat, cut: nat
-  )
+  // With -N a comparison starts where field N ends. Nothing is compared if the line has fewer fields.
+  ghost predicate ComparisonStartsAt(line: Bytes, fields: nat, start: nat)
   {
-    exists cuts: seq<nat> ::
-      1 <= |cuts| <= count + 1 &&
-      cuts[0] == start &&
-      (forall i: nat :: i + 1 < |cuts| ==> FieldStep(line, cuts[i], cuts[i + 1])) &&
-      (|cuts| - 1 == count || cuts[|cuts| - 1] == |line|) &&
-      cut == cuts[|cuts| - 1]
+    start <= |line| &&
+    (if fields == 0 then start == 0
+     else
+       (FieldEnd(line, start) && |FieldEnds(line, start)| == fields) ||
+       (start == |line| && |FieldEnds(line, start)| < fields))
   }
 
-  ghost predicate FieldSkipRelation(
-    line: BenchWorld.Bytes, count: nat, suffix: BenchWorld.Bytes
-  )
+  function LowerAscii(ch: RawByte): RawByte
   {
-    exists cut: nat ::
-      FieldSkipFromRelation(line, 0, count, cut) &&
-      cut <= |line| &&
-      suffix == line[cut..]
+    if 'A' <= ch <= 'Z' then (ch as int - 'A' as int + 'a' as int) as char else ch
   }
 
-  ghost predicate LinesEqual(
-    cmd: UniqSchema.UniqCmd, a: BenchWorld.Bytes, b: BenchWorld.Bytes
-  )
+  // `key` is what -N and -i leave of `line` for the comparison with its neighbors.
+  ghost predicate ComparisonKey(raw: UniqCmdRaw, line: Bytes, key: Bytes)
   {
-    exists left: BenchWorld.Bytes, right: BenchWorld.Bytes ::
-      FieldSkipRelation(a, cmd.skipFields, left) &&
-      FieldSkipRelation(b, cmd.skipFields, right) &&
-      (if cmd.ignoreCase then EqualFoldAscii(left, right) else left == right)
+    exists start: nat | ComparisonStartsAt(line, raw.skipFields, start) ::
+      var text := line[start..];
+      key == if raw.seenIgnoreCase then seq(|text|, i requires 0 <= i < |text| => LowerAscii(text[i])) else text
   }
 
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  // `heads` lists, in order, the lines that start a group: the first line and every line whose key differs
+  // from the key before it.
+  ghost predicate GroupHeads(keys: seq<Bytes>, heads: seq<nat>)
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |fragments| ==>
-                                     cuts[i] <= cuts[i + 1] &&
-                                     cuts[i + 1] <= |combined| &&
-                                     cuts[i + 1] == cuts[i] + |fragments[i]| &&
-                                     combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    (forall k, l | 0 <= k < l < |heads| :: heads[k] < heads[l]) &&
+    (forall head <- heads :: head < |keys|) &&
+    (forall i: nat | i < |keys| :: i in heads <==> i == 0 || keys[i - 1] != keys[i])
   }
 
-  ghost predicate RecordPartitionWitnessRelation(
-    data: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    fragments: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
+  // -c puts the number of lines of a group before it, right aligned in seven columns.
+  function CountColumn(count: nat): Bytes
   {
-    |records| == |terminated| == |fragments| &&
-    (|data| == 0) == (|records| == 0) &&
-    (forall i :: 0 <= i < |records| ==>
-                   |fragments[i]| > 0 &&
-                   fragments[i] ==
-                   records[i] + (if terminated[i] then ['\n'] else []) &&
-                   '\n' !in records[i] &&
-                   (i + 1 < |records| ==> terminated[i])) &&
-    FragmentsConcatenate(fragments, data, cuts)
+    var digits := Utf8.Encode(Decimal.NatText(count));
+    seq(if |digits| < 7 then 7 - |digits| else 0, _ => ' ') + digits + " "
   }
 
-  ghost predicate RecordsConcatenate(
-    runs: seq<seq<BenchWorld.Bytes>>,
-    records: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
+  // What is written for a group of `count` lines that starts with the line `head`.
+  function GroupText(raw: UniqCmdRaw, head: Bytes, count: nat): Bytes
   {
-    |cuts| == |runs| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |records| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |runs| ==>
-                                     cuts[i] <= cuts[i + 1] &&
-                                     cuts[i + 1] <= |records| &&
-                                     cuts[i + 1] == cuts[i] + |runs[i]| &&
-                                     records[cuts[i]..cuts[i + 1]] == runs[i]
+    if (count == 1 && !raw.seenRepeated) || (count > 1 && !raw.seenUnique) then
+      (if raw.seenCount then CountColumn(count) else []) + head + "\n"
+    else []
   }
 
-  ghost predicate RecordPartitionRelation(
-    data: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>
-  )
+  // `text` is written for group `k`, whose lines reach to the next head.
+  ghost predicate GroupWritten(raw: UniqCmdRaw, lines: seq<Bytes>, heads: seq<nat>, k: nat, text: Bytes)
   {
-    exists fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      RecordPartitionWitnessRelation(
-        data, records, terminated, fragments, cuts
-      )
+    k < |heads| &&
+    var end := if k + 1 < |heads| then heads[k + 1] else |lines|;
+    heads[k] < end <= |lines| && text == GroupText(raw, lines[heads[k]], end - heads[k])
   }
 
-  ghost predicate RunPartitionWitnessRelation(
-    command: UniqSchema.UniqCmd,
-    records: seq<BenchWorld.Bytes>,
-    groups: seq<Group>,
-    runs: seq<seq<BenchWorld.Bytes>>,
-    cuts: seq<nat>
-  )
+  // GNU writes a group when it ends, so a failed read loses the last group. Without -c, -d and -u it writes
+  // the first line of a group at once, and nothing is lost.
+  function GroupsWritten(raw: UniqCmdRaw, failed: bool, groups: nat): nat
   {
-    |groups| == |runs| &&
-    (|records| == 0) == (|groups| == 0) &&
-    (forall i :: 0 <= i < |groups| ==>
-                   |runs[i]| > 0 &&
-                   groups[i].count == |runs[i]| &&
-                   groups[i].line == runs[i][0] &&
-                   (forall j :: 0 <= j < |runs[i]| ==>
-                                  LinesEqual(command, groups[i].line, runs[i][j])) &&
-                   (i + 1 < |groups| ==>
-                      !LinesEqual(command, groups[i].line, groups[i + 1].line))) &&
-    RecordsConcatenate(runs, records, cuts)
+    if failed && (raw.seenCount || raw.seenRepeated || raw.seenUnique) && groups > 0 then groups - 1 else groups
   }
 
-  ghost predicate RunPartitionRelation(
-    command: UniqSchema.UniqCmd,
-    records: seq<BenchWorld.Bytes>,
-    groups: seq<Group>
-  )
+  ghost predicate Filtered(raw: UniqCmdRaw, data: Bytes, failed: bool, output: Bytes)
   {
-    exists runs: seq<seq<BenchWorld.Bytes>>, cuts: seq<nat> ::
-      RunPartitionWitnessRelation(
-        command, records, groups, runs, cuts
-      )
+    exists lines: seq<Bytes>, keys: seq<Bytes>, heads: seq<nat>, texts: seq<Bytes> ::
+      LinesRead(data, failed, lines) &&
+      |keys| == |lines| && (forall i | 0 <= i < |lines| :: ComparisonKey(raw, lines[i], keys[i])) &&
+      GroupHeads(keys, heads) &&
+      |texts| == GroupsWritten(raw, failed, |heads|) &&
+      (forall k | 0 <= k < |texts| :: GroupWritten(raw, lines, heads, k, texts[k])) &&
+      output == Concat(texts)
   }
 
-  function DigitChar(d: int): BenchWorld.RawByte
+  // The report after `input` was read with `result`: the groups, then the diagnostic if the read failed.
+  ghost predicate InputReport(raw: UniqCmdRaw, input: Input, result: IOResult<Bytes>, report: Report)
   {
-    if 0 <= d < 10 then
-      (d + ('0' as int)) as char
-    else
-      '0'
+    exists output: Bytes ::
+      Filtered(raw, C.ReadResultData(result), result.Err?, output) &&
+      report == match result
+                case Ok(_) => Printed(output, 0)
+                case Err(error) => Report([Out(output), Diag(InputErrorText(input, error, ErrorReason(error)))], 1)
   }
 
-  function Digits(n: nat): BenchWorld.Bytes
-    decreases n
-  {
-    if n < 10 then
-      [DigitChar(n as int)]
-    else
-      Digits(n / 10) + [DigitChar((n % 10) as int)]
-  }
-
-  function PadLeft(text: BenchWorld.Bytes, width: int): BenchWorld.Bytes
-    decreases width - |text|
-  {
-    if |text| >= width then
-      text
-    else
-      PadLeft([' '] + text, width)
-  }
-
-  function CountPrefix(count: nat): BenchWorld.Bytes
-  {
-    PadLeft(Digits(count), 7) + [' ']
-  }
-
-  function ShouldOutputGroup(cmd: UniqSchema.UniqCmd, group: Group): bool
-  {
-    (group.count == 1 && cmd.outputUnique) ||
-    (group.count > 1 && cmd.outputRepeated)
-  }
-
-  ghost predicate GroupRenderRelation(
-    command: UniqSchema.UniqCmd,
-    group: Group,
-    outputRecord: BenchWorld.Bytes
-  )
-  {
-    outputRecord ==
-    if ShouldOutputGroup(command, group) then
-      (if command.countOccurrences then CountPrefix(group.count) else []) +
-      group.line + ['\n']
-    else
-      []
-  }
-
-  ghost predicate OutputWitnessRelation(
-    command: UniqSchema.UniqCmd,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    groups: seq<Group>,
-    outputFragments: seq<BenchWorld.Bytes>,
-    outputCuts: seq<nat>
-  )
-  {
-    RecordPartitionRelation(data, records, terminated) &&
-    RunPartitionRelation(command, records, groups) &&
-    |outputFragments| == |groups| &&
-    (forall i :: 0 <= i < |groups| ==>
-                   GroupRenderRelation(command, groups[i], outputFragments[i])) &&
-    FragmentsConcatenate(outputFragments, output, outputCuts)
-  }
-
-  ghost predicate OutputRelation(
-    command: UniqSchema.UniqCmd,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists records: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      groups: seq<Group>,
-      outputFragments: seq<BenchWorld.Bytes>,
-      outputCuts: seq<nat> ::
-      OutputWitnessRelation(
-        command, data, output, records, terminated, groups,
-        outputFragments, outputCuts
-      )
-  }
-
-  twostate predicate InputTraceRelation(
-    command: UniqSchema.UniqCmd,
-    io: BenchIO.IO,
-    new readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    new stdoutPart: BenchWorld.Bytes,
-    new stderrPart: BenchWorld.Bytes,
-    hadError: bool
-  )
+  // Only a run without a command-line problem reads input.
+  twostate predicate PreparedSpec(raw: UniqCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    |readResults| == 1 &&
-    match command.input
-    case Stdin =>
-      readResults[0] == IOContract.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams())) &&
-      OutputRelation(command, IOContract.ReadResultData(readResults[0]), stdoutPart) &&
-      stderrPart == (if readResults[0].Err? then StdinReadErrorMessage(readResults[0].e) else []) &&
-      hadError == readResults[0].Err?
-    case File(path) =>
-      readResults[0] == IOContract.ObservedReadFileResultFields(
-        old(io.fs()), old(io.stdin()), old(io.trustedStreams()), path
-      ) &&
-      match readResults[0]
-      case Ok(data) =>
-        OutputRelation(command, data, stdoutPart) &&
-        stderrPart == [] &&
-        !hadError
-      case Err(err) =>
-        stdoutPart == [] &&
-        stderrPart == ReadErrorMessageSpec(path, err) &&
-        hadError
-  }
-
-  twostate predicate PreparedSpec(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    var cmd := Command(raw);
-    match cmd.mode
-    case ModeHelp =>
+    var files := Operands(raw.operands, raw.operandsAmongOptions, false);
+    var skips := Operands(raw.operands, raw.operandsAmongOptions, true);
+    if |files| > 2 || !raw.mode.ModeRun? || skips != [] || (|files| == 2 && files[1] != "-") then
       io.stdin().bytes == old(io.stdin()).bytes &&
-      plannedStdout == HelpTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    case ModeVersion =>
-      io.stdin().bytes == old(io.stdin()).bytes &&
-      plannedStdout == VersionTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    case ModeUnsupportedOutput(path) =>
-      io.stdin().bytes == old(io.stdin()).bytes &&
-      plannedStdout == [] &&
-      plannedStderr == UnsupportedOutputMessageSpec(path) &&
-      exit == 1
-    case ModeUnsupportedSkipChars(operand) =>
-      io.stdin().bytes == old(io.stdin()).bytes &&
-      plannedStdout == [] &&
-      plannedStderr == UnsupportedSkipCharsMessageSpec(operand) &&
-      exit == 1
-    case ModeExtraOperand(operand) =>
-      io.stdin().bytes == old(io.stdin()).bytes &&
-      plannedStdout == [] &&
-      plannedStderr == ExtraOperandMessageSpec(operand) &&
-      exit == 1
-    case ModeRun =>
-      exists readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-        stdoutPart: BenchWorld.Bytes,
-        stderrPart: BenchWorld.Bytes,
-        hadError: bool ::
-        InputTraceRelation(
-          cmd, io, readResults, stdoutPart, stderrPart, hadError
-        ) &&
-        io.stdin().bytes ==
-        (match cmd.input
-         case Stdin => IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())).bytes
-         case File(_) => old(io.stdin()).bytes) &&
-        plannedStdout == stdoutPart &&
-        plannedStderr == stderrPart &&
-        exit == (if hadError then 1 else 0)
-  }
-
-  function Emits(raw: UniqSchema.UniqCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessageText0 + message + StreamWriteErrorMessageText1)
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+      report ==
+      if |files| > 2 then
+        Rejected("uniq: extra operand " + Quoted(files[2]) + "\n" + CliText.TryHelpText("uniq"), 1)
+      else if raw.mode.ModeHelp? then Printed(HelpText(), 0)
+      else if raw.mode.ModeVersion? then Printed(VersionText(), 0)
+      else if skips != [] then Rejected(CliText.NotSupportedText("uniq", "operand " + Quoted(skips[0])), 1)
+      else Rejected(CliText.NotSupportedText("uniq", "output file " + Quoted(files[1])), 1)
     else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
+      var input := if files == [] || files[0] == "-" then Stdin else File(files[0]);
+      exists result: IOResult<Bytes>, after: InputState ::
+        InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, result) &&
+        io.stdin().bytes == after.bytes &&
+        InputReport(raw, input, result, report)
   }
 
-  twostate predicate Spec(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: UniqCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   out, diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

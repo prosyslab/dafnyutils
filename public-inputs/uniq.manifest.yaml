@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/uniq/Impl/Uniq.dfy
   symbol: Uniq.UniqBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-          ensures US.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/uniq/Impl/UniqCore.dfy

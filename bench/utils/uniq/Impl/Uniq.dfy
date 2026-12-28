@@ -1,26 +1,18 @@
 include "../../../core/CliSupport.dfy"
-include "../../../core/CliTypes.dfy"
-include "../../../core/World.dfy"
-include "../Spec/UniqSchema.dfy"
 include "UniqCore.dfy"
-include "../Spec/UniqSpec.dfy"
 include "../Proof/UniqProof.dfy"
 
 module Uniq {
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import UniqSchema
-  import Exec = UniqCore
-  import US = UniqSpec
+  import CliTypes
+  import S = UniqSchema
+  import Core = UniqCore
   import Proof = UniqProof
+  import Spec = UniqSpec
 
-  class {:termination false} UniqBenchmarkItem extends BenchItem.BenchmarkItemTwostate<UniqSchema.UniqCmdRaw> {
-    constructor()
-    {
-    }
+  class {:termination false} UniqBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.UniqCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -29,32 +21,27 @@ module Uniq {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := UniqSchema.Schema();
+      schema := S.Schema();
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: UniqSchema.UniqCmdRaw)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.UniqCmdRaw)
     {
-      raw := UniqSchema.Decode(parsed);
+      raw := S.Decode(parsed);
     }
 
-    method EndsEarly(raw: UniqSchema.UniqCmdRaw) returns (ends: bool)
+    // A third file operand ends the run when GNU meets it.
+    method EndsEarly(raw: S.UniqCmdRaw) returns (ends: bool)
     {
-      ends := UniqSchema.OperandMode(raw.operands, raw.operandsAmongOptions, 0).ModeExtraOperand?;
+      ends := |S.Operands(raw.operands, raw.operandsAmongOptions, false)| > 2;
     }
 
-    method RunCore(raw: UniqSchema.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.UniqCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures US.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      ghost var witnessResult: BenchWorld.IOResult<BenchWorld.Bytes>;
-      ghost var stdoutPart: BenchWorld.Bytes;
-      ghost var stderrPart: BenchWorld.Bytes;
-      ghost var hadError: bool;
-      exit, witnessResult, stdoutPart, stderrPart, hadError :=
-        Exec.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(
-        raw, io, exit, [witnessResult], stdoutPart, stderrPart, hadError
-      );
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
