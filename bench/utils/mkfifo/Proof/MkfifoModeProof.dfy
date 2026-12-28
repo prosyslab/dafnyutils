@@ -404,7 +404,7 @@ module MkfifoModeProof {
 
   lemma ParseNoneIsInvalid(s: string)
     requires P.ParseMode(s) == P.None
-    ensures S.ModeInvalid(s)
+    ensures forall e | S.WellFormed(e) :: S.Render(e) != s
   {
     forall e | S.WellFormed(e)
       ensures S.Render(e) != s

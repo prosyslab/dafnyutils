@@ -5,13 +5,16 @@ import stat
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -404,6 +407,9 @@ def test_information_precedence(
         ["-é", "p"],
         ["--=", "p"],
         ["--=x", "p"],
+        ["-Zq", "p"],
+        ["--z", "p"],
+        ["--m", "600", "--bogus"],
     ],
 )
 def test_parse_error(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
@@ -411,6 +417,69 @@ def test_parse_error(executables: tuple[Path, Path], tmp_path: Path, args: list[
     result, entries = assert_parity(executables, args, tmp_path)
     assert result[2] == 1
     assert set(entries) == {"."}
+
+
+# A left-out option is named as not supported, and nothing is created.
+@pytest.mark.parametrize(
+    ("args", "option"),
+    [
+        (["-Z", "p"], "-Z"),
+        (["--context", "p"], "--context"),
+        (["--con=x", "p"], "--context"),
+        (["-m", "600", "p", "-Z"], "-Z"),
+        (["-m", "bad", "-Z", "p"], "-Z"),
+    ],
+)
+def test_unsupported_option(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], option: str
+) -> None:
+    # upstream: none - Documents the options that the benchmark leaves out.
+    _, candidate = executables
+    result = run_bench_utility(candidate, args, tmp_path)
+    message = f"mkfifo: option '{option}' is not supported by this benchmark\n".encode()
+    assert result == (b"", message, 1)
+    assert not list(tmp_path.iterdir())
+
+
+# --help after a left-out option still prints the help, as GNU does.
+@pytest.mark.parametrize("args", [["-Z", "--help"], ["--context", "--version"]])
+def test_information_after_unsupported_option(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: none - Checks that the run ends at --help or --version.
+    result, entries = assert_parity(executables, args, tmp_path)
+    assert result[2] == 0
+    assert set(entries) == {"."}
+
+
+# A failed or closed stdout matters only when mkfifo has something to print.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize(
+    "args", [["p"], ["missing/child", "p"], ["-m", "bad", "p"], [], ["--help"], ["--version"]]
+)
+def test_stdout_failure(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    reference, candidate = executables
+    reference_dir, candidate_dir = tmp_path / "reference", tmp_path / "candidate"
+    for cwd in (reference_dir, candidate_dir):
+        cwd.mkdir()
+    with Path("/dev/full").open("wb") as full:
+        options: dict[str, Any] = {
+            "stdout": full,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "env": parity_env(),
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 1) if failure == StdoutFailure.CLOSED else None,
+        }
+        expected = subprocess.run(
+            [UTILITY, *args], executable=str(reference), cwd=reference_dir, **options
+        )
+        actual = run_candidate(candidate, args, cwd=candidate_dir, **options)
+    assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
+    assert snapshot(candidate_dir) == snapshot(reference_dir)
 
 
 def run_with_full_stream(

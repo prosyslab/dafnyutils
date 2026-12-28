@@ -1,29 +1,25 @@
 include "MkfifoSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 
-// Observable behavior of GNU mkfifo (coreutils src/mkfifo.c at
-// 2cf491412c199e2211880ec3f4ba387026638a33). MODE follows gnulib
-// lib/modechange.c (mode_compile, mode_adjust) at
-// 83730551b451b43577531986a5c4300e0166c42f, as mkfifo uses it:
-// mode_adjust (0666, false, umask, changes).
+// Observable behavior of GNU mkfifo (src/mkfifo.c). MODE follows gnulib lib/modechange.c (mode_compile,
+// mode_adjust) as mkfifo uses it: mode_adjust (0666, false, umask, changes).
 //
-// A MODE string is valid iff some well-formed expression renders to it; its
-// result is that expression's Meaning. No parsing algorithm appears here.
+// A MODE string is valid iff some well-formed expression renders to it; its result is that expression's Meaning.
+// No parsing algorithm appears here.
 module MkfifoSpec {
   import BenchIO
-  import BenchWorld
-  import CliTypes
-  import Schema = MkfifoSchema
-  import Utf8 = Utf8Semantics
-  import CliModel
   import C = IOContract
+  import CliText
+  import CliTypes
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened MkfifoSchema
 
   // ===========================================================================
   // MODE: abstract syntax, Render, Meaning
   // ===========================================================================
-
 
   // ---------------------------------------------------------------------------
   // Abstract syntax
@@ -199,7 +195,7 @@ module MkfifoSpec {
   const EXEC_BITS: bv32 := 0x049   // 0111
   const PERMISSION_BITS: bv32 := 0x1FF  // 0777
   const MODE_BITS: bv32 := 0xFFF        // 07777
-  const MKFIFO_BASE_MODE: bv32 := 0x1B6 // 0666 = a=rw
+  const DefaultMode: bv32 := 0x1B6 // 0666 = a=rw
 
   function WhoMask(w: Who): bv32
   {
@@ -297,24 +293,16 @@ module MkfifoSpec {
     else ApplyActions(ApplyAction(cur, umask, who, as_[0]), umask, who, as_[1..])
   }
 
-  lemma ClauseActionsBounded(c: Clause)
-    requires ClauseWellFormed(c)
-    ensures ActionsBounded(c.actions)
-  {
-    forall i | 0 <= i < |c.actions| && c.actions[i].rhs.Octal?
-      ensures OctalValue(c.actions[i].rhs.digits) <= ALLM
-    {
-      assert ActionWellFormed(c.who, c.actions[i], i == |c.actions| - 1);
-    }
-  }
-
   function ApplyClauses(cur: bv32, umask: bv32, cs: seq<Clause>): bv32
     requires forall c :: c in cs ==> ClauseWellFormed(c)
     decreases |cs|
   {
     if |cs| == 0 then cur
     else
-      ClauseActionsBounded(cs[0]);
+      assert cs[0] in cs;
+      assert ClauseWellFormed(cs[0]);
+      assert forall i :: 0 <= i < |cs[0].actions| ==>
+                           ActionWellFormed(cs[0].who, cs[0].actions[i], i == |cs[0].actions| - 1);
       ApplyClauses(ApplyActions(cur, umask, cs[0].who, cs[0].actions), umask, cs[1..])
   }
 
@@ -325,95 +313,14 @@ module MkfifoSpec {
   {
     match e
     case Absolute(ds) => OctalValue(ds) as bv32
-    case Symbolic(cs) => ApplyClauses(MKFIFO_BASE_MODE, umask, cs)
-  }
-
-  // ---------------------------------------------------------------------------
-  // What the specification of mkfifo uses
-  // ---------------------------------------------------------------------------
-
-  ghost predicate ModeDenotes(s: string, umask: bv32, mode: bv32)
-  {
-    exists e :: WellFormed(e) && Render(e) == s && mode == Meaning(e, umask)
-  }
-
-  ghost predicate ModeInvalid(s: string)
-  {
-    forall e :: WellFormed(e) ==> Render(e) != s
-  }
-
-  // GNU rejects a valid MODE whose result has set-ID or sticky bits:
-  // "mode must specify only file permission bits".
-  predicate OnlyPermissionBits(mode: bv32)
-  {
-    mode & !PERMISSION_BITS == 0
+    case Symbolic(cs) => ApplyClauses(DefaultMode, umask, cs)
   }
 
   // ===========================================================================
   // Commands
   // ===========================================================================
 
-  // ---------------------------------------------------------------------------
-  // Command-line parse errors (GNU getopt_long wording)
-  // ---------------------------------------------------------------------------
-
-  // Long options that take no argument, by unique abbreviation.
-  function NoArgLongOptionName(token: string): string
-  {
-    var eq := CliModel.FindChar(token, '=');
-    var name := if eq >= 0 then token[..eq] else token;
-    if |name| > 2 && CliModel.HasPrefix(name, "--") then
-      var abbreviation := name[2..];
-      if CliModel.HasPrefix("help", abbreviation) then "--help"
-      else if CliModel.HasPrefix("version", abbreviation) then "--version"
-      else name
-    else name
-  }
-
-  function TryHelpText(): BenchWorld.Bytes
-  {
-    "Try 'mkfifo --help' for more information.\n"
-  }
-
-  function UnknownShortText(byte: BenchWorld.RawByte): BenchWorld.Bytes
-  {
-    "mkfifo: invalid option -- '" + [byte] + "'\n" + TryHelpText()
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError): BenchWorld.Bytes
-  {
-    var t := err.rawToken;
-    var isLong := |t| > 2 && t[0] == '-' && t[1] == '-';
-    var isShort := |t| > 1 && t[0] == '-' && !isLong;
-    if err.kind == CliTypes.UnknownOption then
-      if isLong then
-        "mkfifo: unrecognized option '" + Utf8.Encode(t) + "'\n" + TryHelpText()
-      else if isShort then
-        UnknownShortText(Utf8.EncodeChar(t[1])[0])
-      else
-        "mkfifo: invalid option\n" + TryHelpText()
-    else if err.kind == CliTypes.MissingValue then
-      if isLong then
-        "mkfifo: option '--mode' requires an argument\n" + TryHelpText()
-      else
-        "mkfifo: option requires an argument -- 'm'\n" + TryHelpText()
-    else if err.kind == CliTypes.UnexpectedValue then
-      "mkfifo: option '" + Utf8.Encode(NoArgLongOptionName(t)) +
-      "' doesn't allow an argument\n" + TryHelpText()
-    else
-      // The declared long options (mode, help, version) share no prefix, so only an
-      // empty name ("--=", "--=x") is ambiguous; GNU then lists every long option.
-      "mkfifo: option '" + Utf8.Encode(t) +
-      "' is ambiguous; possibilities: '--context' '--mode' '--help' '--version'\n" +
-      TryHelpText()
-  }
-
-  // ---------------------------------------------------------------------------
-  // Fixed text
-  // ---------------------------------------------------------------------------
-
-  // TODO: compare byte-for-byte with the pinned GNU binary (_build/coreutils/src/mkfifo --help).
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: mkfifo [OPTION]... NAME...\n"
     + "Create named pipes (FIFOs) with the given NAMEs.\n"
@@ -439,8 +346,7 @@ module MkfifoSpec {
     + "or available locally via: info '(coreutils) mkfifo invocation'\n"
   }
 
-  // TODO: compare with the pinned GNU binary (_build/coreutils/src/mkfifo --version).
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "mkfifo (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -451,198 +357,123 @@ module MkfifoSpec {
     + "Written by David MacKenzie.\n"
   }
 
-  function MissingOperandText(): BenchWorld.Bytes
+  function MissingOperandText(): Bytes
   {
-    "mkfifo: missing operand\nTry 'mkfifo --help' for more information.\n"
+    "mkfifo: missing operand\n" + CliText.TryHelpText("mkfifo")
   }
 
-  function InvalidModeText(): BenchWorld.Bytes
-  {
-    "mkfifo: invalid mode\n"
-  }
+  const InvalidModeText: Bytes := "mkfifo: invalid mode\n"
 
-  function SpecialBitsText(): BenchWorld.Bytes
-  {
-    "mkfifo: mode must specify only file permission bits\n"
-  }
+  const SpecialBitsText: Bytes := "mkfifo: mode must specify only file permission bits\n"
 
-  function CreateFailureText(quoted: BenchWorld.Bytes, reason: string): BenchWorld.Bytes
+  // mkfifo() failed, or the FIFO was made and lchmod() failed.
+  function CannotCreateText(quoted: Bytes, reason: string): Bytes
   {
     "mkfifo: cannot create fifo " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function PermissionFailureText(quoted: BenchWorld.Bytes, reason: string): BenchWorld.Bytes
+  function CannotSetModeText(quoted: Bytes, reason: string): Bytes
   {
     "mkfifo: cannot set permissions of " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  // GNU mkfifo quotes both diagnostics with quoteaf.
-  ghost function CreateFailure(path: string, err: int): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("mkfifo: write error", 1, AtExit)
+
+  // The permission bits that every FIFO gets, or the diagnostic that rejects the MODE of -m.
+  datatype ModeChoice = Accepted(bits: bv32) | Refused(message: Bytes)
+
+  ghost predicate ModeDenotes(text: string, umask: bv32, mode: bv32)
   {
-    CreateFailureText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err))
+    exists e :: WellFormed(e) && Render(e) == text && mode == Meaning(e, umask)
   }
 
-  ghost function PermissionFailure(path: string, err: int): BenchWorld.Bytes
+  // Without -m the bits are a=rw. A valid MODE is refused if it asks for set-ID or sticky bits.
+  ghost predicate Chooses(permissions: CliTypes.OptionalString, umask: bv32, choice: ModeChoice)
   {
-    PermissionFailureText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err))
+    match permissions
+    case None => choice == Accepted(DefaultMode)
+    case Some(text) =>
+      || (choice == Refused(InvalidModeText) && forall e | WellFormed(e) :: Render(e) != text)
+      || exists bits ::
+           ModeDenotes(text, umask, bits) &&
+           choice == if bits & !PERMISSION_BITS == 0 then Accepted(bits) else Refused(SpecialBitsText)
   }
 
-  // ---------------------------------------------------------------------------
-  // MODE decision (made once, before any operand)
-  // ---------------------------------------------------------------------------
-
-  datatype ModePlan =
-    | NoModeOption                 // no -m: create with 0666, no permission change
-    | ExplicitMode(bits: bv32)     // valid MODE within 0777: create, then set bits
-    | RejectInvalidMode            // "invalid mode"
-    | RejectSpecialBits            // "mode must specify only file permission bits"
-
-  ghost predicate ModePlanOf(raw: Schema.MkfifoCmdRaw, umask: bv32, plan: ModePlan)
-  {
-    match raw.mode
-    case None => plan == NoModeOption
-    case Some(s) =>
-      (ModeInvalid(s) && plan == RejectInvalidMode) ||
-      (exists bits :: ModeDenotes(s, umask, bits) &&
-                      plan == (if OnlyPermissionBits(bits) then ExplicitMode(bits) else RejectSpecialBits))
-  }
-
-  // ---------------------------------------------------------------------------
-  // One operand
-  // ---------------------------------------------------------------------------
-
-  datatype OperandOutcome =
+  datatype Outcome =
     | Created
-    | CreateFailed(createErr: int)
-    | PermissionFailed(permErr: int)   // the FIFO exists; its permission change failed
+    | NotCreated(err: int)
+    | ModeNotSet(err: int)  // the FIFO exists
 
-  // Without -m: exactly one creation with 0666. With -m: one creation with the
-  // MODE bits, then, only if it succeeded, one non-following permission change.
-  ghost predicate OperandStep(
-    before: BenchWorld.FileSystem, after: BenchWorld.FileSystem, path: string, plan: ModePlan,
-    now: int, umask: bv32,
-    fsObservations: C.ValidFilesystemObservations,
-    failures: C.ValidNativeFailureObservations,
-    outcome: OperandOutcome)
-    requires plan.NoModeOption? || plan.ExplicitMode?
+  // One operand: mkfifo() with `bits`. With -m it is followed, if it succeeded, by lchmod() to the same bits,
+  // which the umask does not affect.
+  ghost predicate MakesFifo(
+    before: FileSystem, after: FileSystem, path: string, setMode: bool, bits: bv32, now: int, umask: bv32,
+    trusted: C.ValidFilesystemObservations, failures: C.ValidNativeFailureObservations, outcome: Outcome)
   {
-    var createMode := if plan.ExplicitMode? then plan.bits else MKFIFO_BASE_MODE;
-    exists created: BenchWorld.FileSystem, ok: bool, err: int ::
-      C.CreateSpecialNodeSpec(before, now, fsObservations, umask, created,
-                              path, BenchWorld.FifoNode, createMode, 0, 0, ok, err) &&
-      if !ok then
-        after == created && outcome == CreateFailed(err)
-      else if plan.NoModeOption? then
-        after == created && outcome == Created
+    exists made: FileSystem, ok: bool, err: int ::
+      C.CreateSpecialNodeSpec(before, now, trusted, umask, made, path, FifoNode, bits, 0, 0, ok, err) &&
+      if !ok || !setMode then
+        after == made && outcome == if ok then Created else NotCreated(err)
       else
-        exists permOk: bool, permErr: int ::
-          C.SetFileModeSpec(created, now, failures, after, path, false, plan.bits, permOk, permErr) &&
-          outcome == (if permOk then Created else PermissionFailed(permErr))
+        exists changed: bool, modeErr: int ::
+          C.SetFileModeSpec(made, now, failures, after, path, false, bits, changed, modeErr) &&
+          outcome == if changed then Created else ModeNotSet(modeErr)
   }
 
-  ghost function OutcomeDiagnostic(path: string, outcome: OperandOutcome): BenchWorld.Bytes
-  {
-    match outcome
-    case Created => []
-    case CreateFailed(err) => CreateFailure(path, err)
-    case PermissionFailed(err) => PermissionFailure(path, err)
-  }
-
-  // ---------------------------------------------------------------------------
-  // All operands
-  // ---------------------------------------------------------------------------
-
-  ghost predicate OperandResults(
-    paths: seq<string>, plan: ModePlan, states: seq<BenchWorld.FileSystem>, outcomes: seq<OperandOutcome>,
+  // One MakesFifo step for each path, in order: step i takes states[i] to states[i + 1].
+  ghost predicate Creations(
+    paths: seq<string>, states: seq<FileSystem>, outcomes: seq<Outcome>, setMode: bool, bits: bv32,
     now: int, umask: bv32,
-    fsObservations: C.ValidFilesystemObservations,
-    failures: C.ValidNativeFailureObservations)
-    requires plan.NoModeOption? || plan.ExplicitMode?
+    trusted: C.ValidFilesystemObservations, failures: C.ValidNativeFailureObservations)
   {
     |states| == |paths| + 1 && |outcomes| == |paths| &&
-    (forall i | 0 <= i < |paths| ::
-       OperandStep(states[i], states[i + 1], paths[i], plan, now, umask,
-                   fsObservations, failures, outcomes[i]))
+    forall i | 0 <= i < |paths| ::
+      MakesFifo(states[i], states[i + 1], paths[i], setMode, bits, now, umask, trusted, failures, outcomes[i])
   }
 
-  // Cuts partition stderr in operand order, including empty pieces.
-  ghost predicate OrderedDiagnostics(
-    paths: seq<string>, outcomes: seq<OperandOutcome>, diagnostics: BenchWorld.Bytes, cuts: seq<nat>)
+  ghost function OperandPart(path: string, outcome: Outcome): Part
   {
-    |outcomes| == |paths| && |cuts| == |paths| + 1 &&
-    cuts[0] == 0 && cuts[|paths|] == |diagnostics| &&
-    (forall i {:trigger cuts[i]} | 0 <= i < |paths| ::
-       cuts[i] <= cuts[i + 1] <= |diagnostics| &&
-       diagnostics[cuts[i]..cuts[i + 1]] == OutcomeDiagnostic(paths[i], outcomes[i]))
+    match outcome
+    case Created => Out([])
+    case NotCreated(err) =>
+      Diag(CannotCreateText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err)))
+    case ModeNotSet(err) =>
+      Diag(CannotSetModeText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err)))
   }
 
-  // What a fixed MODE decision does to the filesystem and stderr.
-  ghost predicate PlanRun(
-    paths: seq<string>, plan: ModePlan,
-    before: BenchWorld.FileSystem, after: BenchWorld.FileSystem,
-    now: int, umask: bv32,
-    fsObservations: C.ValidFilesystemObservations,
-    failures: C.ValidNativeFailureObservations,
-    diagnostics: BenchWorld.Bytes, runExit: int)
+  ghost function RunReport(paths: seq<string>, outcomes: seq<Outcome>): Report
+    requires |outcomes| == |paths|
   {
-    match plan
-    case RejectInvalidMode =>
-      after == before && diagnostics == InvalidModeText() && runExit == 1
-    case RejectSpecialBits =>
-      after == before && diagnostics == SpecialBitsText() && runExit == 1
-    case _ =>
-      exists states: seq<BenchWorld.FileSystem>, outcomes: seq<OperandOutcome>, cuts: seq<nat> ::
-        OperandResults(paths, plan, states, outcomes, now, umask, fsObservations, failures) &&
-        states[0] == before && states[|paths|] == after &&
-        OrderedDiagnostics(paths, outcomes, diagnostics, cuts) &&
-        runExit == (if forall i | 0 <= i < |paths| :: outcomes[i].Created? then 0 else 1)
+    Report(seq(|paths|, i requires 0 <= i < |paths| => OperandPart(paths[i], outcomes[i])),
+           if forall i | 0 <= i < |outcomes| :: outcomes[i].Created? then 0 else 1)
   }
 
-  // `createUmask` is the umask the native FIFO creation applies; `modeUmask` is
-  // the value GNU reads with umask() to evaluate a symbolic MODE.
-  ghost predicate RunRelation(
-    raw: Schema.MkfifoCmdRaw,
-    before: BenchWorld.FileSystem, after: BenchWorld.FileSystem,
-    now: int, createUmask: bv32, modeUmask: bv32,
-    fsObservations: C.ValidFilesystemObservations,
-    failures: C.ValidNativeFailureObservations,
-    diagnostics: BenchWorld.Bytes, runExit: int)
+  // The file system effect of the run and what it prints. MODE is decided once, before any operand.
+  twostate predicate PreparedSpec(raw: MkfifoCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion
   {
-    exists plan: ModePlan ::
-      ModePlanOf(raw, modeUmask, plan) &&
-      PlanRun(Schema.Operands(raw), plan, before, after, now, createUmask,
-              fsObservations, failures, diagnostics, runExit)
+    if raw.mode.ModeRun? && raw.operands != [] then
+      exists choice: ModeChoice ::
+        Chooses(raw.permissions, old(io.umask()), choice) &&
+        match choice
+        case Refused(message) => io.fs() == old(io.fs()) && report == Rejected(message, 1)
+        case Accepted(bits) =>
+          exists states: seq<FileSystem>, outcomes: seq<Outcome> ::
+            Creations(raw.operands, states, outcomes, raw.permissions.Some?, bits, old(io.now()),
+                      old(io.umask()), old(io.trustedFilesystem()), old(io.trustedNativeFailures())) &&
+            states[0] == old(io.fs()) && states[|raw.operands|] == io.fs() &&
+            report == RunReport(raw.operands, outcomes)
+    else
+      io.fs() == old(io.fs()) &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun => Rejected(MissingOperandText(), 1)
   }
 
-  // ---------------------------------------------------------------------------
-  // Streams and the main specification
-  // ---------------------------------------------------------------------------
-
-  // mkfifo writes nothing to stdout outside help/version. All diagnostics form
-  // one stderr write; a failed stderr write also makes the exit status 1.
-  ghost predicate StderrResult(
-    beforeErr: BenchWorld.Bytes, afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    diagnostics: BenchWorld.Bytes, runExit: int, exit: int)
+  twostate predicate Spec(raw: MkfifoCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.stdoutRegion, io.stderrRegion
   {
-    var errObservation := observations(BenchWorld.StreamWriteStderr(beforeErr, diagnostics));
-    errObservation.StreamWriteResult? &&
-    C.WriteStderrSpec(beforeErr, observations, afterErr, diagnostics,
-                      errObservation.committed, errObservation.err) &&
-    exit == (if runExit == 0 && errObservation.err == 0 then 0 else 1)
-  }
-
-  // Standard output is stated unchanged: mkfifo writes it only for --help and
-  // --version, which are early exits outside this relation.
-  twostate predicate Spec(raw: Schema.MkfifoCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.stdoutRegion, io.stderrRegion,
-          io.nowRegion, io.umaskRegion, io.propsRegion,
-          io.trustedFilesystemRegion, io.trustedNativeFailuresRegion, io.trustedStreamsRegion
-  {
-    io.stdout() == old(io.stdout()) &&
-    exists diagnostics: BenchWorld.Bytes, runExit: int ::
-      RunRelation(raw, old(io.fs()), io.fs(), io.now(), io.umask(), C.GetUmaskResultFields(io.props()),
-                  io.trustedFilesystem(), io.trustedNativeFailures(), diagnostics, runExit) &&
-      StderrResult(old(io.stderr()), io.stderr(), io.trustedStreams(), diagnostics, runExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

@@ -40,7 +40,10 @@ mkfifo
 Implemented: one FIFO per operand in command-line order, `-m MODE`/`--mode=MODE` with octal and
 symbolic modes, `--help` and `--version`.
 
-Not implemented:
+Not implemented. A command line that uses the option below, and has no error that GNU reports
+while it reads the options, creates nothing and ends with status 1 and
+`mkfifo: option '-Z' is not supported by this benchmark`, naming the first such use. This holds
+also without an operand and with a MODE that GNU rejects, both of which GNU checks later.
 
 - `-Z`/`--context[=CTX]`: GNU checks whether SMACK or SELinux is enabled and then calls
   `selabel_open`/`defaultcon`, `setfscreatecon` or `smack_set_label_for_self`

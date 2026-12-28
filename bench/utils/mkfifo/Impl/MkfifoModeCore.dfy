@@ -424,18 +424,29 @@ module MkfifoModeCore {
       var v, _ := OctalUpTo(ds);
       bits := v as bv32;
     case Symbolic(cs) =>
-      bits := S.MKFIFO_BASE_MODE;
+      bits := S.DefaultMode;
       var t := 0;
       while t < |cs|
         invariant 0 <= t <= |cs|
-        invariant S.ApplyClauses(S.MKFIFO_BASE_MODE, umask, cs) == S.ApplyClauses(bits, umask, cs[t..])
+        invariant S.ApplyClauses(S.DefaultMode, umask, cs) == S.ApplyClauses(bits, umask, cs[t..])
       {
         assert cs[t..][1..] == cs[t + 1..];
-        S.ClauseActionsBounded(cs[t]);
+        ClauseActionsBounded(cs[t]);
         bits := ApplyClause(bits, umask, cs[t]);
         t := t + 1;
       }
       assert cs[t..] == [];
+  }
+
+  lemma ClauseActionsBounded(c: S.Clause)
+    requires S.ClauseWellFormed(c)
+    ensures S.ActionsBounded(c.actions)
+  {
+    forall i | 0 <= i < |c.actions| && c.actions[i].rhs.Octal?
+      ensures S.OctalValue(c.actions[i].rhs.digits) <= S.ALLM
+    {
+      assert S.ActionWellFormed(c.who, c.actions[i], i == |c.actions| - 1);
+    }
   }
 
   method ApplyClause(cur: bv32, umask: bv32, c: S.Clause) returns (r: bv32)
