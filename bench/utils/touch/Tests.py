@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -1111,6 +1112,31 @@ def test_dash_operand_updates_stdout_not_file() -> None:
 
         assert not (ref_cwd / "-").exists()
         assert not (bench_cwd / "-").exists()
+
+
+@pytest.mark.parametrize("args", [["-"], ["-a", "-"], ["-m", "-"], ["-h", "-"]])
+def test_dash_operand_with_closed_stdout_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/touch/no-dereference.sh
+    closed_stdout = {
+        "stderr": subprocess.PIPE,
+        "env": parity_env(),
+        "preexec_fn": partial(os.close, 1),
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        reference = subprocess.run(
+            [str(COREUTILS_TOUCH), *args], cwd=tmp_dir, check=False, **closed_stdout
+        )
+        candidate = run_candidate(
+            BENCH_TOUCH_DLL, args, cwd=Path(tmp_dir), check=False, **closed_stdout
+        )
+
+        assert_same_result(
+            (b"", reference.stderr, reference.returncode),
+            (b"", candidate.stderr, candidate.returncode),
+        )
+        assert reference.returncode == 1
+        assert not list(Path(tmp_dir).iterdir())
 
 
 # Ensure `touch -a -` updates only the access time of redirected stdout.

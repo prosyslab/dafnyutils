@@ -172,8 +172,9 @@ Limits: standard output is one buffer without a size limit. GNU writes early whe
 full, so a run with more output can end earlier than the model says. `EBADF` is taken as a closed descriptor;
 a descriptor that is open only for reading gives the same error.
 
-A standard descriptor that is closed when the program starts stays closed, and every call on it fails with
-`EBADF`. The .NET runtime opens its own files on the free numbers; the adapter recognizes them by the
+A standard descriptor that is closed when the program starts stays closed, and every call that reaches it
+fails with `EBADF`, including `SetStdoutTimes` and its variants. A write of no bytes makes no system call, so
+it may succeed. The .NET runtime opens its own files on the free numbers; the adapter recognizes them by the
 close-on-exec flag, which an inherited descriptor never has.
 
 ## Values and observations

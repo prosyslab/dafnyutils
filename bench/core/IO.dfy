@@ -693,7 +693,7 @@ module BenchIO {
       }
     }
 
-    // Writes stderr and reports the committed prefix and any terminal error.
+    // The fstat and lseek answers for the file behind a standard descriptor.
     method {:extern "NativeGetStandardFile"} {:axiom} NativeGetStandardFile(stream: StandardStream)
       returns (file: StandardFile, err: int)
       ensures C.StandardFileSpec(stdin(), stdout(), stderr(), trustedStreams(), stream, file, err)
@@ -711,6 +711,7 @@ module BenchIO {
       }
     }
 
+    // Writes stderr and reports the committed prefix and any terminal error.
     method {:extern "NativeWriteStderr"} {:axiom} NativeWriteStderr(b: Bytes)
       returns (committed: nat, err: int)
       modifies stderrRegion

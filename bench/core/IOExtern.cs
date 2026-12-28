@@ -2388,17 +2388,31 @@ public static partial class IOExtern {
   ) {
     ok = false;
     err = new BigInteger(0);
-    int rc;
-    try {
-      rc = futimens(1, times);
-    } catch (DllNotFoundException) {
-      err = new BigInteger(EIO);
-      return;
-    } catch (EntryPointNotFoundException) {
-      err = new BigInteger(EIO);
+    // Descriptor 1 is not always standard output: the runtime reuses the number
+    // of a closed descriptor, and the native startup library keeps the files of
+    // the utility on other numbers.
+    if (!FindCapability(BigInteger.One, out var capability)) {
+      err = new BigInteger(EBADF);
       return;
     }
-    var nativeErr = rc == 0 ? 0 : Marshal.GetLastPInvokeError();
+    int rc;
+    var nativeErr = 0;
+    lock (capability.Gate) {
+      if (capability.Closed) {
+        err = new BigInteger(EBADF);
+        return;
+      }
+      try {
+        rc = futimens(capability.NativeFd, times);
+      } catch (DllNotFoundException) {
+        err = new BigInteger(EIO);
+        return;
+      } catch (EntryPointNotFoundException) {
+        err = new BigInteger(EIO);
+        return;
+      }
+      if (rc != 0) nativeErr = Marshal.GetLastPInvokeError();
+    }
     if (rc == 0) {
       ok = true;
       return;
