@@ -283,7 +283,9 @@ observation:
   deliver more afterwards, so the later `bytes` are open.
 
 A specification must therefore say which read supplied its output. With several
-operands, thread one `InputState` through them with these four functions.
+operands, thread one `InputState` through them with these four functions. About
+the state that the run leaves, a principal relation states the bytes,
+`io.stdin().bytes`, and not the moment of the next read, so it counts no reads.
 
 `ReadStdin` is a verified Dafny loop over `ReadStdinChunk` calls with a
 64 KiB limit:
