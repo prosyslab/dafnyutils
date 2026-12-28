@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/FoldSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "FoldCore.dfy"
-include "../Spec/FoldSpec.dfy"
 include "../Proof/FoldProof.dfy"
 
 module Fold {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
+  import CliTypes
   import S = FoldSchema
   import Core = FoldCore
-  import ES = FoldSpec
   import Proof = FoldProof
+  import Spec = FoldSpec
 
-  class {:termination false} FoldBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.FoldCmdRaw> {
-    constructor()
-    {
-    }
+  class FoldBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.FoldCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -31,37 +24,23 @@ module Fold {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.FoldCmdRaw)
     {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    method EndsEarly(raw: S.FoldCmdRaw) returns (ends: bool)
     {
-      msg := S.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.FoldCmdRaw>)
-    {
-      var failure := S.PlanParseFailure(err, argv);
-      match failure
-      case FoldRun(raw) =>
-        plan := CliTypes.CliRun(raw);
-      case FoldParseError(error) =>
-        plan := S.PlanError(error);
+      ends := raw.mode.ModeBadWidth?;
     }
 
     method RunCore(raw: S.FoldCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures ES.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

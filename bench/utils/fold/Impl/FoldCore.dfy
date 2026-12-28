@@ -1,934 +1,283 @@
 include "../Spec/FoldSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/FoldSchema.dfy"
+include "../Proof/FoldProof.dfy"
 
 module FoldCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import Schema = FoldSchema
-  import Spec = FoldSpec
+  import C = IOContract
+  import Errnos
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened FoldProof
+  import opened FoldSchema
+  import opened FoldSpec
 
-  function ParseNatFrom(
-    text: string,
-    i: nat,
-    acc: nat
-  ): Schema.NatParse
-    requires i <= |text|
-    decreases |text| - i
+  // The screen line that starts at `start`: it ends before `end`.
+  method NextScreen(raw: FoldCmdRaw, text: Bytes, start: nat, carry: Carry) returns (end: nat, next: Carry)
+    requires start < |text|
+    ensures start < end <= |text|
+    ensures ScreenLine(raw, text[start..], carry, text[start..end], next)
   {
-    if i == |text| then
-      if acc == 0 then Schema.NatErr else Schema.NatOk(acc)
-    else if !Spec.IsDigit(text[i]) then
-      Schema.NatErr
-    else
-      ParseNatFrom(
-        text, i + 1, acc * 10 + Spec.DigitValue(text[i])
-      )
-  } by method {
-    if i == |text| {
-      return if acc == 0 then Schema.NatErr else Schema.NatOk(acc);
-    } else if !Spec.IsDigit(text[i]) {
-      return Schema.NatErr;
-    } else {
-      return ParseNatFrom(
-          text, i + 1, acc * 10 + Spec.DigitValue(text[i])
-        );
+    var j, at := start, Position(0, carry.back);
+    var blankEnd, blankBack := start, carry.back;
+    var folded := false;
+    ghost var lineEnd := start;
+    while lineEnd < |text| && text[lineEnd] != '\n'
+      invariant start <= lineEnd <= |text| && '\n' !in text[start..lineEnd]
+    {
+      assert text[start..lineEnd + 1] == text[start..lineEnd] + [text[lineEnd]];
+      lineEnd := lineEnd + 1;
     }
-  }
-
-  function ParsePositiveNat(text: string): Schema.NatParse
-  {
-    if |text| == 0 then Schema.NatErr else ParseNatFrom(text, 0, 0)
-  } by method {
-    if |text| == 0 {
-      return Schema.NatErr;
-    } else {
-      return ParseNatFrom(text, 0, 0);
-    }
-  }
-
-  function ParseWidthArgs(
-    args: seq<Schema.WidthArg>,
-    width: nat
-  ): Schema.WidthParse
-    requires width > 0
-    ensures !ParseWidthArgs(args, width).hasInvalid ==>
-              ParseWidthArgs(args, width).width > 0
-    decreases |args|
-  {
-    if |args| == 0 then
-      Schema.WidthParse(false, "", -1, width)
-    else
-      match ParsePositiveNat(args[0].text)
-      case NatErr =>
-        Schema.WidthParse(
-          true, args[0].text, args[0].tokenIndex, width
-        )
-      case NatOk(nextWidth) =>
-        if nextWidth == 0 then
-          Schema.WidthParse(
-            true, args[0].text, args[0].tokenIndex, width
-          )
-        else
-          ParseWidthArgs(args[1..], nextWidth)
-  } by method {
-    if |args| == 0 {
-      return Schema.WidthParse(false, "", -1, width);
-    }
-    match ParsePositiveNat(args[0].text)
-    case NatErr =>
-      return Schema.WidthParse(
-          true, args[0].text, args[0].tokenIndex, width
-        );
-    case NatOk(nextWidth) =>
-      if nextWidth == 0 {
-        return Schema.WidthParse(
-            true, args[0].text, args[0].tokenIndex, width
-          );
+    ghost var line := text[start..lineEnd];
+    ghost var rest := text[start..];
+    assert line <= rest && (line == rest || rest[|line|] == '\n');
+    while j < |text| && text[j] != '\n' && !folded
+      invariant start <= j <= lineEnd
+      invariant at == Measure(raw.bytes, text[start..j], carry)
+      invariant Fits(raw, line, carry, j - start)
+      invariant start <= blankEnd <= j
+      invariant blankEnd == start ==> forall i | start <= i < j :: !IsBlank(text[i])
+      invariant blankEnd > start ==>
+                  IsBlank(text[blankEnd - 1]) && (forall i | blankEnd <= i < j :: !IsBlank(text[i])) &&
+                  blankBack == Measure(raw.bytes, line[..blankEnd - start], carry).back
+      invariant folded ==> start < j < lineEnd && !Fits(raw, line, carry, j - start + 1)
+      decreases |text| - j, !folded
+    {
+      var byte := text[j];
+      assert text[start..j + 1][..j - start] == text[start..j];
+      var after := Step(raw.bytes, at, byte, j - start < carry.again);
+      assert after == Measure(raw.bytes, text[start..j + 1], carry);
+      assert line[..j - start + 1] == text[start..j + 1];
+      if j > start && after.column > raw.width {
+        folded := true;
       } else {
-        return ParseWidthArgs(args[1..], nextWidth);
+        at := after;
+        j := j + 1;
+        if IsBlank(byte) {
+          blankEnd, blankBack := j, at.back;
+        }
       }
-  }
-
-  function InputsFromOperands(
-    operands: seq<string>
-  ): seq<Schema.Input>
-    ensures |InputsFromOperands(operands)| == |operands|
-    decreases |operands|
-  {
-    if |operands| == 0 then
-      []
-    else
-      [(if operands[0] == "-"
-        then Schema.Stdin
-        else Schema.File(operands[0]))] +
-      InputsFromOperands(operands[1..])
-  } by method {
-    if |operands| == 0 {
-      return [];
-    } else {
-      var input :=
-        if operands[0] == "-"
-        then Schema.Stdin
-        else Schema.File(operands[0]);
-      return [input] + InputsFromOperands(operands[1..]);
     }
-  }
-
-  function HelpBeforeOther(raw: Schema.FoldCmdRaw): bool
-  {
-    var widthPlan := ParseWidthArgs(raw.widthArgs, 80);
-    raw.seenHelp &&
-    (!raw.seenVersion ||
-     raw.helpTokenIndex <= raw.versionTokenIndex) &&
-    (!widthPlan.hasInvalid ||
-     raw.helpTokenIndex <= widthPlan.invalidTokenIndex)
-  }
-
-  function VersionBeforeInvalid(raw: Schema.FoldCmdRaw): bool
-  {
-    var widthPlan := ParseWidthArgs(raw.widthArgs, 80);
-    raw.seenVersion &&
-    (!widthPlan.hasInvalid ||
-     raw.versionTokenIndex <= widthPlan.invalidTokenIndex)
-  }
-
-  function Command(raw: Schema.FoldCmdRaw): Schema.FoldCmd
-  {
-    var widthPlan := ParseWidthArgs(raw.widthArgs, 80);
-    if HelpBeforeOther(raw) then
-      Schema.FoldCmd(
-        Schema.ModeHelp, 80, "", raw.byteMode, raw.spaceMode, []
-      )
-    else if VersionBeforeInvalid(raw) then
-      Schema.FoldCmd(
-        Schema.ModeVersion, 80, "", raw.byteMode, raw.spaceMode, []
-      )
-    else if widthPlan.hasInvalid then
-      Schema.FoldCmd(
-        Schema.ModeInvalidWidth,
-        80,
-        widthPlan.invalidText,
-        raw.byteMode,
-        raw.spaceMode,
-        []
-      )
-    else
-      var inputs := InputsFromOperands(raw.operands);
-      Schema.FoldCmd(
-        Schema.ModeRun,
-        widthPlan.width,
-        "",
-        raw.byteMode,
-        raw.spaceMode,
-        if |inputs| == 0 then [Schema.Stdin] else inputs
-      )
-  } by method {
-    var widthPlan := ParseWidthArgs(raw.widthArgs, 80);
-    if HelpBeforeOther(raw) {
-      return Schema.FoldCmd(
-          Schema.ModeHelp, 80, "", raw.byteMode, raw.spaceMode, []
-        );
-    } else if VersionBeforeInvalid(raw) {
-      return Schema.FoldCmd(
-          Schema.ModeVersion, 80, "", raw.byteMode, raw.spaceMode, []
-        );
-    } else if widthPlan.hasInvalid {
-      return Schema.FoldCmd(
-          Schema.ModeInvalidWidth,
-          80,
-          widthPlan.invalidText,
-          raw.byteMode,
-          raw.spaceMode,
-          []
-        );
-    } else {
-      var inputs := InputsFromOperands(raw.operands);
-      return Schema.FoldCmd(
-          Schema.ModeRun,
-          widthPlan.width,
-          "",
-          raw.byteMode,
-          raw.spaceMode,
-          if |inputs| == 0 then [Schema.Stdin] else inputs
-        );
-    }
-  }
-
-  twostate predicate PreparedSummary(raw: Schema.FoldCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    var cmd := Command(raw);
-    if cmd.mode == Schema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if cmd.mode == Schema.ModeInvalidWidth then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == [] &&
-      plannedStderr == Spec.InvalidWidthMessage(cmd.invalidWidthValue) &&
-      exit == 1
-    else
-      exists stdoutPart: BenchWorld.Bytes, stderrPart: BenchWorld.Bytes, hadError: bool ::
-        Spec.InputTraceRelation(
-          cmd,
-          old(io.fs()),
-          old(io.stdin()),
-          io.stdin(),
-          stdoutPart,
-          stderrPart,
-          hadError,
-          old(io.trustedStreams())
-        ) &&
-        plannedStdout == stdoutPart &&
-        plannedStderr == stderrPart &&
-        exit == (if hadError then 1 else 0)
-  }
-
-  lemma JoinFragmentsSnoc(
-    fragments: seq<BenchWorld.Bytes>,
-    last: BenchWorld.Bytes
-  )
-    ensures Spec.JoinFragments(fragments + [last]) ==
-            Spec.JoinFragments(fragments) + last
-    decreases |fragments|
-  {
-    if |fragments| > 0 {
-      assert (fragments + [last])[0] == fragments[0];
-      assert (fragments + [last])[1..] == fragments[1..] + [last];
-      JoinFragmentsSnoc(fragments[1..], last);
-    }
-  }
-
-  lemma {:isolate_assertions} ExtendInputPrefixTrace(
-    cmd: Schema.FoldCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    count: nat,
-    postStdin: BenchWorld.Bytes,
-    results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>,
-    hadError: bool,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                stdoutFragment: BenchWorld.Bytes,
-                                stderrFragment: BenchWorld.Bytes,
-                                nextPostStdin: BenchWorld.Bytes,
-                                nextHadError: bool,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires count < |cmd.inputs|
-    requires Spec.InputPrefixTraceRelation(
-               cmd,
-               preFs,
-               preStdin,
-               count,
-               postStdin,
-               results,
-               stdoutFragments,
-               stderrFragments,
-               hadError,
-               preStreams
-             )
-    requires result == Spec.ReadResultAt(cmd, preFs, postStdin, count, preStreams)
-    requires Spec.InputPieceRelation(cmd, cmd.inputs[count], result, stdoutFragment, stderrFragment)
-    requires nextPostStdin == (if cmd.inputs[count].Stdin? then
-                                 IOContract.ObservedReadStdinRemainingFields(postStdin, preStreams) else postStdin)
-    requires nextHadError == (hadError || result.Err?)
-    ensures Spec.InputPrefixTraceRelation(
-              cmd,
-              preFs,
-              preStdin,
-              count + 1,
-              nextPostStdin,
-              results + [result],
-              stdoutFragments + [stdoutFragment],
-              stderrFragments + [stderrFragment],
-              nextHadError,
-              preStreams
-            )
-  {
-    reveal Spec.InputPrefixTraceRelation();
-    var states: seq<BenchWorld.Bytes> :|
-      Spec.InputStateTraceRelation(cmd, preStdin, count, postStdin, results, preStreams, states, preFs);
-    var nextStates := states + [nextPostStdin];
-    forall i: nat | i < count + 1
-      ensures (results + [result])[i] == Spec.ReadResultAt(cmd, preFs, nextStates[i], i, preStreams)
-      ensures nextStates[i + 1] == (if cmd.inputs[i].Stdin? then
-                                      IOContract.ObservedReadStdinRemainingFields(nextStates[i], preStreams) else nextStates[i])
-      ensures Spec.InputPieceRelation(cmd, cmd.inputs[i], (results + [result])[i],
-                                      (stdoutFragments + [stdoutFragment])[i], (stderrFragments + [stderrFragment])[i])
-    {
-      if i < count {
-      } else { assert i == count; }
-    }
-    assert Spec.InputStateTraceRelation(cmd, preStdin, count + 1, nextPostStdin,
-                                        results + [result], preStreams, nextStates, preFs);
-  }
-
-  lemma HasEarlierFileStep(cmd: Schema.FoldCmd, i: nat)
-    requires i < |cmd.inputs|
-    requires cmd.inputs[i].File?
-    ensures Spec.HasEarlierStdin(cmd, i + 1) ==
-            Spec.HasEarlierStdin(cmd, i)
-  {
-    reveal Spec.HasEarlierStdin();
-    if Spec.HasEarlierStdin(cmd, i + 1) {
-      var j :| 0 <= j < i + 1 && cmd.inputs[j] == Schema.Stdin;
-      assert j != i;
-    }
-  }
-
-  method GetHelpText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.HelpText()
-  {
-    out := Spec.HelpText();
-  }
-
-  method GetVersionText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.VersionText()
-  {
-    out := Spec.VersionText();
-  }
-
-  method GetInvalidWidthMessage(value: string) returns (msg: BenchWorld.Bytes)
-    ensures msg == Spec.InvalidWidthMessage(value)
-  {
-    msg := Spec.InvalidWidthMessage(value);
-  }
-
-  method ErrorMessageMethod(path: BenchWorld.Path, err: BenchWorld.IOError) returns (msg: BenchWorld.Bytes)
-    ensures msg == Spec.ErrorMessage(path, err)
-  {
-    msg := Spec.ErrorMessage(path, err);
-  }
-
-  method FittingPrefixMethod(
-    width: nat,
-    byteMode: bool,
-    line: BenchWorld.Bytes
-  ) returns (
-      prefix: BenchWorld.Bytes,
-      lastBlankEnd: nat,
-      ghost columns: seq<nat>
-    )
-    requires width > 0
-    requires |line| > 0
-    ensures 0 < |prefix| <= |line|
-    ensures prefix == line[..|prefix|]
-    ensures Spec.FittingEndRelation(
-              width, byteMode, line, 0, |prefix|
-            )
-    ensures lastBlankEnd <= |prefix|
-    ensures lastBlankEnd == 0 ==>
-              forall i :: 0 <= i < |prefix| ==> !Spec.IsBlank(prefix[i])
-    ensures lastBlankEnd > 0 ==>
-              Spec.IsBlank(prefix[lastBlankEnd - 1]) &&
-              forall i :: lastBlankEnd <= i < |prefix| ==> !Spec.IsBlank(prefix[i])
-  {
-    var end: nat := 0;
-    var column: nat := 0;
-    var scanning := true;
-    lastBlankEnd := 0;
-    columns := [0];
-    reveal Spec.ColumnTraceRelation();
-    while scanning && end < |line|
-      invariant 0 <= end <= |line|
-      invariant |columns| == end + 1
-      invariant columns[0] == 0
-      invariant forall i :: 0 <= i < end ==>
-                              columns[i + 1] ==
-                              Spec.StepColumn(byteMode, line[i], columns[i])
-      invariant column == columns[end]
-      invariant forall i {:trigger columns[i + 1]} ::
-                  1 <= i < end ==> columns[i + 1] <= width
-      invariant lastBlankEnd <= end
-      invariant lastBlankEnd == 0 ==>
-                  forall i :: 0 <= i < end ==> !Spec.IsBlank(line[i])
-      invariant lastBlankEnd > 0 ==>
-                  Spec.IsBlank(line[lastBlankEnd - 1]) &&
-                  forall i :: lastBlankEnd <= i < end ==> !Spec.IsBlank(line[i])
-      invariant !scanning ==>
-                  end > 0 &&
-                  end < |line| &&
-                  Spec.StepColumn(byteMode, line[end], columns[end]) > width
-      decreases |line| - end, if scanning then 1 else 0
-    {
-      var nextColumn := Spec.StepColumn(byteMode, line[end], column);
-      if nextColumn > width && end > 0 {
-        scanning := false;
+    ghost var fit := j - start;
+    assert line == [] || 1 <= fit <= |line|;
+    assert line[..fit] == text[start..j];
+    if folded {
+      assert LongestFit(raw, line, carry, fit);
+      if raw.spaces && blankEnd > start {
+        end, next := blankEnd, Carry(j - blankEnd, blankBack);
+        assert IsBlank(line[blankEnd - start - 1]);
       } else {
-        ghost var previousColumns := columns;
-        var previousEnd := end;
-        columns := columns + [nextColumn];
-        column := nextColumn;
-        end := end + 1;
-        assert forall i :: 0 <= i < end ==>
-                             columns[i + 1] ==
-                             Spec.StepColumn(byteMode, line[i], columns[i]) by {
-          forall i | 0 <= i < end
-            ensures columns[i + 1] ==
-                    Spec.StepColumn(byteMode, line[i], columns[i])
+        end, next := j, Carry(0, at.back);
+        assert raw.spaces ==> !exists i | 0 <= i < fit :: IsBlank(line[i]) by {
+          forall i | 0 <= i < fit && raw.spaces
+            ensures !IsBlank(line[i])
           {
-            if i < previousEnd {
-              assert columns[i] == previousColumns[i];
-              assert columns[i + 1] == previousColumns[i + 1];
-            } else {
-              assert i == previousEnd;
-            }
+            assert line[i] == text[start + i];
           }
         }
-        if Spec.IsBlank(line[previousEnd]) {
-          lastBlankEnd := end;
-        }
       }
-    }
-    prefix := line[..end];
-    reveal Spec.FittingEndRelation();
-    assert Spec.ColumnTraceRelation(byteMode, prefix, 0, columns);
-    assert forall i {:trigger columns[i + 1]} ::
-        1 <= i < |prefix| ==> columns[i + 1] <= width;
-    assert end == |line| ||
-           Spec.StepColumn(byteMode, line[end], columns[end]) > width;
-  }
-
-  method {:isolate_assertions} BreakPrefixMethod(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    line: BenchWorld.Bytes
-  )
-    returns (prefix: BenchWorld.Bytes)
-    requires width > 0
-    requires |line| > 0
-    ensures 0 < |prefix| <= |line|
-    ensures prefix == line[..|prefix|]
-    ensures Spec.BreakPointRelation(
-              width, byteMode, spaceMode, line, 0, |prefix|
-            )
-  {
-    var fit, lastBlankEnd, columns :=
-      FittingPrefixMethod(width, byteMode, line);
-    if spaceMode && |fit| < |line| && lastBlankEnd > 0 {
-      prefix := fit[..lastBlankEnd];
+      assert FirstCount(raw, line, carry, end - start, next.again);
+      assert text[start..end] == line[..end - start];
     } else {
-      prefix := fit;
-    }
-    assert prefix == line[..|prefix|];
-    reveal Spec.BreakPointRelation();
-    if spaceMode && |fit| < |line| && lastBlankEnd > 0 {
-      assert Spec.IsBlank(line[lastBlankEnd - 1]);
-      assert forall j :: 0 <= j < |fit| && Spec.IsBlank(line[j]) ==>
-                           j < lastBlankEnd by {
-        forall j | 0 <= j < |fit| && Spec.IsBlank(line[j])
-          ensures j < lastBlankEnd
-        {
-          if lastBlankEnd <= j {
-            assert !Spec.IsBlank(fit[j]);
-          }
-        }
-      }
-    } else if lastBlankEnd == 0 {
-      assert forall j :: 0 <= j < |fit| ==> !Spec.IsBlank(line[j]) by {
-        forall j | 0 <= j < |fit|
-          ensures !Spec.IsBlank(line[j])
-        {
-          assert fit[j] == line[j];
-        }
+      assert j == lineEnd;
+      end := if j < |text| then j + 1 else j;
+      next := Carry(0, at.back);
+      assert line != [] ==> LongestFit(raw, line, carry, |line|);
+      assert FirstCount(raw, line, carry, |line|, 0);
+      assert line[..|line|] == line;
+      if j < |text| {
+        assert text[start..end] == line + "\n";
+      } else {
+        assert line == rest;
+        assert text[start..end] == line;
       }
     }
   }
 
-  lemma LineOutputFromSegments(width: nat, byteMode: bool, spaceMode: bool,
-                               line: BenchWorld.Bytes, output: BenchWorld.Bytes, segments: seq<BenchWorld.Bytes>)
-    requires Spec.LinePartitionRelation(width, byteMode, spaceMode, line, segments)
-    requires output == Spec.RenderSegments(segments)
-    ensures Spec.LineOutputRelation(width, byteMode, spaceMode, line, output)
+  method FoldText(raw: FoldCmdRaw, text: Bytes, back: nat)
+    returns (output: Bytes, nextBack: nat, ghost screens: seq<Bytes>)
+    ensures ScreenLines(raw, text, back, screens, nextBack) && output == Folded(screens)
   {
     hide *;
-    reveal Spec.LineOutputRelation();
-    assert exists segmentWitness: seq<BenchWorld.Bytes> ::
-        segmentWitness == segments &&
-        Spec.LinePartitionRelation(width, byteMode, spaceMode, line, segmentWitness) &&
-        output == Spec.RenderSegments(segmentWitness);
-  }
-
-  method {:isolate_assertions} FoldLineMethod(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    line: BenchWorld.Bytes
-  )
-    returns (out: BenchWorld.Bytes, ghost segments: seq<BenchWorld.Bytes>)
-    requires width > 0
-    ensures Spec.LinePartitionRelation(width, byteMode, spaceMode, line, segments)
-    ensures out == Spec.RenderSegments(segments)
-    ensures Spec.LineOutputRelation(width, byteMode, spaceMode, line, out)
-    decreases |line|
-  {
-    if |line| == 0 {
-      out := [];
-      segments := [];
-      reveal Spec.LinePartitionRelation();
-      LineOutputFromSegments(width, byteMode, spaceMode, line, out, segments);
-    } else {
-      var prefix := BreakPrefixMethod(width, byteMode, spaceMode, line);
-      if |prefix| == |line| {
-        out := prefix;
-        segments := [prefix];
-        reveal Spec.LinePartitionRelation();
-        assert prefix == line;
-        assert Spec.JoinFragments(segments) == line;
-        assert Spec.BreakPointRelation(width, byteMode, spaceMode,
-                                       Spec.JoinFragments(segments), 0, |prefix|);
-        assert Spec.LinePartitionRelation(width, byteMode, spaceMode, line, segments) by {
-          hide *;
-          reveal Spec.LinePartitionRelation();
-        }
-        LineOutputFromSegments(width, byteMode, spaceMode, line, out, segments);
-      } else {
-        var tail, tailSegments :=
-          FoldLineMethod(width, byteMode, spaceMode, line[|prefix|..]);
-        out := prefix + ['\n'] + tail;
-        segments := [prefix] + tailSegments;
-        reveal Spec.LinePartitionRelation();
-        assert line == prefix + line[|prefix|..];
-        assert line == Spec.JoinFragments(segments);
-        assert forall i :: 0 <= i < |segments| ==>
-                             |segments[i]| > 0 &&
-                             Spec.BreakPointRelation(
-                               width,
-                               byteMode,
-                               spaceMode,
-                               Spec.JoinFragments(segments[i..]),
-                               0,
-                               |segments[i]|
-                             ) by {
-          forall i | 0 <= i < |segments|
-            ensures |segments[i]| > 0 &&
-                    Spec.BreakPointRelation(
-                      width,
-                      byteMode,
-                      spaceMode,
-                      Spec.JoinFragments(segments[i..]),
-                      0,
-                      |segments[i]|
-                    )
-          {
-            if i == 0 {
-              assert Spec.JoinFragments(segments) == line;
-            } else {
-              assert segments[i..] == tailSegments[i - 1..];
-            }
-          }
-        }
-        LineOutputFromSegments(width, byteMode, spaceMode, line, out, segments);
-      }
-    }
-  }
-
-  method EffectiveInputMethod(data: BenchWorld.Bytes)
-    returns (out: BenchWorld.Bytes, ghost end: nat)
-    ensures Spec.EffectivePrefixRelation(data, out, end)
-    decreases |data|
-  {
-    if |data| == 0 {
-      out := [];
-      end := 0;
-    } else if data[0] == '\U{FF}' {
-      out := [];
-      end := 0;
-    } else {
-      var tail, tailEnd := EffectiveInputMethod(data[1..]);
-      out := [data[0]] + tail;
-      end := 1 + tailEnd;
-    }
-    reveal Spec.EffectivePrefixRelation();
-  }
-
-  method {:isolate_assertions} LinesFromMethod(
-    data: BenchWorld.Bytes,
-    current: BenchWorld.Bytes
-  ) returns (
-      records: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      ghost fragments: seq<BenchWorld.Bytes>
-    )
-    requires forall j :: 0 <= j < |current| ==> current[j] != '\n'
-    ensures Spec.RecordPartitionWitnessRelation(
-              current + data, records, terminated, fragments
-            )
-    ensures Spec.RecordPartitionRelation(current + data, records, terminated)
-    decreases |data|
-  {
-    if |data| == 0 {
-      if |current| == 0 {
-        records := [];
-        terminated := [];
-        fragments := [];
-      } else {
-        records := [current];
-        terminated := [false];
-        fragments := [current];
-      }
-      reveal Spec.RecordPartitionWitnessRelation();
-      reveal Spec.RecordPartitionRelation();
-    } else if data[0] == '\n' {
-      var tailRecords, tailTerminated, tailFragments :=
-        LinesFromMethod(data[1..], []);
-      var head := current + ['\n'];
-      records := [current] + tailRecords;
-      terminated := [true] + tailTerminated;
-      fragments := [head] + tailFragments;
-      reveal Spec.RecordPartitionWitnessRelation();
-      assert current + data == head + data[1..];
-      assert Spec.JoinFragments(fragments) ==
-             head + Spec.JoinFragments(tailFragments);
-      assert forall i :: 0 <= i < |records| ==>
-                           fragments[i] ==
-                           records[i] + (if terminated[i] then ['\n'] else []) &&
-                           (forall j :: 0 <= j < |records[i]| ==> records[i][j] != '\n') &&
-                           (i + 1 < |records| ==> terminated[i]) by {
-        forall i | 0 <= i < |records|
-          ensures fragments[i] ==
-                  records[i] + (if terminated[i] then ['\n'] else []) &&
-                  (forall j :: 0 <= j < |records[i]| ==> records[i][j] != '\n') &&
-                  (i + 1 < |records| ==> terminated[i])
-        {
-        }
-      }
-      reveal Spec.RecordPartitionRelation();
-    } else {
-      records, terminated, fragments :=
-        LinesFromMethod(data[1..], current + [data[0]]);
-      assert current + data == (current + [data[0]]) + data[1..];
-    }
-    reveal Spec.RecordPartitionRelation();
-    assert exists candidate: seq<BenchWorld.Bytes> ::
-        Spec.RecordPartitionWitnessRelation(
-          current + data, records, terminated, candidate
-        ) by {
-      assert Spec.RecordPartitionWitnessRelation(
-          current + data, records, terminated, fragments
-        );
-    }
-  }
-
-  method {:isolate_assertions} FoldRecordsMethod(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>
-  ) returns (out: BenchWorld.Bytes, ghost lineOutputs: seq<BenchWorld.Bytes>)
-    requires width > 0
-    requires |records| == |terminated|
-    ensures |lineOutputs| == |records|
-    ensures forall i :: 0 <= i < |records| ==>
-                          Spec.LineOutputRelation(
-                            width, byteMode, spaceMode, records[i], lineOutputs[i]
-                          )
-    ensures out == Spec.RenderRecords(lineOutputs, terminated)
-    decreases |records|
-  {
-    if |records| == 0 {
-      out := [];
-      lineOutputs := [];
-    } else {
-      var head, headSegments :=
-        FoldLineMethod(width, byteMode, spaceMode, records[0]);
-      var tail, tailOutputs := FoldRecordsMethod(
-        width, byteMode, spaceMode, records[1..], terminated[1..]
-      );
-      lineOutputs := [head] + tailOutputs;
-      out := head + (if terminated[0] then ['\n'] else []) + tail;
-      assert forall i :: 0 <= i < |records| ==>
-                           Spec.LineOutputRelation(
-                             width, byteMode, spaceMode, records[i], lineOutputs[i]
-                           ) by {
-        forall i | 0 <= i < |records|
-          ensures Spec.LineOutputRelation(
-                    width, byteMode, spaceMode, records[i], lineOutputs[i]
-                  )
-        {
-        }
-      }
-    }
-  }
-
-  method FoldDataMethod(width: nat, byteMode: bool, spaceMode: bool, data: BenchWorld.Bytes)
-    returns (out: BenchWorld.Bytes)
-    requires width > 0
-    ensures Spec.DataFoldRelation(width, byteMode, spaceMode, data, out)
-  {
-    var effective, effectiveEnd := EffectiveInputMethod(data);
-    var records, terminated, fragments := LinesFromMethod(effective, []);
-    assert [] + effective == effective;
-    assert Spec.RecordPartitionWitnessRelation(
-        effective, records, terminated, fragments
-      );
-    reveal Spec.RecordPartitionRelation();
-    assert exists candidate: seq<BenchWorld.Bytes> ::
-        Spec.RecordPartitionWitnessRelation(
-          effective, records, terminated, candidate
-        ) by {
-      assert Spec.RecordPartitionWitnessRelation(
-          effective, records, terminated, fragments
-        );
-    }
-    var folded, lineOutputs :=
-      FoldRecordsMethod(width, byteMode, spaceMode, records, terminated);
-    out := folded;
-    reveal Spec.DataFoldRelation();
-  }
-
-  method OutputPieceMethod(cmd: Schema.FoldCmd, result: BenchWorld.IOResult<BenchWorld.Bytes>)
-    returns (out: BenchWorld.Bytes)
-    requires cmd.width > 0
-    ensures match result
-            case Ok(data) =>
-              Spec.DataFoldRelation(cmd.width, cmd.byteMode, cmd.spaceMode, data, out)
-            case Err(error) => if error.StreamFailure? then Spec.DataFoldRelation(cmd.width, cmd.byteMode, cmd.spaceMode, error.partial, out) else out == []
-  {
-    match result
-    case Ok(data) =>
-      out := FoldDataMethod(cmd.width, cmd.byteMode, cmd.spaceMode, data);
-    case Err(error) =>
-      if error.StreamFailure? {
-        out := FoldDataMethod(cmd.width, cmd.byteMode, cmd.spaceMode, error.partial);
-      } else { out := []; }
-  }
-
-  method {:isolate_assertions} Prepare(
-    raw: Schema.FoldCmdRaw,
-    io: BenchIO.IO
-  ) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-    modifies io.stdinRegion
-    ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-  {
-    plannedOut := [];
-    plannedErr := [];
-
-    ghost var preFs := io.fs();
-    ghost var preStdin := io.stdin();
-    var cmd := Command(raw);
-    if cmd.mode == Schema.ModeHelp {
-      var help := GetHelpText();
-      plannedOut := plannedOut + help;
-      exit := 0;
-      assert help == Spec.HelpText();
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by { hide *; reveal PreparedSummary(); }
-      return;
-    }
-    if cmd.mode == Schema.ModeVersion {
-      var version := GetVersionText();
-      plannedOut := plannedOut + version;
-      exit := 0;
-      assert version == Spec.VersionText();
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by { hide *; reveal PreparedSummary(); }
-      return;
-    }
-    if cmd.mode == Schema.ModeInvalidWidth {
-      var msg := GetInvalidWidthMessage(cmd.invalidWidthValue);
-      plannedErr := plannedErr + msg;
-      exit := 1;
-      assert msg == Spec.InvalidWidthMessage(cmd.invalidWidthValue);
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by { hide *; reveal PreparedSummary(); }
-      return;
-    }
-
-    assert cmd.width > 0;
-    var hadError := false;
-    var output: BenchWorld.Bytes := [];
-    var errors: BenchWorld.Bytes := [];
-    ghost var results: seq<BenchWorld.IOResult<BenchWorld.Bytes>> := [];
-    ghost var stdoutFragments: seq<BenchWorld.Bytes> := [];
-    ghost var stderrFragments: seq<BenchWorld.Bytes> := [];
-    var i := 0;
-    reveal Spec.InputPrefixTraceRelation();
-    assert Spec.InputStateTraceRelation(cmd, preStdin, 0, io.stdin(), results,
-                                        old(io.trustedStreams()), [preStdin], preFs);
-    while i < |cmd.inputs|
-      invariant 0 <= i <= |cmd.inputs|
-      invariant cmd.width > 0
-      invariant plannedOut == []
-      invariant plannedErr == []
-      invariant Spec.InputPrefixTraceRelation(
-                  cmd,
-                  preFs,
-                  preStdin,
-                  i,
-                  io.stdin(),
-                  results,
-                  stdoutFragments,
-                  stderrFragments,
-                  hadError,
-                  old(io.trustedStreams())
-                )
-      invariant output == Spec.JoinFragments(stdoutFragments)
-      invariant errors == Spec.JoinFragments(stderrFragments)
-      decreases |cmd.inputs| - i
+    var start := 0;
+    var carry := Carry(0, back);
+    output, screens := [], [];
+    ghost var carries := [carry];
+    ghost var closed: Bytes := [];
+    reveal Folded, Concat;
+    while start < |text|
+      invariant 0 <= start <= |text|
+      invariant Concat(screens) == text[..start]
+      invariant |carries| == |screens| + 1 && carries[0] == Carry(0, back) && carries[|screens|] == carry
+      invariant forall i: nat | i < |screens| ::
+                  |Concat(screens[..i])| <= start &&
+                  ScreenLine(raw, text[|Concat(screens[..i])|..], carries[i], screens[i], carries[i + 1])
+      invariant closed == Concat(seq(|screens|, i requires 0 <= i < |screens| => Broken(screens[i])))
+      invariant start < |text| ==> output == closed
+      invariant start == |text| ==> output == Folded(screens)
     {
-      var input := cmd.inputs[i];
-      ghost var beforeStdin := io.stdin();
-      var result: BenchWorld.IOResult<BenchWorld.Bytes>;
-      match input {
+      var end, next := NextScreen(raw, text, start, carry);
+      var screen := text[start..end];
+      FoldedStep(screens, screen);
+      output := output + (if end < |text| then Broken(screen) else screen);
+      closed := closed + Broken(screen);
+      assert (screens + [screen])[..|screens|] == screens;
+      assert Concat(screens + [screen]) == text[..end];
+      forall i: nat | i < |screens + [screen]|
+        ensures |Concat((screens + [screen])[..i])| <= end &&
+                ScreenLine(raw, text[|Concat((screens + [screen])[..i])|..],
+                           (carries + [next])[i], (screens + [screen])[i], (carries + [next])[i + 1])
+      {
+        if i < |screens| {
+          assert (screens + [screen])[..i] == screens[..i];
+        }
+      }
+      screens, carries := screens + [screen], carries + [next];
+      start, carry := end, next;
+    }
+    assert text[..start] == text;
+    nextBack := carry.back;
+    reveal ScreenLines;
+    forall i: nat | i < |screens|
+      ensures ScreenLine(raw, Concat(screens[i..]), carries[i], screens[i], carries[i + 1])
+    {
+      ConcatSplit(screens, i);
+      assert text[|Concat(screens[..i])|..] == Concat(screens[i..]);
+    }
+  }
+
+  method TextBefore(data: Bytes) returns (text: Bytes)
+    ensures TextOf(data, text)
+  {
+    var end := 0;
+    while end < |data| && data[end] != '\U{FF}'
+      invariant 0 <= end <= |data| && '\U{FF}' !in data[..end]
+    {
+      assert data[..end + 1] == data[..end] + [data[end]];
+      end := end + 1;
+    }
+    text := data[..end];
+    assert end == |data| ==> data[..end] == data;
+  }
+
+  method ReadInputs(inputs: seq<Input>, io: BenchIO.IO) returns (results: seq<IOResult<Bytes>>)
+    modifies io.stdinRegion
+    ensures InputsRead(inputs, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), results)
+  {
+    results := [];
+    ghost var states := [io.stdin()];
+    for i := 0 to |inputs|
+      invariant |results| == i && |states| == i + 1
+      invariant states[0] == old(io.stdin()) && states[i] == io.stdin()
+      invariant forall j: nat | j < i ::
+          InputRead(inputs[j], io.fs(), io.trustedStreams(), states[j], states[j + 1], results[j])
+    {
+      var result;
+      match inputs[i] {
         case Stdin => result := io.ReadStdin();
         case File(path) => result := io.ReadFile(path);
       }
-      assert result == Spec.ReadResultAt(cmd, preFs, beforeStdin, i, old(io.trustedStreams()));
-      var piece := OutputPieceMethod(cmd, result);
-      var diagnostic := if result.Err? then
-        Spec.ErrorMessage(if input.Stdin? then "-" else input.path, result.e) else [];
-      var failed := hadError || result.Err?;
-      JoinFragmentsSnoc(stdoutFragments, piece);
-      JoinFragmentsSnoc(stderrFragments, diagnostic);
-      ExtendInputPrefixTrace(cmd, preFs, preStdin, i, beforeStdin,
-                             results, stdoutFragments, stderrFragments, hadError, result, piece, diagnostic,
-                             io.stdin(), failed, old(io.trustedStreams()));
       results := results + [result];
-      stdoutFragments := stdoutFragments + [piece];
-      stderrFragments := stderrFragments + [diagnostic];
-      output := output + piece;
-      errors := errors + diagnostic;
-      hadError := failed;
-      i := i + 1;
+      states := states + [io.stdin()];
     }
-
-    reveal Spec.InputTraceRelation();
-    assert Spec.InputTraceRelation(
-        cmd, preFs, preStdin, io.stdin(), output, errors, hadError,
-        old(io.trustedStreams())
-      );
-    plannedOut := output;
-    plannedErr := errors;
-    exit := if hadError then 1 else 0;
-    assert exists stdoutPart: BenchWorld.Bytes,
-        stderrPart: BenchWorld.Bytes,
-        traceHadError: bool ::
-        Spec.InputTraceRelation(
-          cmd,
-          preFs,
-          preStdin,
-          io.stdin(),
-          stdoutPart,
-          stderrPart,
-          traceHadError,
-          old(io.trustedStreams())
-        ) &&
-        plannedOut == stdoutPart &&
-        plannedErr == stderrPart &&
-        exit == (if traceHadError then 1 else 0) by {
-      assert Spec.InputTraceRelation(
-          cmd, preFs, preStdin, io.stdin(), output, errors, hadError,
-          old(io.trustedStreams())
-        );
-    }
-    assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by { hide *; reveal PreparedSummary(); }
   }
 
-  twostate predicate CoreSummary(raw: Schema.FoldCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+  method Render(
+    raw: FoldCmdRaw, inputs: seq<Input>, results: seq<IOResult<Bytes>>, closing: seq<Part>, io: BenchIO.IO
+  ) returns (report: Report)
+    requires |results| == |inputs|
+    ensures RunReport(raw, inputs, results, closing, report)
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      out, diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
+    hide *;
+    ghost var texts: seq<Bytes> := [];
+    ghost var backs: seq<nat> := [0];
+    var writes: seq<seq<Part>> := [];
+    var back := 0;
+    var failed := false;
+    for i := 0 to |inputs|
+      invariant |texts| == i && |writes| == i && |backs| == i + 1 && backs[0] == 0 && backs[i] == back
+      invariant failed <==> exists j: nat | j < i :: results[j].Err?
+      invariant forall j: nat | j < i ::
+          InputWrite(raw, inputs[j], results[j], backs[j], texts[j], writes[j], backs[j + 1])
+    {
+      var text := TextBefore(C.ReadResultData(results[i]));
+      var output, after, screens := FoldText(raw, text, back);
+      var diagnostic: Bytes := [];
+      if results[i].Err? {
+        failed := true;
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(results[i].e));
+        diagnostic := ReadErrorText(inputs[i], reason);
+      }
+      var write := [Out(output), Diag(diagnostic)];
+      assert InputWrite(raw, inputs[i], results[i], back, text, write, after) by {
+        reveal InputWrite, ErrorReason;
+      }
+      texts, writes, backs := texts + [text], writes + [write], backs + [after];
+      back := after;
+    }
+    report := Report(Concat(writes) + closing, if closing != [] || failed then 1 else 0);
+    assert RunReport(raw, inputs, results, closing, report) by {
+      reveal RunReport;
+    }
   }
 
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
+  // Reads the inputs and builds everything that the run prints.
+  method Prepare(raw: FoldCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide HelpText, VersionText, RunReport;
+    match raw.mode {
+      case ModeHelp => return Printed(HelpText(), 0);
+      case ModeVersion => return Printed(VersionText(), 0);
+      case ModeBadWidth(text) =>
+        return Rejected(BadWidthText(text), 1);
+      case ModeRun =>
+    }
+    var inputs := InputsOf(raw.operands);
+    var stdinFile := io.GetStandardFile(StandardInput);
+    var closing: seq<Part> := [];
+    if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF {
+      var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+      closing := [Diag(CloseInputText(reason))];
+    }
+    assert closing == ClosingWrites(inputs, stdinFile);
+    var results := ReadInputs(inputs, io);
+    report := Render(raw, inputs, results, closing, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.FoldCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: FoldCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
-    } else {
-      exit := normalExit;
-    }
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

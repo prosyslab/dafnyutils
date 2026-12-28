@@ -1,12 +1,19 @@
 """Check fold line wrapping parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -248,6 +256,124 @@ def test_version_exit_successfully_matches_coreutils() -> None:
             run_system_fold(["--version"], cwd),
             run_bench_fold(["--version"], cwd),
         )
+
+
+# A backspace goes back by the width of the last other byte, which is 0 after NUL or at the start.
+@pytest.mark.parametrize(
+    ("data", "width"),
+    [
+        (b"\t\x08xx\n", "9"),
+        (b"aa\x00\x08bb\n", "3"),
+        (b"\x08\x08\x08ab\n", "2"),
+        (b"abc\n\x08\x08xyz\n", "2"),
+        (b"ab\r\rcd\n", "2"),
+    ],
+)
+def test_backspace_and_return_columns_match_coreutils(
+    tmp_path: Path, data: bytes, width: str
+) -> None:
+    # upstream: coreutils/tests/fold/fold.pl
+    build_fold_once_if_needed()
+    assert_fold_parity(["-w", width], tmp_path, input_data=data)
+
+
+# The backspace width stays from one file to the next.
+def test_backspace_width_across_files_matches_coreutils(tmp_path: Path) -> None:
+    build_fold_once_if_needed()
+    (tmp_path / "p").write_bytes(b"a\x00")
+    (tmp_path / "q").write_bytes(b"\t\x08\x08bcdefgh\n")
+    assert_fold_parity(["-w9", "p", "q"], tmp_path)
+
+
+# After a fold at a blank, the moved part is measured again and its high bytes take no column.
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"a " + b"\xbd" * 30 + b"\n",
+        b"a \xed\x95\x9c\xea\xb8\x80 \xed\x95\x9c\xea\xb8\x80 abc\n",
+        b"a \xee\x10\t\t*\x89 \t\x08\x89\xb0\x10 \r\x17\xee*\x00a\x17\x17\x10*\x10\x17\n",
+    ],
+)
+def test_spaces_mode_remeasures_high_bytes_matches_coreutils(tmp_path: Path, data: bytes) -> None:
+    build_fold_once_if_needed()
+    for width in ("5", "8"):
+        assert_fold_parity(["-s", "-w", width], tmp_path, input_data=data)
+
+
+# GNU takes white space and a "+" before the digits of a width and has an upper limit.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "+5",
+        " 5",
+        "\t5",
+        "5 ",
+        "-0",
+        "010",
+        "18446744073709551606",
+        "18446744073709551607",
+        "9" * 23,
+    ],
+)
+def test_width_forms_match_coreutils(tmp_path: Path, value: str) -> None:
+    # upstream: coreutils/tests/fold/fold.pl
+    build_fold_once_if_needed()
+    args = ["-w", value]
+    assert_result_matches_reference(
+        run_system_fold(args, tmp_path, input_data=b"abcdefghij\n"),
+        run_bench_fold(args, tmp_path, input_data=b"abcdefghij\n"),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# The historical digit form takes the rest of its argument.
+@pytest.mark.parametrize("option", ["-s5", "-5s", "-05", "-5x", "-0"])
+def test_historical_width_forms_match_coreutils(tmp_path: Path, option: str) -> None:
+    build_fold_once_if_needed()
+    assert_result_matches_reference(
+        run_system_fold([option], tmp_path, input_data=b"abc def ghi\n"),
+        run_bench_fold([option], tmp_path, input_data=b"abc def ghi\n"),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# A standard input that was never open fails to read and to close.
+@pytest.mark.parametrize("args", [[], ["-"], ["-", "-"], ["a", "-"], ["a"]])
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    build_fold_once_if_needed()
+    (tmp_path / "a").write_bytes(b"ab cd\n")
+    options = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "preexec_fn": partial(os.close, 0),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    expected = subprocess.run(["fold", *args], executable=str(COREUTILS_FOLD), **options)
+    actual = run_candidate(BENCH_FOLD_DLL, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A failed write is reported after the diagnostics, with a reason only if output was still pending.
+@pytest.mark.parametrize(
+    "args", [["--help"], ["a"], ["a", "missing"], ["missing", "a"], ["missing"], ["empty"]]
+)
+def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    build_fold_once_if_needed()
+    (tmp_path / "a").write_bytes(b"abc\n")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_FOLD, BENCH_FOLD_DLL, "fold", args, tmp_path, StdoutFailure.FULL
+    )
 
 
 # The fold CLI schema module verifies independently.

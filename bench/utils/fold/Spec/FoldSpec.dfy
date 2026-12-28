@@ -1,633 +1,240 @@
-include "../../../core/World.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "FoldSchema.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
 include "../../../core/StringEscaping.dfy"
 
 module FoldSpec {
-
-  const InvalidWidthMessageText0: BenchWorld.Bytes := "fold: invalid number of columns: "
-
-  const InvalidWidthMessageText1: BenchWorld.Bytes := ": Numerical result out of range\n"
-
-  const InvalidWidthMessageText2: BenchWorld.Bytes := "\n"
-
-  const ErrorMessageText0: BenchWorld.Bytes := "fold: "
-
-  const ErrorMessageText1: BenchWorld.Bytes := ": "
-
-  const ErrorMessageText2: BenchWorld.Bytes := "\n"
-
-  const StreamWriteErrorMessageText0: BenchWorld.Bytes := "fold: write error: "
-
-  const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
+  import C = IOContract
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import Schema = FoldSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened FoldSchema
 
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
-    "Usage: fold [OPTION]... [FILE]...\n"
-    + "Wrap input lines in each FILE, writing to standard output.\n"
-    + "\n"
-    + "With no FILE, or when FILE is -, read standard input.\n"
-    + "\n"
-    + "Mandatory arguments to long options are mandatory for short options too.\n"
-    + "  -b, --bytes\n"
-    + "         count bytes rather than columns\n"
-    + "  -c, --characters\n"
-    + "         count characters rather than columns\n"
-    + "  -s, --spaces\n"
-    + "         break after blanks, or in words greater than WIDTH\n"
-    + "  -w, --width=WIDTH\n"
-    + "         use WIDTH columns instead of 80\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/fold>\n"
-    + "or available locally via: info '(coreutils) fold invocation'\n"
+    @"Usage: fold [OPTION]... [FILE]...
+Wrap input lines in each FILE, writing to standard output.
+
+With no FILE, or when FILE is -, read standard input.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -b, --bytes
+         count bytes rather than columns
+  -c, --characters
+         count characters rather than columns
+  -s, --spaces
+         break after blanks, or in words greater than WIDTH
+  -w, --width=WIDTH
+         use WIDTH columns instead of 80
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/fold>
+or available locally via: info '(coreutils) fold invocation'
+"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
-    "fold (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by David MacKenzie.\n"
+    @"fold (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by David MacKenzie.
+"
   }
 
-  function InvalidWidthMessage(value: string): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("fold: write error", 1, AtExit)
+
+  function BadWidthText(text: string): Bytes
   {
-    InvalidWidthMessageText0 + SE.SpecLocaleQuoteBytes(Utf8.Encode(value)) +
-    (if AllDigits(value) then InvalidWidthMessageText1 else InvalidWidthMessageText2)
+    "fold: invalid number of columns: " + StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(text)) +
+    (if WidthValue(text).OutOfRange? then ": Numerical result out of range\n" else "\n")
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  function ReadErrorText(input: Input, reason: string): Bytes
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    "fold: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(if input.Stdin? then "-" else input.path)) + ": " +
+    Utf8.Encode(reason) + "\n"
   }
 
-  function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  function CloseInputText(reason: string): Bytes
   {
-    ErrorMessageText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-    ErrorMessageText1 + Utf8.Encode(ErrnoText(err)) + ErrorMessageText2
+    "fold: -: " + Utf8.Encode(reason) + "\n"
   }
 
-  function AllDigits(text: string): bool
-    decreases |text|
+  // GNU takes the byte 0xff for the end of an input: `text` is what comes before the first one.
+  predicate TextOf(data: Bytes, text: Bytes)
   {
-    |text| > 0 &&
-    '0' <= text[0] <= '9' &&
-    (|text| == 1 || AllDigits(text[1..]))
+    text <= data && '\U{FF}' !in text && (text == data || data[|text|] == '\U{FF}')
   }
 
-  function IsDigit(ch: char): bool
+  predicate IsBlank(byte: RawByte)
   {
-    '0' <= ch <= '9'
+    byte == ' ' || byte == '\t'
   }
 
-  function DigitValue(ch: char): nat
-    requires IsDigit(ch)
+  // What a screen line takes over from the one before it: GNU measures its first `again` bytes a second time, and
+  // a backspace goes back `back` columns until a byte sets that width anew.
+  datatype Carry = Carry(again: nat, back: nat)
+
+  // The column, and the width that a backspace goes back: that of the last byte other than a backspace, a
+  // carriage return, a tab or a newline, also from an earlier line or input.
+  datatype Position = Position(column: nat, back: nat)
+
+  // NUL takes no column. Neither does a byte of 0x80 or above that GNU measures again after a fold at a blank.
+  // With -b every byte takes one column.
+  function Step(bytes: bool, from: Position, byte: RawByte, again: bool): Position
   {
-    ((ch as int) - ('0' as int)) as nat
+    if bytes then from.(column := from.column + 1)
+    else if byte == '\U{8}' then from.(column := if from.column <= from.back then 0 else from.column - from.back)
+    else if byte == '\r' then from.(column := 0)
+    else if byte == '\t' then from.(column := from.column + 8 - from.column % 8)
+    else if byte == '\0' || (again && '\U{80}' <= byte) then from.(back := 0)
+    else Position(from.column + 1, 1)
   }
 
-  // Unlike `AllDigits` above, this predicate permits an empty string, which
-  // supports proofs that recurse over prefixes.
-  predicate EveryDigit(text: string)
+  // The position after printing `text` from the left margin.
+  ghost function Measure(bytes: bool, text: Bytes, carry: Carry): Position
   {
-    forall k :: 0 <= k < |text| ==> IsDigit(text[k])
-  }
-
-  function DecimalValue(digits: string): nat
-    requires EveryDigit(digits)
-    decreases |digits|
-  {
-    if |digits| == 0 then
-      0
+    if text == [] then Position(0, carry.back)
     else
-      DecimalValue(digits[..|digits| - 1]) * 10 +
-      DigitValue(digits[|digits| - 1])
+      var last := |text| - 1;
+      Step(bytes, Measure(bytes, text[..last], carry), text[last], last < carry.again)
   }
 
-  ghost predicate PositiveNatRelation(
-    text: string,
-    result: Schema.NatParse
-  )
+  // The first `count` bytes of `line` fit on one screen line. GNU keeps a first byte that is too wide by itself.
+  ghost predicate Fits(raw: FoldCmdRaw, line: Bytes, carry: Carry, count: nat)
+    requires count <= |line|
   {
-    if EveryDigit(text) && |text| > 0 && DecimalValue(text) != 0 then
-      result == Schema.NatOk(DecimalValue(text))
+    forall j: nat | 2 <= j <= count :: Measure(raw.bytes, line[..j], carry).column <= raw.width
+  }
+
+  // `fit` is the length of the longest start of `line` that fits.
+  ghost predicate LongestFit(raw: FoldCmdRaw, line: Bytes, carry: Carry, fit: nat)
+  {
+    1 <= fit <= |line| && Fits(raw, line, carry, fit) && (fit == |line| || !Fits(raw, line, carry, fit + 1))
+  }
+
+  // The first screen line takes `count` bytes of the input line `line`. With -s, a line that has to be folded is
+  // folded after the last blank that fits, if there is one, and the `again` bytes that fit behind that blank are
+  // measured again.
+  ghost predicate FirstCount(raw: FoldCmdRaw, line: Bytes, carry: Carry, count: nat, again: nat)
+  {
+    if line == [] then count == 0 && again == 0
     else
-      result == Schema.NatErr
+      exists fit: nat ::
+        LongestFit(raw, line, carry, fit) &&
+        if fit < |line| && raw.spaces && (exists i | 0 <= i < fit :: IsBlank(line[i]))
+        then
+          0 < count <= fit && again == fit - count && IsBlank(line[count - 1]) &&
+          (forall i | count <= i < fit :: !IsBlank(line[i]))
+        else count == fit && again == 0
   }
 
-  ghost predicate WidthArgsRelation(
-    args: seq<Schema.WidthArg>,
-    width: nat,
-    result: Schema.WidthParse
-  )
-    requires width > 0
-    decreases |args|
+  // `screen` is the first screen line of `rest`. It holds the newline of the input line if it ends that line.
+  ghost predicate ScreenLine(raw: FoldCmdRaw, rest: Bytes, carry: Carry, screen: Bytes, next: Carry)
   {
-    if |args| == 0 then
-      result == Schema.WidthParse(false, "", -1, width)
+    screen != [] &&
+    exists line: Bytes, count: nat ::
+      line <= rest && '\n' !in line && (line == rest || rest[|line|] == '\n') &&
+      FirstCount(raw, line, carry, count, next.again) && count <= |line| &&
+      next.back == Measure(raw.bytes, line[..count], carry).back &&
+      screen == if count == |line| && line != rest then line + "\n" else line[..count]
+  }
+
+  // `screens` cuts `text` into screen lines. `back` and `end` are the backspace widths before and after the text.
+  ghost predicate ScreenLines(raw: FoldCmdRaw, text: Bytes, back: nat, screens: seq<Bytes>, end: nat)
+  {
+    Concat(screens) == text &&
+    exists carries: seq<Carry> ::
+      |carries| == |screens| + 1 && carries[0] == Carry(0, back) && carries[|screens|].back == end &&
+      forall i: nat | i < |screens| :: ScreenLine(raw, Concat(screens[i..]), carries[i], screens[i], carries[i + 1])
+  }
+
+  // A screen line that does not end an input line is followed by a newline, unless the input ends there.
+  function Broken(screen: Bytes): Bytes
+  {
+    if screen != [] && screen[|screen| - 1] == '\n' then screen else screen + "\n"
+  }
+
+  ghost function Folded(screens: seq<Bytes>): Bytes
+  {
+    if screens == [] then []
     else
-      exists parsed: Schema.NatParse ::
-        PositiveNatRelation(args[0].text, parsed) &&
-        match parsed
-        case NatErr =>
-          result == Schema.WidthParse(
-            true, args[0].text, args[0].tokenIndex, width
-          )
-        case NatOk(nextWidth) =>
-          if nextWidth == 0 then
-            result == Schema.WidthParse(
-              true, args[0].text, args[0].tokenIndex, width
-            )
-          else
-            WidthArgsRelation(args[1..], nextWidth, result)
+      var last := |screens| - 1;
+      Concat(seq(last, i requires 0 <= i < last => Broken(screens[i]))) + screens[last]
   }
 
-  ghost predicate InputsRelation(
-    operands: seq<string>,
-    inputs: seq<Schema.Input>
+  // What GNU writes for one input with the text `text`: the folded text, then the diagnostic of a failed read.
+  ghost predicate InputWrite(
+    raw: FoldCmdRaw, input: Input, result: IOResult<Bytes>, back: nat, text: Bytes, write: seq<Part>, end: nat
   )
   {
-    if |operands| == 0 then
-      inputs == [Schema.Stdin]
-    else
-      |inputs| == |operands| &&
-      forall i: nat :: i < |operands| ==>
-                         inputs[i] ==
-                         (if operands[i] == "-"
-                          then Schema.Stdin
-                          else Schema.File(operands[i]))
+    TextOf(C.ReadResultData(result), text) &&
+    exists screens: seq<Bytes> ::
+      ScreenLines(raw, text, back, screens, end) &&
+      write == [Out(Folded(screens)),
+                Diag(if result.Err? then ReadErrorText(input, ErrorReason(result.e)) else [])]
   }
 
-  ghost predicate CommandRelation(
-    raw: Schema.FoldCmdRaw,
-    cmd: Schema.FoldCmd
+  ghost predicate RunReport(
+    raw: FoldCmdRaw, inputs: seq<Input>, results: seq<IOResult<Bytes>>, closing: seq<Part>, report: Report
   )
+    requires |results| == |inputs|
   {
-    exists widthPlan: Schema.WidthParse ::
-      WidthArgsRelation(raw.widthArgs, 80, widthPlan) &&
-      if raw.seenHelp &&
-         (!raw.seenVersion ||
-          raw.helpTokenIndex <= raw.versionTokenIndex) &&
-         (!widthPlan.hasInvalid ||
-          raw.helpTokenIndex <= widthPlan.invalidTokenIndex) then
-        cmd == Schema.FoldCmd(
-          Schema.ModeHelp, 80, "", raw.byteMode, raw.spaceMode, []
-        )
-      else if raw.seenVersion &&
-              (!widthPlan.hasInvalid ||
-               raw.versionTokenIndex <= widthPlan.invalidTokenIndex) then
-        cmd == Schema.FoldCmd(
-          Schema.ModeVersion, 80, "", raw.byteMode, raw.spaceMode, []
-        )
-      else if widthPlan.hasInvalid then
-        cmd == Schema.FoldCmd(
-          Schema.ModeInvalidWidth,
-          80,
-          widthPlan.invalidText,
-          raw.byteMode,
-          raw.spaceMode,
-          []
-        )
-      else
-        exists inputs: seq<Schema.Input> ::
-          InputsRelation(raw.operands, inputs) &&
-          cmd == Schema.FoldCmd(
-            Schema.ModeRun,
-            widthPlan.width,
-            "",
-            raw.byteMode,
-            raw.spaceMode,
-            inputs
-          )
+    exists texts: seq<Bytes>, writes: seq<seq<Part>>, backs: seq<nat> ::
+      |texts| == |inputs| && |writes| == |inputs| && |backs| == |inputs| + 1 && backs[0] == 0 &&
+      (forall i: nat | i < |inputs| ::
+         InputWrite(raw, inputs[i], results[i], backs[i], texts[i], writes[i], backs[i + 1])) &&
+      report == Report(Concat(writes) + closing,
+                       if closing != [] || exists i: nat | i < |results| :: results[i].Err? then 1 else 0)
   }
 
-  function StepColumn(byteMode: bool, ch: char, column: nat): nat
+  // GNU closes standard input at the end of a run that read it.
+  ghost function ClosingWrites(inputs: seq<Input>, stdinFile: IOResult<StandardFile>): seq<Part>
   {
-    if byteMode then
-      column + 1
-    else if ch == '\U{0}' then
-      column
-    else if ch == '\U{8}' then
-      if column == 0 then 0 else column - 1
-    else if ch == '\r' then
-      0
-    else if ch == '\t' then
-      column + (8 - column % 8)
-    else
-      column + 1
+    if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF
+    then [Diag(CloseInputText(C.CLocaleErrnoTextResult(Errnos.EBADF)))]
+    else []
   }
 
-  // Formal specification gap: this relation intentionally models LC_ALL=C
-  // column widths. Multibyte display widths and zero-width combining characters
-  // are excluded; -b/--bytes switches to byte counts. The vendored GNU fold
-  // scanner treats byte 0xff as end-of-input, so bytes after it are ignored.
-  function JoinFragments(fragments: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    decreases |fragments|
-  {
-    if |fragments| == 0 then [] else fragments[0] + JoinFragments(fragments[1..])
-  }
-
-  function RenderSegments(segments: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    decreases |segments|
-  {
-    if |segments| == 0 then
-      []
-    else
-      segments[0] +
-      (if |segments| == 1 then [] else ['\n'] + RenderSegments(segments[1..]))
-  }
-
-  function RenderRecords(
-    lineOutputs: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>
-  ): BenchWorld.Bytes
-    requires |lineOutputs| == |terminated|
-    decreases |lineOutputs|
-  {
-    if |lineOutputs| == 0 then
-      []
-    else
-      lineOutputs[0] + (if terminated[0] then ['\n'] else []) +
-      RenderRecords(lineOutputs[1..], terminated[1..])
-  }
-
-  ghost predicate EffectivePrefixRelation(
-    data: BenchWorld.Bytes,
-    effective: BenchWorld.Bytes,
-    end: nat
-  )
-  {
-    end <= |data| &&
-    effective == data[..end] &&
-    '\U{FF}' !in data[..end] &&
-    (end == |data| || data[end] == '\U{FF}')
-  }
-
-  ghost predicate RecordPartitionWitnessRelation(
-    data: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    fragments: seq<BenchWorld.Bytes>
-  )
-  {
-    |records| == |terminated| == |fragments| &&
-    (|data| == 0) == (|records| == 0) &&
-    (forall i :: 0 <= i < |records| ==>
-                   fragments[i] ==
-                   records[i] + (if terminated[i] then ['\n'] else []) &&
-                   '\n' !in records[i] &&
-                   (i + 1 < |records| ==> terminated[i])) &&
-    data == JoinFragments(fragments)
-  }
-
-  ghost predicate RecordPartitionRelation(
-    data: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>
-  )
-  {
-    exists fragments: seq<BenchWorld.Bytes> ::
-      RecordPartitionWitnessRelation(data, records, terminated, fragments)
-  }
-
-  ghost predicate ColumnTraceRelation(
-    byteMode: bool,
-    data: BenchWorld.Bytes,
-    initialColumn: nat,
-    columns: seq<nat>
-  )
-  {
-    |columns| == |data| + 1 &&
-    columns[0] == initialColumn &&
-    forall i :: 0 <= i < |data| ==>
-                  columns[i + 1] == StepColumn(byteMode, data[i], columns[i])
-  }
-
-  ghost predicate FittingEndRelation(
-    width: nat,
-    byteMode: bool,
-    line: BenchWorld.Bytes,
-    start: nat,
-    fitEnd: nat
-  )
-  {
-    width > 0 &&
-    start < fitEnd <= |line| &&
-    exists columns: seq<nat> ::
-      ColumnTraceRelation(byteMode, line[start..fitEnd], 0, columns) &&
-      (forall i {:trigger columns[i + 1]} ::
-         1 <= i < |line[start..fitEnd]| ==> columns[i + 1] <= width) &&
-      (fitEnd == |line| ||
-       StepColumn(byteMode, line[fitEnd], columns[|columns| - 1]) > width)
-  }
-
-  ghost predicate BreakPointRelation(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    line: BenchWorld.Bytes,
-    start: nat,
-    end: nat
-  )
-  {
-    start < end <= |line| &&
-    exists fitEnd: nat ::
-      end <= fitEnd <= |line| &&
-      FittingEndRelation(width, byteMode, line, start, fitEnd) &&
-      if spaceMode && fitEnd < |line| &&
-         exists j :: start <= j < fitEnd && IsBlank(line[j])
-      then
-        IsBlank(line[end - 1]) &&
-        forall j :: start <= j < fitEnd && IsBlank(line[j]) ==> j < end
-      else
-        end == fitEnd
-  }
-
-  ghost predicate LinePartitionRelation(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    line: BenchWorld.Bytes,
-    segments: seq<BenchWorld.Bytes>
-  )
-  {
-    (|line| == 0) == (|segments| == 0) &&
-    line == JoinFragments(segments) &&
-    forall i :: 0 <= i < |segments| ==>
-                  |segments[i]| > 0 &&
-                  BreakPointRelation(
-                    width,
-                    byteMode,
-                    spaceMode,
-                    JoinFragments(segments[i..]),
-                    0,
-                    |segments[i]|
-                  )
-  }
-
-  ghost predicate LineOutputRelation(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    line: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists segments: seq<BenchWorld.Bytes> ::
-      LinePartitionRelation(width, byteMode, spaceMode, line, segments) &&
-      output == RenderSegments(segments)
-  }
-
-  ghost predicate DataFoldRelation(
-    width: nat,
-    byteMode: bool,
-    spaceMode: bool,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists effectiveEnd: nat,
-      records: seq<BenchWorld.Bytes>, terminated: seq<bool>,
-      lineOutputs: seq<BenchWorld.Bytes> ::
-      effectiveEnd <= |data| &&
-      EffectivePrefixRelation(data, data[..effectiveEnd], effectiveEnd) &&
-      RecordPartitionRelation(data[..effectiveEnd], records, terminated) &&
-      |lineOutputs| == |records| &&
-      (forall i :: 0 <= i < |records| ==>
-                     LineOutputRelation(width, byteMode, spaceMode, records[i], lineOutputs[i])) &&
-      output == RenderRecords(lineOutputs, terminated)
-  }
-
-  predicate HasEarlierStdin(cmd: Schema.FoldCmd, i: nat)
-    requires i <= |cmd.inputs|
-  {
-    Schema.Stdin in cmd.inputs[..i]
-  }
-
-  ghost function ReadResultAt(
-    cmd: Schema.FoldCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    i: nat,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
-    requires i < |cmd.inputs|
-  {
-    match cmd.inputs[i]
-    case Stdin =>
-      IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-    case File(path) =>
-      IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
-  }
-
-  ghost predicate InputTraceRelation(
-    cmd: Schema.FoldCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    postStdin: BenchWorld.Bytes,
-    stdoutPart: BenchWorld.Bytes,
-    stderrPart: BenchWorld.Bytes,
-    hadError: bool,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    exists results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-      stdoutFragments: seq<BenchWorld.Bytes>,
-      stderrFragments: seq<BenchWorld.Bytes> ::
-      InputPrefixTraceRelation(
-        cmd,
-        preFs,
-        preStdin,
-        |cmd.inputs|,
-        postStdin,
-        results,
-        stdoutFragments,
-        stderrFragments,
-        hadError,
-        preStreams
-      ) &&
-      stdoutPart == JoinFragments(stdoutFragments) &&
-      stderrPart == JoinFragments(stderrFragments)
-  }
-
-  ghost predicate InputPieceRelation(cmd: Schema.FoldCmd, input: Schema.Input,
-                                     result: BenchWorld.IOResult<BenchWorld.Bytes>, out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes)
-  {
-    match result
-    case Ok(data) => DataFoldRelation(cmd.width, cmd.byteMode, cmd.spaceMode, data, out) && diagnostics == []
-    case Err(error) =>
-      (if error.StreamFailure? then DataFoldRelation(cmd.width, cmd.byteMode, cmd.spaceMode, error.partial, out)
-       else out == []) &&
-      diagnostics == ErrorMessage(if input.Stdin? then "-" else input.path, error)
-  }
-
-  ghost predicate InputStateTraceRelation(cmd: Schema.FoldCmd, before: BenchWorld.Bytes,
-                                          count: nat, after: BenchWorld.Bytes, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-                                          observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-                                          states: seq<BenchWorld.Bytes>, preFs: BenchWorld.FileSystem)
-  {
-    count <= |cmd.inputs| && |results| == count && |states| == count + 1 &&
-    states[0] == before && states[count] == after &&
-    forall i: nat | i < count ::
-      results[i] == ReadResultAt(cmd, preFs, states[i], i, observations) &&
-      states[i + 1] == (if cmd.inputs[i].Stdin? then
-                          IOContract.ObservedReadStdinRemainingFields(states[i], observations) else states[i])
-  }
-
-  ghost predicate InputPrefixTraceRelation(
-    cmd: Schema.FoldCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    count: nat,
-    postStdin: BenchWorld.Bytes,
-    results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>,
-    hadError: bool,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    count <= |cmd.inputs| &&
-    |results| == |stdoutFragments| == |stderrFragments| == count &&
-    (exists states: seq<BenchWorld.Bytes> ::
-       InputStateTraceRelation(cmd, preStdin, count, postStdin, results, preStreams, states, preFs)) &&
-    (forall i: nat | i < count ::
-       InputPieceRelation(cmd, cmd.inputs[i], results[i], stdoutFragments[i], stderrFragments[i])) &&
-    hadError == (exists i: nat :: i < count && results[i].Err?)
-  }
-
-  function IsBlank(ch: char): bool
-  {
-    ch == ' ' || ch == '\t'
-  }
-
-  twostate predicate PreparedSpec(raw: Schema.FoldCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  twostate predicate PreparedSpec(raw: FoldCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    exists cmd: Schema.FoldCmd ::
-      CommandRelation(raw, cmd) &&
-      if cmd.mode == Schema.ModeHelp then
-        io.stdin() == old(io.stdin()) &&
-        plannedStdout == HelpText() &&
-        plannedStderr == [] &&
-        exit == 0
-      else if cmd.mode == Schema.ModeVersion then
-        io.stdin() == old(io.stdin()) &&
-        plannedStdout == VersionText() &&
-        plannedStderr == [] &&
-        exit == 0
-      else if cmd.mode == Schema.ModeInvalidWidth then
-        io.stdin() == old(io.stdin()) &&
-        plannedStdout == [] &&
-        plannedStderr ==
-        InvalidWidthMessage(cmd.invalidWidthValue) &&
-        exit == 1
-      else
-        exists stdoutPart: BenchWorld.Bytes,
-          stderrPart: BenchWorld.Bytes,
-          hadError: bool ::
-          InputTraceRelation(
-            cmd,
-            old(io.fs()),
-            old(io.stdin()),
-            io.stdin(),
-            stdoutPart,
-            stderrPart,
-            hadError,
-            old(io.trustedStreams())
-          ) &&
-          plannedStdout == stdoutPart &&
-          plannedStderr == stderrPart &&
-          exit == (if hadError then 1 else 0)
-  }
-
-  function Emits(raw: Schema.FoldCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessageText0 + message + StreamWriteErrorMessageText1)
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.FoldCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    if !raw.mode.ModeRun? then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeBadWidth(text) => Rejected(BadWidthText(text), 1)
     else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
+      var inputs := InputsOf(raw.operands);
+      var stdinFile := C.ObservedStandardFileResultFields(
+                         old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+      exists results: seq<IOResult<Bytes>>, after: InputState ::
+        InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
+        io.stdin().bytes == after.bytes &&
+        RunReport(raw, inputs, results, ClosingWrites(inputs, stdinFile), report)
   }
 
-  twostate predicate Spec(raw: Schema.FoldCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: FoldCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   out, diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

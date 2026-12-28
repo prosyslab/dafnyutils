@@ -1,228 +1,44 @@
-include "../../../core/World.dfy"
-include "../Spec/FoldSchema.dfy"
-include "../Impl/FoldCore.dfy"
 include "../Spec/FoldSpec.dfy"
 
 module FoldProof {
   import BenchIO
-  import BenchWorld
-  import Core = FoldCore
-  import Spec = FoldSpec
-  import Schema = FoldSchema
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened FoldSchema
+  import opened FoldSpec
 
-  // Core folds left with an accumulator while `Spec.DecimalValue` peels the
-  // last digit, so the bridge needs positional weights. They belong here.
-  ghost function Pow10(power: nat): nat
-    decreases power
+  lemma ConcatSplit<T>(pieces: seq<seq<T>>, i: nat)
+    requires i <= |pieces|
+    ensures Concat(pieces) == Concat(pieces[..i]) + Concat(pieces[i..])
+    decreases |pieces|
   {
-    if power == 0 then 1 else 10 * Pow10(power - 1)
-  }
-
-  lemma {:induction false} DecimalFrontPeel(digits: string)
-    requires Spec.EveryDigit(digits)
-    requires |digits| > 0
-    ensures Spec.DecimalValue(digits) ==
-            Spec.DigitValue(digits[0]) * Pow10(|digits| - 1) +
-            Spec.DecimalValue(digits[1..])
-    decreases |digits|
-  {
-    if |digits| == 1 {
-      assert digits[..0] == [];
-      assert digits[1..] == [];
+    if i == |pieces| {
+      assert pieces[..i] == pieces;
     } else {
-      var front := digits[..|digits| - 1];
-      assert front[0] == digits[0];
-      DecimalFrontPeel(front);
-      assert front[1..] == digits[1..|digits| - 1];
-      var tail := digits[1..];
-      assert tail[..|tail| - 1] == digits[1..|digits| - 1];
-      assert tail[|tail| - 1] == digits[|digits| - 1];
-      assert Pow10(|digits| - 1) == 10 * Pow10(|digits| - 2);
+      var last := |pieces| - 1;
+      ConcatSplit(pieces[..last], i);
+      assert pieces[..last][..i] == pieces[..i];
+      assert pieces[i..][..|pieces[i..]| - 1] == pieces[..last][i..];
     }
   }
 
-  // The accumulator at position i carries the value of the consumed prefix.
-  lemma {:induction false} NatParseAccumulator(text: string, i: nat, acc: nat)
-    requires i <= |text|
-    requires Spec.EveryDigit(text[i..])
-    ensures Core.ParseNatFrom(text, i, acc) ==
-            (var total := acc * Pow10(|text| - i) + Spec.DecimalValue(text[i..]);
-             if total == 0 then Schema.NatErr else Schema.NatOk(total))
-    decreases |text| - i
+  lemma FoldedStep(screens: seq<Bytes>, screen: Bytes)
+    ensures Folded(screens + [screen]) ==
+            Concat(seq(|screens|, i requires 0 <= i < |screens| => Broken(screens[i]))) + screen
+    ensures Concat(seq(|screens| + 1, i requires 0 <= i < |screens| + 1 => Broken((screens + [screen])[i]))) ==
+            Concat(seq(|screens|, i requires 0 <= i < |screens| => Broken(screens[i]))) + Broken(screen)
   {
-    var suf := text[i..];
-    if i < |text| {
-      assert suf[0] == text[i];
-      assert suf[1..] == text[i + 1..];
-      assert |suf| == |text| - i;
-      assert Spec.IsDigit(text[i]);
-      NatParseAccumulator(text, i + 1, acc * 10 + Spec.DigitValue(text[i]));
-      DecimalFrontPeel(suf);
-      assert (acc * 10 + Spec.DigitValue(text[i])) * Pow10(|text| - i - 1) +
-        Spec.DecimalValue(text[i + 1..]) ==
-             acc * Pow10(|text| - i) + Spec.DecimalValue(suf);
-    }
+    var next := screens + [screen];
+    var old_ := seq(|screens|, i requires 0 <= i < |screens| => Broken(screens[i]));
+    assert seq(|screens|, i requires 0 <= i < |screens| => Broken(next[i])) == old_;
+    assert seq(|screens| + 1, i requires 0 <= i < |screens| + 1 => Broken(next[i])) == old_ + [Broken(screen)];
+    assert (old_ + [Broken(screen)])[..|screens|] == old_;
   }
 
-  lemma {:induction false} NatParseErrOnNonDigit(text: string, i: nat, acc: nat)
-    requires i <= |text|
-    requires !Spec.EveryDigit(text[i..])
-    ensures Core.ParseNatFrom(text, i, acc) == Schema.NatErr
-    decreases |text| - i
+  twostate lemma ReportImpliesSpec(raw: FoldCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+    ensures Spec(raw, io, exit)
   {
-    var suf := text[i..];
-    assert |suf| > 0;
-    if i < |text| {
-      assert suf[0] == text[i];
-      assert suf[1..] == text[i + 1..];
-      if Spec.IsDigit(text[i]) {
-        assert !Spec.EveryDigit(text[i + 1..]) by {
-          var k :| 0 <= k < |suf| && !Spec.IsDigit(suf[k]);
-          assert k != 0;
-          assert suf[1..][k - 1] == suf[k];
-        }
-        NatParseErrOnNonDigit(text, i + 1, acc * 10 + Spec.DigitValue(text[i]));
-      }
-    }
-  }
-
-  lemma PositiveNatSatisfies(text: string)
-    ensures Spec.PositiveNatRelation(
-              text, Core.ParsePositiveNat(text)
-            )
-  {
-    if |text| > 0 {
-      assert text[0..] == text;
-      if Spec.EveryDigit(text) {
-        NatParseAccumulator(text, 0, 0);
-        assert 0 * Pow10(|text|) == 0;
-      } else {
-        NatParseErrOnNonDigit(text, 0, 0);
-      }
-    }
-  }
-
-  lemma WidthArgsSatisfy(
-    args: seq<Schema.WidthArg>,
-    width: nat
-  )
-    requires width > 0
-    ensures Spec.WidthArgsRelation(
-              args, width, Core.ParseWidthArgs(args, width)
-            )
-    decreases |args|
-  {
-    if |args| > 0 {
-      PositiveNatSatisfies(args[0].text);
-      match Core.ParsePositiveNat(args[0].text)
-      case NatErr =>
-      case NatOk(nextWidth) =>
-        if nextWidth > 0 {
-          WidthArgsSatisfy(args[1..], nextWidth);
-        }
-    }
-  }
-
-  lemma InputsFromOperandsElement(
-    operands: seq<string>,
-    i: nat
-  )
-    requires i < |operands|
-    ensures Core.InputsFromOperands(operands)[i] ==
-            (if operands[i] == "-"
-             then Schema.Stdin
-             else Schema.File(operands[i]))
-    decreases i
-  {
-    if i > 0 {
-      InputsFromOperandsElement(operands[1..], i - 1);
-    }
-  }
-
-  lemma InputsSatisfy(operands: seq<string>)
-    ensures Spec.InputsRelation(
-              operands,
-              if |Core.InputsFromOperands(operands)| == 0
-              then [Schema.Stdin]
-              else Core.InputsFromOperands(operands)
-            )
-  {
-    if |operands| > 0 {
-      assert |Core.InputsFromOperands(operands)| == |operands| by {
-        calc {
-           |Core.InputsFromOperands(operands)|;
-        == 1 + |Core.InputsFromOperands(operands[1..])|;
-        == 1 + |operands[1..]|;
-        == |operands|;
-        }
-      }
-      forall i: nat | i < |operands|
-        ensures Core.InputsFromOperands(operands)[i] ==
-                (if operands[i] == "-"
-                 then Schema.Stdin
-                 else Schema.File(operands[i]))
-      {
-        InputsFromOperandsElement(operands, i);
-      }
-    }
-  }
-
-  lemma CommandSatisfies(raw: Schema.FoldCmdRaw)
-    ensures Spec.CommandRelation(raw, Core.Command(raw))
-  {
-    WidthArgsSatisfy(raw.widthArgs, 80);
-    var widthPlan := Core.ParseWidthArgs(raw.widthArgs, 80);
-    if !Core.HelpBeforeOther(raw) &&
-       !Core.VersionBeforeInvalid(raw) &&
-       !widthPlan.hasInvalid {
-      InputsSatisfy(raw.operands);
-    }
-  }
-
-  twostate lemma PreparedSummaryImpliesPreparedSpec(
-    raw: Schema.FoldCmdRaw,
-    io: BenchIO.IO,
-    exit: int
-  , new plannedStdout: BenchWorld.Bytes, new plannedStderr: BenchWorld.Bytes)
-    requires Core.PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    ensures Spec.PreparedSpec(raw, io, exit, plannedStdout, plannedStderr)
-  {
-    CommandSatisfies(raw);
-    reveal Core.PreparedSummary();
-    reveal Spec.PreparedSpec();
-    var cmd := Core.Command(raw);
-    if cmd.mode == Schema.ModeHelp {
-    } else if cmd.mode == Schema.ModeVersion {
-    } else if cmd.mode == Schema.ModeInvalidWidth {
-    } else {
-      assert exists stdoutPart: BenchWorld.Bytes,
-          stderrPart: BenchWorld.Bytes,
-          hadError: bool ::
-          Spec.InputTraceRelation(
-            cmd,
-            old(io.fs()),
-            old(io.stdin()),
-            io.stdin(),
-            stdoutPart,
-            stderrPart,
-            hadError,
-            old(io.trustedStreams())
-          ) &&
-          plannedStdout == stdoutPart &&
-          plannedStderr == stderrPart &&
-          exit == (if hadError then 1 else 0);
-    }
-  }
-
-  twostate lemma CoreSummaryImpliesSpec(raw: Schema.FoldCmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
-    ensures Spec.Spec(raw, io, exit)
-  {
-    var out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int :|
-      Core.PreparedSummary(raw, io, normalExit,
-                           out, diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
-    PreparedSummaryImpliesPreparedSpec(raw, io, normalExit,
-                                       out, diagnostics);
   }
 }

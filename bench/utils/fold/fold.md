@@ -56,7 +56,20 @@ instead.
 
 ## Benchmark scope
 
+Implemented: `-b`, `-s`, `-w WIDTH` and the historical form such as `-72`, file and standard-input operands, read
+diagnostics, a closed standard input, `--help` and `--version` in the C locale.
+
+Columns follow GNU: a tab moves to the next multiple of 8, a carriage return to column 0, a backspace goes back by
+the width of the last other byte (which can stand in an earlier line or file), NUL takes no column and every other
+byte takes one. After a fold at a blank, GNU measures the moved part again and then gives bytes of 0x80 and above no
+column; fold does the same. A byte 0xff ends an input.
+
 Not implemented:
 
-- Locale-sensitive multibyte display widths: columns are counted in the `LC_ALL=C` model.
-- Zero-width combining characters are not modeled separately from their bytes.
+- `-c`, `--characters`: counting characters is left out. The option is refused as unsupported.
+- A line of more than 262143 bytes that fits the width, which needs NUL, backspace or carriage-return bytes: GNU
+  writes it in pieces and `-s` can then fold only at a blank of the last piece.
+- Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; fold reads
+  every input and prints every diagnostic first.
+- Reading in blocks: after a byte 0xff, GNU leaves the blocks that it has not read for a second `-` operand.
+- Character sets and column widths of multibyte characters: the C locale counts bytes.
