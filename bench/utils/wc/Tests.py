@@ -351,7 +351,7 @@ def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None
     run_both(args, tmp_path, stdin=subprocess.DEVNULL, preexec_fn=partial(os.close, 0))
 
 
-# The run ends at the first line of counts that cannot be written; --help is reported without a reason.
+# The run ends at the first unwritable line of counts; --help is reported without a reason.
 @pytest.mark.parametrize(
     "args",
     [
