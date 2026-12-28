@@ -487,6 +487,9 @@ public static partial class IOExtern {
   private static extern int openat(int dirfd, string path, int flags, uint mode);
 
   [DllImport("libc", SetLastError = true)]
+  private static extern long getdents64(int fd, byte[] buffer, UIntPtr count);
+
+  [DllImport("libc", SetLastError = true)]
   private static extern long write(int fd, byte[] buf, UIntPtr count);
 
   [DllImport("libc", SetLastError = true)]
@@ -626,6 +629,7 @@ public static partial class IOExtern {
   private const int O_NONBLOCK = 0x800;
   private const int O_NOCTTY = 0x100;
   private const int O_DIRECTORY = 0x10000;
+  private const int O_PATH = 0x200000;
   private const int O_CLOEXEC = 0x80000;
   private const int AT_FDCWD = -100;
   private const int AT_SYMLINK_NOFOLLOW = 0x100;
@@ -2153,17 +2157,55 @@ public static partial class IOExtern {
       return false;
     }
     if (Marshal.GetLastPInvokeError() != ENOENT) return false;
-    return !(TryStatPath(".", true, out var status, out _) && status.st_nlink == 0);
+    // Unreachable unless the kernel shows that the directory was removed.
+    return IsRemovedDirectory(".") != true;
   }
 
   // Only "." and ".." can end at a removed directory: it has no other entry.
-  // A removed directory has the link count 0.
+  // When the kernel does not tell, the call is refused rather than claimed.
   private static bool NamesRemovedDirectory(string path) {
     foreach (var part in path.Split('/')) {
       if (part.Length != 0 && part != "." && part != "..") return false;
     }
     return TryStatPath(path, true, out var status, out _)
-      && StatIsDirectory(status) && status.st_nlink == 0;
+      && StatIsDirectory(status) && IsRemovedDirectory(path) != false;
+  }
+
+  // Whether the directory that `path` names has been removed, or null when the
+  // kernel does not tell. The link count does not tell it: a removed directory
+  // of an overlay image layer can keep the count 1 or 2.
+  private static bool? IsRemovedDirectory(string path) {
+    var fd = open(path, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (fd < 0) return null;
+    try {
+      var buffer = new byte[MaxLinkPath];
+      var length = readlink("/proc/self/fd/" + fd, buffer, buffer.Length);
+      if (length < 0 || length >= buffer.Length) {
+        // Without /proc, or for a name too long for it: the kernel refuses to
+        // list a removed directory with ENOENT.
+        return ListingFindsRemovedDirectory(fd);
+      }
+      var name = Encoding.UTF8.GetString(buffer, 0, (int)length);
+      if (!name.EndsWith(" (deleted)", StringComparison.Ordinal)) return false;
+      // /proc marks a removed name so, and a live directory may be called so.
+      return !(TryStatPath(name, false, out var named, out _)
+        && fstat(fd, out var held) == 0
+        && named.st_dev == held.st_dev && named.st_ino == held.st_ino);
+    } finally {
+      close(fd);
+    }
+  }
+
+  private static bool? ListingFindsRemovedDirectory(int directory) {
+    var fd = openat(directory, ".", O_RDONLY | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC, 0);
+    if (fd < 0) return null;
+    try {
+      var buffer = new byte[4096];
+      if (getdents64(fd, buffer, (UIntPtr)buffer.Length) >= 0) return false;
+      return Marshal.GetLastPInvokeError() == ENOENT ? true : null;
+    } finally {
+      close(fd);
+    }
   }
 
   private static void BoolResultFromNative(int result, out bool ok, out BigInteger err) {

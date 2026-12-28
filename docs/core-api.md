@@ -545,8 +545,9 @@ without calling libc, in these cases:
   names a removed directory. The read, open, status, existence, type, mode, time,
   identity and `Sync` methods refuse it. Methods that create, remove, link or
   rename an entry reach libc, where such an operand cannot succeed;
-- `getcwd` fails with `ENOENT` although the working directory was not removed, for
-  example below an unreachable mount: every relative operand.
+- `getcwd` fails with `ENOENT` and the adapter cannot tell that the working
+  directory was removed, for example below an unreachable mount: every relative
+  operand.
 
 This differs from GNU: `stat .`, `ls`, `du` or `touch .` succeed natively in a
 removed directory, and here they fail. Absolute operands are not affected. The
@@ -864,9 +865,12 @@ proof says nothing about a run that breaks one.
    link copies only that name up, which turns one file into two. Overlayfs also
    keeps inode numbers across copy-up (its layers are on one file system, or it
    uses `xino`).
-7. A removed directory has link count 0. The adapter uses this to tell a removed
-   working directory from an unreachable one. It was observed on overlayfs, tmpfs
-   and ext4.
+7. The kernel adds ` (deleted)` to the `/proc/self/fd` name of a removed
+   directory and refuses to list it with `ENOENT`. The adapter uses the name, and
+   the listing where there is no `/proc` or the name is too long for it, to tell
+   a removed directory from a live one. Where neither answers, it refuses the
+   operand. The link count does not tell it: a removed directory of an overlay
+   image layer can keep the count 1 or 2.
 8. Directories form one tree: climbing from a live directory to its parent
    reaches the root, and no bind mount shows a directory at a second place. A
    detached directory whose parent is itself, as in a lazily unmounted file
