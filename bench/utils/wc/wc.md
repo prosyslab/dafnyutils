@@ -146,3 +146,5 @@ Not implemented:
 - A read error on a regular standard input: GNU takes the number width from the size of the file, but the model
   has no size for standard input and uses the offset plus the bytes that could be read.
 - Character sets: a character is a byte, as in the C locale.
+- Merged streams: GNU writes each diagnostic between the outputs around it. wc writes all of standard output and
+  then all diagnostics, so `2>&1` can show them in another order.

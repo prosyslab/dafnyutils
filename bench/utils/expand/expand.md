@@ -57,3 +57,5 @@ Not implemented:
 - Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; expand reads
   every input and prints every diagnostic first.
 - Multibyte characters and their display widths: the C locale counts bytes.
+- Merged streams: GNU writes each diagnostic between the outputs around it. expand writes all of standard output and
+  then all diagnostics, so `2>&1` can show them in another order.

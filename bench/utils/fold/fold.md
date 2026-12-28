@@ -73,3 +73,5 @@ Not implemented:
   every input and prints every diagnostic first.
 - Reading in blocks: after a byte 0xff, GNU leaves the blocks that it has not read for a second `-` operand.
 - Character sets and column widths of multibyte characters: the C locale counts bytes.
+- Merged streams: GNU writes each diagnostic between the outputs around it. fold writes all of standard output and
+  then all diagnostics, so `2>&1` can show them in another order.
