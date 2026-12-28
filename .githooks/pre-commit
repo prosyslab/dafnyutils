@@ -4,7 +4,9 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-mapfile -d '' dfy_files < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.dfy')
+# Scaffold templates hold {{...}} placeholders, which the Dafny parser rejects.
+mapfile -d '' dfy_files < <(git diff --cached --name-only --diff-filter=ACMR -z -- \
+  '*.dfy' ':(exclude)tools/benchmark_templates/')
 if (( ${#dfy_files[@]} > 0 )); then
   dafny format "${dfy_files[@]}"
   git add -- "${dfy_files[@]}"

@@ -28,12 +28,14 @@ scaffold:
 
 # Python and Rust are formatted everywhere because CI enforces both. Dafny is not enforced,
 # so only the .dfy files you changed or added are formatted, as the pre-commit hook does.
+# Scaffold templates hold {{...}} placeholders, which the Dafny parser rejects.
+FMT_DFY := '*.dfy' ':(exclude)tools/benchmark_templates/'
 fmt:
 	ruff format .
 	ruff check --fix --exit-zero .
 	cargo fmt --manifest-path tools/coreutils_fuzzer/Cargo.toml --all
-	{ git diff -z --name-only --diff-filter=ACMR HEAD -- '*.dfy'; \
-		git ls-files -z --others --exclude-standard -- '*.dfy'; } | xargs -0 -r dafny format
+	{ git diff -z --name-only --diff-filter=ACMR HEAD -- $(FMT_DFY); \
+		git ls-files -z --others --exclude-standard -- $(FMT_DFY); } | xargs -0 -r dafny format
 
 build-coreutils:
 	@tools/build-coreutils
