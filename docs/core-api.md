@@ -172,6 +172,11 @@ Limits: standard output is one buffer without a size limit. GNU writes early whe
 full, so a run with more output can end earlier than the model says. `EBADF` is taken as a closed descriptor;
 a descriptor that is open only for reading gives the same error.
 
+The model keeps standard output and standard error as two streams and states no order between them. A utility
+that prints a `Report` writes all of its standard output first and then its diagnostics. With both in one file
+or pipe (`2>&1`), the diagnostics therefore come last, where GNU mixes them in the order of its work. This
+holds for every utility and is not listed again in their `## Benchmark scope` sections.
+
 A standard descriptor that is closed when the program starts stays closed, and every call that reaches it
 fails with `EBADF`, including `SetStdoutTimes` and its variants. A write of no bytes makes no system call, so
 it may succeed. The .NET runtime opens its own files on the free numbers; the adapter recognizes them by the

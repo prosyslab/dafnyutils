@@ -91,3 +91,6 @@ Not implemented:
 - `cat missing FILE > FILE 2>&1`: GNU also refuses `FILE` there, because the diagnostic before it went into `FILE`.
   Diagnostics are not counted in the position of the output file, so a refusal that only they cause is missing. The exit
   status is 1 in both.
+- `cat b - 1<> a 0>&1`, with standard input and standard output on one open file description: writing `b` also moves
+  the input offset, so GNU does not refuse `-` and copies what follows in `a`. The model keeps the input position that
+  it observed at the start and refuses `-` as the output file, with exit status 1.
