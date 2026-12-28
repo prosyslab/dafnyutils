@@ -88,6 +88,25 @@ def test_at_limits(candidate: Path, text: str, expected: bytes) -> None:
     assert (stdout, stderr, exit_code) == (expected, b"", 0)
 
 
+# The largest inputs of the statement finish in time.
+@pytest.mark.parametrize(
+    ("divisor", "cards", "expected"),
+    [
+        (1, [1] * 100_000, 100_000 * 100_001 // 2),
+        (2**29, [2] * 100_000, 99_972 * 99_973 // 2),
+        (999_999_937, [10**9] * 99_999 + [999_999_937], 100_000),
+        (10**9, [999_999_999] * 100_000, 0),
+    ],
+    ids=["every-deck", "29-cards", "last-card", "no-deck"],
+)
+def test_largest_inputs(candidate: Path, divisor: int, cards: list[int], expected: int) -> None:
+    text = f"{len(cards)} {divisor}\n{' '.join(map(str, cards))}\n"
+    stdout, stderr, exit_code = run_bench_utility(
+        candidate, [], ROOT, input_data=text.encode("utf-8")
+    )
+    assert (stdout, stderr, exit_code) == (f"{expected}\n".encode(), b"", 0)
+
+
 # Local proof checks preserve the complete implementation and proof surface.
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize(
