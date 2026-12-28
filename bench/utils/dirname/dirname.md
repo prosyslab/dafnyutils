@@ -47,3 +47,17 @@ dirname dir1/str dir2/str
 # Output ".".
 dirname stdio.h
 ```
+
+## Benchmark scope
+
+Implemented: one or more names, `-z`/`--zero`, `--help`, `--version` and failed writes to standard output.
+
+Not implemented:
+
+- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
+  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.
+- A write error without a reason. When 4096 bytes or more of output cannot be written, GNU's stdio can already have
+  tried and dropped its full buffer. `close_stdout` then has nothing left to flush and prints `dirname: write error`.
+  The benchmark models one buffer without a size limit, so it adds the reason. Both exit with status 1.
+- Death by `SIGPIPE` on a closed pipe. The benchmark reports `dirname: write error: Broken pipe` and exits with
+  status 1.
