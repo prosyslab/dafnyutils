@@ -49,7 +49,7 @@ module FoldCore {
       var after := Step(raw.bytes, at, byte, j - start < carry.again);
       assert after == Measure(raw.bytes, text[start..j + 1], carry);
       assert line[..j - start + 1] == text[start..j + 1];
-      if j > start && after.column > raw.width {
+      if j > start && j - start >= carry.again && after.column > raw.width {
         folded := true;
       } else {
         at := after;
@@ -87,6 +87,8 @@ module FoldCore {
       assert FirstCount(raw, line, carry, |line|, 0);
       assert line[..|line|] == line;
       if j < |text| {
+        assert line == text[start..j];
+        assert text[start..end] == text[start..j] + [text[j]];
         assert text[start..end] == line + "\n";
       } else {
         assert line == rest;

@@ -88,8 +88,9 @@ Written by David MacKenzie.
     byte == ' ' || byte == '\t'
   }
 
-  // What a screen line takes over from the one before it: GNU measures its first `again` bytes a second time, and
-  // a backspace goes back `back` columns until a byte sets that width anew.
+  // What a screen line takes over from the one before it: GNU measures its first `again` bytes a second time,
+  // without comparing their columns with the width, and a backspace goes back `back` columns until a byte sets that
+  // width anew.
   datatype Carry = Carry(again: nat, back: nat)
 
   // The column, and the width that a backspace goes back: that of the last byte other than a backspace, a
@@ -117,11 +118,12 @@ Written by David MacKenzie.
       Step(bytes, Measure(bytes, text[..last], carry), text[last], last < carry.again)
   }
 
-  // The first `count` bytes of `line` fit on one screen line. GNU keeps a first byte that is too wide by itself.
+  // The first `count` bytes of `line` fit on one screen line. GNU keeps a first byte that is too wide by itself and
+  // compares the column with the width only behind the bytes that it measures again.
   ghost predicate Fits(raw: FoldCmdRaw, line: Bytes, carry: Carry, count: nat)
     requires count <= |line|
   {
-    forall j: nat | 2 <= j <= count :: Measure(raw.bytes, line[..j], carry).column <= raw.width
+    forall j: nat | 2 <= j <= count && carry.again < j :: Measure(raw.bytes, line[..j], carry).column <= raw.width
   }
 
   // `fit` is the length of the longest start of `line` that fits.

@@ -61,16 +61,19 @@ diagnostics, a closed standard input, `--help` and `--version` in the C locale.
 
 Columns follow GNU: a tab moves to the next multiple of 8, a carriage return to column 0, a backspace goes back by
 the width of the last other byte (which can stand in an earlier line or file), NUL takes no column and every other
-byte takes one. After a fold at a blank, GNU measures the moved part again and then gives bytes of 0x80 and above no
-column; fold does the same. A byte 0xff ends an input.
+byte takes one. After a fold at a blank, GNU measures the moved part again without comparing its columns with the
+width, and then gives bytes of 0x80 and above no column; fold does the same. A byte 0xff ends an input.
 
 Not implemented:
 
 - `-c`, `--characters`: counting characters is left out. The option is refused as unsupported.
-- A line of more than 262143 bytes that fits the width, which needs NUL, backspace or carriage-return bytes: GNU
-  writes it in pieces and `-s` can then fold only at a blank of the last piece.
+- A screen line of more than 262143 bytes, which needs a width above 262143 or NUL, backspace or carriage-return
+  bytes: GNU writes it in pieces and `-s` can then fold only at a blank of the last piece. With `-s -w270000`, GNU
+  folds `x ` followed by 280000 `y` only after 270000 bytes, and fold also after the blank.
 - Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; fold reads
   every input and prints every diagnostic first.
+- Closed pipes: GNU is ended by `SIGPIPE` without a message; fold reports a failed write and exits 1. With the signal
+  ignored, both report the failed write.
 - Reading in blocks: after a byte 0xff, GNU leaves the blocks that it has not read for a second `-` operand.
 - Character sets and column widths of multibyte characters: the C locale counts bytes.
 - Merged streams: GNU writes each diagnostic between the outputs around it. fold writes all of standard output and

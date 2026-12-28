@@ -285,18 +285,20 @@ def test_backspace_width_across_files_matches_coreutils(tmp_path: Path) -> None:
     assert_fold_parity(["-w9", "p", "q"], tmp_path)
 
 
-# After a fold at a blank, the moved part is measured again and its high bytes take no column.
+# After a fold at a blank, the moved part is measured again, without a width check, and its high bytes take no column.
 @pytest.mark.parametrize(
     "data",
     [
         b"a " + b"\xbd" * 30 + b"\n",
         b"a \xed\x95\x9c\xea\xb8\x80 \xed\x95\x9c\xea\xb8\x80 abc\n",
         b"a \xee\x10\t\t*\x89 \t\x08\x89\xb0\x10 \r\x17\xee*\x00a\x17\x17\x10*\x10\x17\n",
+        b" " + b"\x80\x08\x08x" * 3 + b"zz\n",
+        b" " + b"\x80\x08\x08x" * 10 + b"zzzzzzz\n",
     ],
 )
 def test_spaces_mode_remeasures_high_bytes_matches_coreutils(tmp_path: Path, data: bytes) -> None:
     build_fold_once_if_needed()
-    for width in ("5", "8"):
+    for width in ("2", "4", "5", "8"):
         assert_fold_parity(["-s", "-w", width], tmp_path, input_data=data)
 
 
