@@ -1,127 +1,36 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module PwdSchema {
-  import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype PwdCmdRaw = PwdCmdRaw(
-    seenHelp: bool,
-    seenVersion: bool,
-    helpOccurrenceIndex: int,
-    versionOccurrenceIndex: int,
-    seenLogical: bool,
-    seenPhysical: bool,
-    logicalOccurrenceIndex: int,
-    physicalOccurrenceIndex: int,
-    operands: seq<string>
-  )
+  datatype PwdMode = ModeRun | ModeHelp | ModeVersion
 
-  method Schema() returns (s: CliTypes.CliSchema)
+  // Which of -L and -P came last.
+  datatype PathChoice = NoChoice | ChoseLogical | ChosePhysical
+
+  datatype PwdCmdRaw = PwdCmdRaw(mode: PwdMode, paths: PathChoice, operands: seq<string>)
+
+  method Schema() returns (schema: CliSchema)
   {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("pwd.logical", ['L'], ["logical"], CliTypes.NoArg),
-        CliTypes.OptionDecl("pwd.physical", ['P'], ["physical"], CliTypes.NoArg),
-        CliTypes.OptionDecl("pwd.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("pwd.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
-    );
+    schema := CliSchema([
+                          OptionDecl("pwd.logical", ['L'], ["logical"], NoArg),
+                          OptionDecl("pwd.physical", ['P'], ["physical"], NoArg),
+                          OptionDecl("pwd.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("pwd.version", [], ["version"], NoArg, Exits)
+                        ]);
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
+  // The reader stops at the first --help or --version.
+  method Decode(parsed: ParsedArgs) returns (raw: PwdCmdRaw)
   {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: PwdCmdRaw)
-  {
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpOccurrenceIndex := -1;
-    var versionOccurrenceIndex := -1;
-    var seenLogical := false;
-    var seenPhysical := false;
-    var logicalOccurrenceIndex := -1;
-    var physicalOccurrenceIndex := -1;
-
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    raw := PwdCmdRaw(ModeRun, NoChoice, parsed.positionals);
+    for i := 0 to |parsed.options|
     {
-      var occ := p.options[i];
-      if occ.key == "pwd.help" {
-        seenHelp := true;
-        if helpOccurrenceIndex == -1 {
-          helpOccurrenceIndex := i;
-        }
-      }
-      if occ.key == "pwd.version" {
-        seenVersion := true;
-        if versionOccurrenceIndex == -1 {
-          versionOccurrenceIndex := i;
-        }
-      }
-      if occ.key == "pwd.logical" {
-        seenLogical := true;
-        if logicalOccurrenceIndex == -1 || i > logicalOccurrenceIndex {
-          logicalOccurrenceIndex := i;
-        }
-      }
-      if occ.key == "pwd.physical" {
-        seenPhysical := true;
-        if physicalOccurrenceIndex == -1 || i > physicalOccurrenceIndex {
-          physicalOccurrenceIndex := i;
-        }
-      }
-      i := i + 1;
+      match parsed.options[i].key
+      case "pwd.help" => return raw.(mode := ModeHelp);
+      case "pwd.version" => return raw.(mode := ModeVersion);
+      case "pwd.logical" => raw := raw.(paths := ChoseLogical);
+      case _ => raw := raw.(paths := ChosePhysical);
     }
-
-    raw := PwdCmdRaw(
-      seenHelp,
-      seenVersion,
-      helpOccurrenceIndex,
-      versionOccurrenceIndex,
-      seenLogical,
-      seenPhysical,
-      logicalOccurrenceIndex,
-      physicalOccurrenceIndex,
-      p.positionals
-    );
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption || e.kind == CliTypes.UnexpectedValue || e.kind == CliTypes.MissingValue then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "pwd: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'pwd --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "pwd: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'pwd --help' for more information.\n"
-      else
-        "pwd: invalid option\nTry 'pwd --help' for more information.\n"
-    else if e.kind == CliTypes.Ambiguous then
-      "pwd: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'pwd --help' for more information.\n"
-    else
-      "pwd: parse error at token '" + e.rawToken + "'\n"
-  }
-
-  method FormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := Utf8.Encode(ParseErrorText(e));
-  }
-
-  method PlanParseFailure(
-    e: CliTypes.ParseError,
-    argv: seq<string>
-  ) returns (plan: CliTypes.CliPlan<PwdCmdRaw>)
-  {
-    var msg := FormatParseError(e);
-    plan := CliTypes.CliEarlyExit(1, [], msg);
   }
 }

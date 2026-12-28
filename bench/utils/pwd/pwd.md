@@ -42,3 +42,14 @@ different functionality than that described here. Invoke it via
 `env` (i.e., `env pwd ...`) to avoid interference from the shell.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: `-L`/`--logical`, `-P`/`--physical`, the environment variables `PWD` and
+`POSIXLY_CORRECT`, ignored operands, `--help` and `--version`.
+
+Not implemented: a working directory whose name is not valid UTF-8 has no string in the model.
+Reading such a name fails with `EILSEQ`, so the output is not GNU's.
+
+For a name longer than the C library's output buffer of 4096 bytes, a failed write of standard
+output can differ from GNU, which then gives no reason (`docs/core-api.md`, output limits).

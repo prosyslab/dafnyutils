@@ -4,7 +4,6 @@ include "../../../core/Utf8.dfy"
 module PwdRecoverySpec {
   import BenchIO
   import BenchWorld
-  import Errno = Errnos
   import StreamContract = IOContract
   import Utf8 = Utf8Semantics
 
@@ -41,76 +40,20 @@ module PwdRecoverySpec {
     seq(3 * height - 1, i => if i % 3 == 2 then '/' else '.')
   }
 
-  function RecoveryFailureTextPart1(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function RecoveryFailureTextPart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function RecoveryFailureTextPart3(): BenchWorld.Bytes
-  {
-    "pwd: memory exhausted\n"
-  }
-
-  function RecoveryFailureTextPart4(): BenchWorld.Bytes
-  {
-    "pwd: failed to get attributes of "
-  }
-
-  function RecoveryFailureTextPart5(): BenchWorld.Bytes
-  {
-    "pwd: failed to stat "
-  }
-
-  function RecoveryFailureTextPart6(): BenchWorld.Bytes
-  {
-    "pwd: cannot open directory "
-  }
-
-  function RecoveryFailureTextPart7(): BenchWorld.Bytes
-  {
-    "pwd: failed to chdir to "
-  }
-
-  function RecoveryFailureTextPart8(): BenchWorld.Bytes
-  {
-    "pwd: reading directory "
-  }
-
-  function RecoveryFailureTextPart9(): BenchWorld.Bytes
-  {
-    "pwd: couldn't find directory entry in "
-  }
-
-  function RecoveryFailureTextPart10(): BenchWorld.Bytes
-  {
-    " with matching i-node\n"
-  }
-
   function RecoveryFailureText(failure: RecoveryFailure,
                                quotedArgument: BenchWorld.Bytes, reason: string): BenchWorld.Bytes
   {
-    var suffix := RecoveryFailureTextPart1() + Utf8.Encode(reason) + RecoveryFailureTextPart2();
+    var cause := ": " + Utf8.Encode(reason) + "\n";
     match failure
-    case MemoryExhausted => RecoveryFailureTextPart3()
-    case RootAttributesFailed(_) =>
-      RecoveryFailureTextPart4() + quotedArgument + suffix
-    case CurrentDirectoryStatusFailed(_) =>
-      RecoveryFailureTextPart5() + quotedArgument + suffix
-    case ParentOpenFailed(_, _) =>
-      RecoveryFailureTextPart6() + quotedArgument + suffix
-    case ParentChdirFailed(_, _) =>
-      RecoveryFailureTextPart7() + quotedArgument + suffix
-    case ParentStatusFailed(_, _) =>
-      RecoveryFailureTextPart5() + quotedArgument + suffix
-    case ParentReadFailed(_, _) =>
-      RecoveryFailureTextPart8() + quotedArgument + suffix
+    case MemoryExhausted => "pwd: memory exhausted\n"
+    case RootAttributesFailed(_) => "pwd: failed to get attributes of " + quotedArgument + cause
+    case CurrentDirectoryStatusFailed(_) => "pwd: failed to stat " + quotedArgument + cause
+    case ParentOpenFailed(_, _) => "pwd: cannot open directory " + quotedArgument + cause
+    case ParentChdirFailed(_, _) => "pwd: failed to chdir to " + quotedArgument + cause
+    case ParentStatusFailed(_, _) => "pwd: failed to stat " + quotedArgument + cause
+    case ParentReadFailed(_, _) => "pwd: reading directory " + quotedArgument + cause
     case ParentEntryMissing(_) =>
-      RecoveryFailureTextPart9() + quotedArgument + RecoveryFailureTextPart10()
+      "pwd: couldn't find directory entry in " + quotedArgument + " with matching i-node\n"
   }
 
   ghost function RecoveryDiagnosticSpec(failure: RecoveryFailure): BenchWorld.Bytes
@@ -217,61 +160,6 @@ module PwdRecoverySpec {
     else |failure| == 0
   }
 
-  ghost predicate RecoveredDirectoryFields(root: BenchWorld.FileStatus,
-                                           initial: BenchWorld.FileStatus, parents: seq<BenchWorld.FileStatus>,
-                                           names: seq<string>, searches: seq<seq<EntryObservation>>,
-                                           accesses: seq<ParentAccessObservation>, closes: seq<BenchWorld.IOResult<BenchWorld.Unit>>, directory: string)
-  {
-    root.kind == BenchWorld.DirectoryKind && initial.kind == BenchWorld.DirectoryKind &&
-    |parents| == |names| == |searches| == |accesses| == |closes| &&
-    (forall i: nat | i < |parents| ::
-       var child := if i == 0 then initial else parents[i - 1];
-       parents[i].kind == BenchWorld.DirectoryKind &&
-       SuccessfulParentAccessFields(accesses[i], parents[i]) &&
-       child.hostKey != root.hostKey &&
-       EntryNameFields(names[i]) &&
-       EntrySearchFields(child, parents[i], searches[i], names[i], 0) &&
-       closes[i].Ok?) &&
-    (if |parents| == 0 then initial.hostKey else parents[|parents| - 1].hostKey) == root.hostKey &&
-    BenchWorld.IsAbsolutePath(directory) && BenchWorld.NormalizePath(directory) == directory &&
-    var components := BenchWorld.SplitSegments(BenchWorld.StripLeadingSlash(directory), 0, 0);
-    |components| == |names| &&
-    (forall i: nat | i < |names| :: components[i] == names[|names| - 1 - i])
-  }
-
-
-  datatype PhysicalStart = ReturnedDirectory(directory: string) | RecoverDirectory | FatalAllocation
-
-  ghost predicate PhysicalStartFields(result: BenchWorld.IOResult<string>, choice: PhysicalStart)
-  {
-    if result.Ok? then choice == ReturnedDirectory(result.v)
-    else
-      StreamContract.ResultErrno(result) > 0 &&
-      if StreamContract.ResultErrno(result) == Errno.ENOMEM then choice == FatalAllocation
-      else choice == RecoverDirectory
-  }
-
-
-  datatype ParentAccess = UseDirectoryDescriptor(fd: int) | UseRelativeParent
-
-  ghost predicate ParentAccessFields(descriptor: BenchWorld.IOResult<int>, choice: ParentAccess)
-  {
-    if descriptor.Ok? then descriptor.v >= 0 && choice == UseDirectoryDescriptor(descriptor.v)
-    else StreamContract.ResultErrno(descriptor) > 0 && choice == UseRelativeParent
-  }
-
-  datatype ParentAccessObservation = ParentAccessObservation(
-    descriptor: BenchWorld.IOResult<int>, movement: BenchWorld.IOResult<BenchWorld.Unit>,
-    status: BenchWorld.IOResult<BenchWorld.FileStatus>)
-
-  ghost predicate SuccessfulParentAccessFields(observation: ParentAccessObservation,
-                                               parent: BenchWorld.FileStatus)
-  {
-    (if observation.descriptor.Ok? then observation.descriptor.v >= 0
-     else StreamContract.ResultErrno(observation.descriptor) > 0) &&
-    observation.movement.Ok? && observation.status.Ok? && observation.status.v == parent
-  }
-
   datatype DirectoryOutcome = DirectoryRecovered(directory: string) | DirectoryFailed(failure: RecoveryFailure)
 
   ghost predicate DirectoryOutcomeFields(outcome: DirectoryOutcome)
@@ -280,23 +168,7 @@ module PwdRecoverySpec {
     else BenchWorld.IsAbsolutePath(outcome.directory)
   }
 
-  function WriteErrorTextPart1(): BenchWorld.Bytes
-  {
-    "pwd: write error: "
-  }
-
-  function WriteErrorTextPart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): BenchWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
   datatype RuntimeInputs = RuntimeInputs(
-    ghost fs: BenchWorld.FileSystem,
     ghost topology: BenchWorld.LiveDirectoryTopology,
     ghost observations: BenchWorld.DirectoryObservations,
     ghost times: BenchWorld.StatusTimeObservations,
@@ -306,7 +178,7 @@ module PwdRecoverySpec {
   datatype RuntimeState = RuntimeState(
     ghost position: BenchWorld.DirectoryPosition,
     ghost capabilities: map<int,BenchWorld.DirectoryCapabilityState>,
-    ghost ordinal: nat, ghost statusOrdinal: nat, ghost cwdHint: BenchWorld.Path)
+    ghost ordinal: nat, ghost statusOrdinal: nat, ghost fs: BenchWorld.FileSystem)
 
   datatype RuntimeAction =
     | DirectoryAction(ghost request: BenchWorld.DirectoryRequest,
@@ -323,21 +195,21 @@ module PwdRecoverySpec {
     var after := observation.after;
     match observation.action
     case DirectoryAction(request,response) =>
-      request.fs == inputs.fs && request.topology == inputs.topology &&
+      request.fs == before.fs && request.topology == inputs.topology &&
       request.position == before.position && request.capabilities == before.capabilities &&
       request.ordinal == before.ordinal && request.statusOrdinal == before.statusOrdinal &&
-      request.cwdHint == before.cwdHint &&
       request.occupiedLegacyHandles == inputs.occupiedLegacyHandles &&
       StreamContract.DirectoryOperationSpec(request,inputs.observations,response,
-                                            after.position,after.capabilities,after.ordinal,after.statusOrdinal,after.cwdHint)
+                                            after.position,after.capabilities,after.ordinal,after.statusOrdinal) &&
+      after.fs == StreamContract.DirectoryNextFileSystemFields(request,response)
     case AbsoluteStatusAction(path,follow,result) =>
       BenchWorld.IsAbsolutePath(path) &&
       StreamContract.GetFileStatusSpec(inputs.times,inputs.failures,
-                                       before.statusOrdinal,after.statusOrdinal,inputs.fs,path,follow,
+                                       before.statusOrdinal,after.statusOrdinal,before.fs,path,follow,
                                        result.Ok?,StreamContract.ResultValue(result,BenchWorld.DEFAULT_FILE_STATUS),
                                        StreamContract.ResultErrno(result)) &&
       after.position == before.position && after.capabilities == before.capabilities &&
-      after.ordinal == before.ordinal && after.cwdHint == before.cwdHint
+      after.ordinal == before.ordinal && after.fs == before.fs
   }
 
   ghost predicate RuntimeTraceFields(inputs: RuntimeInputs, before: RuntimeState,

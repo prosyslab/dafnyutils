@@ -23,7 +23,7 @@ module PwdLogicalCore {
     hide *;
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     var valid := Recovery.LogicalTextFields(pwd);
     if !valid {
       selected := false;
@@ -45,17 +45,17 @@ module PwdLogicalCore {
     ghost var calls := [first];
     if absolute.Ok? {
       ghost var request := W.DirectoryRequest(W.DirectoryCurrentStatus,middle.ordinal,
-                                              inputs.fs,inputs.topology,middle.position,middle.capabilities,0,0,"",
-                                              middle.statusOrdinal,middle.cwdHint,inputs.occupiedLegacyHandles);
+                                              middle.fs,inputs.topology,middle.position,middle.capabilities,0,0,"",
+                                              middle.statusOrdinal,inputs.occupiedLegacyHandles);
       var current := io.GetCwdDirectoryIdentity();
-      Model.InputsMatchModel(io);
+      Trace.InputsMatchModel(io);
       assert Model.Inputs(io) == inputs;
       ghost var after := Model.State(io);
       ghost var response := inputs.observations(request);
       ghost var second := Recovery.RuntimeObservation(middle,after,
                                                       Recovery.DirectoryAction(request,response));
       assert Recovery.RuntimeObservationFields(inputs,second) by {
-        reveal Recovery.RuntimeObservationFields();
+        reveal Recovery.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
       }
       assert current == C.DirectoryStatusResultFields(response);
       Trace.SingleObservation(inputs,second);

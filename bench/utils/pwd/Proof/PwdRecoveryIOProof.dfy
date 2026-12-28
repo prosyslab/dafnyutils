@@ -51,7 +51,7 @@ module PwdRecoveryIOProof {
     hide *;
     reveal C.DirectoryResponseFields(), C.DirectoryRequestFields();
     reveal C.LiveDirectoryCapabilitiesFields(), C.LiveDirectoryTopologyFields();
-    reveal C.DirectoryStatusSameStructure();
+    reveal C.DirectoryStatusSameStructure(), C.SampledStatusFields(), C.StatusSampleFields();
     if response.err == 0 && request.operation == DirectoryFstat {
       var handle :| handle in request.capabilities &&
                     request.capabilities[handle].descriptor == [request.fd] &&
@@ -63,9 +63,9 @@ module PwdRecoveryIOProof {
   lemma OperationCapabilities(request: DirectoryRequest, observations: DirectoryObservations,
                               response: DirectoryResponse, position: DirectoryPosition,
                               capabilities: map<int,DirectoryCapabilityState>, ordinal: nat,
-                              statusOrdinal: nat, cwdHint: Path)
+                              statusOrdinal: nat)
     requires C.DirectoryOperationSpec(request,observations,response,position,
-                                      capabilities,ordinal,statusOrdinal,cwdHint)
+                                      capabilities,ordinal,statusOrdinal)
     ensures (request.operation != DirectoryOpenParent && request.operation != DirectoryGetDescriptor &&
              request.operation != DirectoryReadNext && request.operation != DirectoryClose) ==>
               capabilities == request.capabilities
@@ -115,9 +115,9 @@ module PwdRecoveryIOProof {
   lemma OperationPosition(request: DirectoryRequest, observations: DirectoryObservations,
                           response: DirectoryResponse, position: DirectoryPosition,
                           capabilities: map<int,DirectoryCapabilityState>, ordinal: nat,
-                          statusOrdinal: nat, cwdHint: Path)
+                          statusOrdinal: nat)
     requires C.DirectoryOperationSpec(request,observations,response,position,
-                                      capabilities,ordinal,statusOrdinal,cwdHint)
+                                      capabilities,ordinal,statusOrdinal)
     ensures request.position in request.topology.nodes
     ensures request.topology.nodes[request.position].parent in request.topology.nodes
     ensures request.operation != DirectoryFchdir && request.operation != DirectoryChdirParent ==>
@@ -164,6 +164,7 @@ module PwdRecoveryIOProof {
     hide *;
     reveal C.DirectoryResponseFields(), C.DirectoryRequestFields();
     reveal C.LiveDirectoryCapabilitiesFields(), C.DirectoryStatusSameStructure();
+    reveal C.SampledStatusFields(), C.StatusSampleFields();
   }
 
   // The operation carries the live tree, in which every parent is nearer the root.
@@ -193,6 +194,7 @@ module PwdRecoveryIOProof {
     hide *;
     reveal C.DirectoryResponseFields(), C.DirectoryRequestFields(), C.LiveDirectoryTopologyFields();
     reveal C.GetFileStatusSpec(), C.FileStatusStructureContractFields(), C.ResultValue();
+    reveal C.DirectoryStatusSameStructure(), C.SampledStatusFields(), C.StatusSampleFields();
     DirectoryModelProof.RootDirectorySnapshotFields(request.fs);
   }
 
@@ -203,7 +205,7 @@ module PwdRecoveryIOProof {
   {
     hide *;
     reveal C.DirectoryResponseFields(), C.DirectoryRequestFields();
-    reveal C.LiveDirectoryTopologyFields();
+    reveal C.LiveDirectoryTopologyFields(), C.WorkingDirectoryAgreesFields();
     if response.err == 0 {
       assert request.topology.nodes[request.position].pathname == [response.path];
     }
@@ -220,6 +222,7 @@ module PwdRecoveryIOProof {
   {
     hide *;
     reveal C.GetFileStatusSpec(), C.FileStatusStructureContractFields(), C.ResultValue();
+    reveal C.DirectoryStatusSameStructure(), C.SampledStatusFields(), C.StatusSampleFields();
     DirectoryModelProof.RootDirectorySnapshotFields(fs);
   }
 }

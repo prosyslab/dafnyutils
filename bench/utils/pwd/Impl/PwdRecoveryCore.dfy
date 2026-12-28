@@ -1,6 +1,5 @@
 include "../../../core/Utf8.dfy"
 include "../../../core/World.dfy"
-include "../Spec/PwdEmissionSpec.dfy"
 include "../Spec/PwdRecoverySpec.dfy"
 include "../../../core/IO.dfy"
 include "../Proof/PwdRecoveryIOProof.dfy"
@@ -8,7 +7,6 @@ include "../Proof/PwdRecoveryTraceProof.dfy"
 include "../Spec/PwdRuntimeModel.dfy"
 include "../Spec/PwdRecoveryParentSpec.dfy"
 include "../Proof/PwdProof.dfy"
-include "PwdEmissionCore.dfy"
 
 module PwdRecoveryCore {
   import BenchIO
@@ -24,8 +22,6 @@ module PwdRecoveryCore {
   import ParentSpec = PwdRecoveryParentSpec
   import PhysicalSpec = PwdPhysicalSpec
   import PhysicalProof = PwdProof
-  import Emission = PwdEmissionSpec
-  import Emit = PwdEmissionCore
 
   method FormatRecoveryFailure(failure: Spec.RecoveryFailure, io: BenchIO.IO)
     returns (diagnostic: BenchWorld.Bytes)
@@ -112,36 +108,10 @@ module PwdRecoveryCore {
   }
 
 
-  method ChoosePhysicalStart(result: BenchWorld.IOResult<string>) returns (choice: Spec.PhysicalStart)
-    requires result.Err? ==> IOContract.ResultErrno(result) > 0
-    ensures Spec.PhysicalStartFields(result, choice)
-  {
-    if result.Ok? {
-      return Spec.ReturnedDirectory(result.v);
-    }
-    var err := IOContract.ResultErrno(result);
-    if err == Errno.ENOMEM {
-      return Spec.FatalAllocation;
-    }
-    return Spec.RecoverDirectory;
-  }
-
-
-  method ChooseParentAccess(descriptor: BenchWorld.IOResult<int>) returns (choice: Spec.ParentAccess)
-    requires if descriptor.Ok? then descriptor.v >= 0 else IOContract.ResultErrno(descriptor) > 0
-    ensures Spec.ParentAccessFields(descriptor, choice)
-  {
-    if descriptor.Ok? {
-      return Spec.UseDirectoryDescriptor(descriptor.v);
-    }
-    return Spec.UseRelativeParent;
-  }
-
   method ReadEntryObservation(child: BenchWorld.FileStatus, parent: BenchWorld.FileStatus,
                               handle: int, io: BenchIO.IO)
     returns (observation: Spec.EntryObservation, ghost calls: seq<Spec.RuntimeObservation>)
     requires handle in io.directoryCapabilities()
-    requires io.directoryCapabilities()[handle].anchorFs == io.fs()
     requires !io.directoryCapabilities()[handle].includeDots
     requires C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
     modifies io.directoryStateRegion, io.statusObservationsRegion
@@ -152,7 +122,6 @@ module PwdRecoveryCore {
     ensures handle in io.directoryCapabilities()
     ensures observation.read.Ok? && observation.read.v.DirectoryItem? ==>
               io.directoryCapabilities()[handle].remaining < old(io.directoryCapabilities()[handle].remaining)
-    ensures io.directoryCapabilities()[handle].anchorFs == io.fs()
     ensures !io.directoryCapabilities()[handle].includeDots
     ensures C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
   {
@@ -160,16 +129,16 @@ module PwdRecoveryCore {
     reveal C.DirectoryReadResultFields(), C.DirectoryStatusResultFields();
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     ghost var readRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryReadNext,
-                                                         before.ordinal,inputs.fs,inputs.topology,before.position,before.capabilities,
-                                                         handle,0,"",before.statusOrdinal,before.cwdHint,inputs.occupiedLegacyHandles);
+                                                         before.ordinal,before.fs,inputs.topology,before.position,before.capabilities,
+                                                         handle,0,"",before.statusOrdinal,inputs.occupiedLegacyHandles);
     assert C.DirectoryOperationCapabilitiesCurrentFields(io.directoryTopology(),
                                                          io.directoryCapabilities(),BenchWorld.DirectoryReadNext,handle,0) by {
       reveal C.DirectoryOperationCapabilitiesCurrentFields();
     }
     var read := io.ReadDirectoryCapability(handle);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var middle := Model.State(io);
     ghost var readResponse := inputs.observations(readRequest);
@@ -179,14 +148,14 @@ module PwdRecoveryCore {
     }
     NativeProof.ResponseErrnos(readRequest,readResponse);
     NativeProof.OperationCapabilities(readRequest,inputs.observations,readResponse,
-                                      middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal,middle.cwdHint);
+                                      middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal);
     NativeProof.OperationPosition(readRequest,inputs.observations,readResponse,
-                                  middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal,middle.cwdHint);
+                                  middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal);
     NativeProof.ReadName(readRequest,readResponse);
     ghost var readCall := Spec.RuntimeObservation(before,middle,
                                                   Spec.DirectoryAction(readRequest,readResponse));
     assert Spec.RuntimeObservationFields(inputs,readCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,readCall);
     calls := [readCall];
@@ -194,10 +163,10 @@ module PwdRecoveryCore {
     if read.Ok? && read.v.DirectoryItem? &&
        (read.v.inode == 0 || parent.hostKey.device != child.hostKey.device) {
       ghost var entryRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryEntryLstat,
-                                                            middle.ordinal,inputs.fs,inputs.topology,middle.position,middle.capabilities,
-                                                            0,0,read.v.name,middle.statusOrdinal,middle.cwdHint,inputs.occupiedLegacyHandles);
+                                                            middle.ordinal,middle.fs,inputs.topology,middle.position,middle.capabilities,
+                                                            0,0,read.v.name,middle.statusOrdinal,inputs.occupiedLegacyHandles);
       var status := io.LstatCwdEntry(read.v.name);
-      Model.InputsMatchModel(io);
+      Trace.InputsMatchModel(io);
       assert Model.Inputs(io) == inputs;
       ghost var after := Model.State(io);
       ghost var entryResponse := inputs.observations(entryRequest);
@@ -207,13 +176,13 @@ module PwdRecoveryCore {
       }
       NativeProof.ResponseErrnos(entryRequest,entryResponse);
       NativeProof.OperationCapabilities(entryRequest,inputs.observations,entryResponse,
-                                        after.position,after.capabilities,after.ordinal,after.statusOrdinal,after.cwdHint);
+                                        after.position,after.capabilities,after.ordinal,after.statusOrdinal);
       NativeProof.OperationPosition(entryRequest,inputs.observations,entryResponse,
-                                    after.position,after.capabilities,after.ordinal,after.statusOrdinal,after.cwdHint);
+                                    after.position,after.capabilities,after.ordinal,after.statusOrdinal);
       ghost var entryCall := Spec.RuntimeObservation(middle,after,
                                                      Spec.DirectoryAction(entryRequest,entryResponse));
       assert Spec.RuntimeObservationFields(inputs,entryCall) by {
-        reveal Spec.RuntimeObservationFields();
+        reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
       }
       Trace.SingleObservation(inputs,entryCall);
       Trace.ConcatTraces(inputs,before,middle,after,calls,[entryCall]);
@@ -231,7 +200,6 @@ module PwdRecoveryCore {
                         handle: int, io: BenchIO.IO)
     returns (name: string, readErr: int, ghost evidence: Spec.SearchWitness)
     requires handle in io.directoryCapabilities()
-    requires io.directoryCapabilities()[handle].anchorFs == io.fs()
     requires !io.directoryCapabilities()[handle].includeDots
     requires C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
     modifies io.directoryStateRegion, io.statusObservationsRegion
@@ -242,7 +210,6 @@ module PwdRecoveryCore {
                                      Model.State(io),child,parent,handle,name,readErr,evidence)
     ensures io.directoryPosition() == old(io.directoryPosition())
     ensures handle in io.directoryCapabilities()
-    ensures io.directoryCapabilities()[handle].anchorFs == io.fs()
     ensures !io.directoryCapabilities()[handle].includeDots
     ensures C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
   {
@@ -260,7 +227,6 @@ module PwdRecoveryCore {
       invariant name == "" && readErr == 0
       invariant io.directoryPosition() == old(io.directoryPosition())
       invariant handle in io.directoryCapabilities()
-      invariant io.directoryCapabilities()[handle].anchorFs == io.fs()
       invariant !io.directoryCapabilities()[handle].includeDots
       invariant C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
       invariant Model.Inputs(io) == inputs
@@ -307,7 +273,7 @@ module PwdRecoveryCore {
     returns (parent: BenchWorld.FileStatus, handle: int,
              failure: seq<Spec.RecoveryFailure>, ghost evidence: ParentSpec.AccessEvidence)
     requires height >= 1
-    modifies io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
     ensures Model.Inputs(io) == old(Model.Inputs(io))
     ensures ParentSpec.AccessOutcomeFields(old(Model.Inputs(io)),old(Model.State(io)),
                                            Model.State(io),height,parent,handle,failure,evidence)
@@ -317,7 +283,6 @@ module PwdRecoveryCore {
     ensures |failure| == 0 ==> NativeProof.MovedToParent(old(io.directoryTopology()),old(io.directoryPosition()),
                                                          io.directoryPosition(),parent)
     ensures |failure| == 0 ==> handle in io.directoryCapabilities() &&
-                               io.directoryCapabilities()[handle].anchorFs == io.fs() &&
                                !io.directoryCapabilities()[handle].includeDots &&
                                C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
   {
@@ -331,13 +296,13 @@ module PwdRecoveryCore {
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);
     ghost var calls: seq<Spec.RuntimeObservation> := [];
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     ghost var openParentBefore := Model.State(io);
     ghost var openParentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryOpenParent,
-                                                               openParentBefore.ordinal,inputs.fs,inputs.topology,openParentBefore.position,
-                                                               openParentBefore.capabilities,0,0,"",openParentBefore.statusOrdinal,openParentBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                               openParentBefore.ordinal,openParentBefore.fs,inputs.topology,openParentBefore.position,
+                                                               openParentBefore.capabilities,0,0,"",openParentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var openResult := io.OpenParentDirectory();
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var openParentAfter := Model.State(io);
     ghost var openParentResponse := inputs.observations(openParentRequest);
@@ -348,14 +313,14 @@ module PwdRecoveryCore {
     NativeProof.ResponseErrnos(openParentRequest,openParentResponse);
     NativeProof.OperationCapabilities(openParentRequest,inputs.observations,openParentResponse,
                                       openParentAfter.position,openParentAfter.capabilities,openParentAfter.ordinal,
-                                      openParentAfter.statusOrdinal,openParentAfter.cwdHint);
+                                      openParentAfter.statusOrdinal);
     NativeProof.OperationPosition(openParentRequest,inputs.observations,openParentResponse,
                                   openParentAfter.position,openParentAfter.capabilities,openParentAfter.ordinal,
-                                  openParentAfter.statusOrdinal,openParentAfter.cwdHint);
+                                  openParentAfter.statusOrdinal);
     ghost var openParentCall := Spec.RuntimeObservation(openParentBefore,openParentAfter,
                                                         Spec.DirectoryAction(openParentRequest,openParentResponse));
     assert Spec.RuntimeObservationFields(inputs,openParentCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,openParentCall);
     calls := calls+[openParentCall];
@@ -382,10 +347,10 @@ module PwdRecoveryCore {
     handle := openResult.v;
     ghost var descriptorBefore := Model.State(io);
     ghost var descriptorRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryGetDescriptor,
-                                                               descriptorBefore.ordinal,inputs.fs,inputs.topology,descriptorBefore.position,
-                                                               descriptorBefore.capabilities,handle,0,"",descriptorBefore.statusOrdinal,descriptorBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                               descriptorBefore.ordinal,descriptorBefore.fs,inputs.topology,descriptorBefore.position,
+                                                               descriptorBefore.capabilities,handle,0,"",descriptorBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var descriptor := io.GetDirectoryDescriptor(handle);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var descriptorAfter := Model.State(io);
     ghost var descriptorResponse := inputs.observations(descriptorRequest);
@@ -396,29 +361,29 @@ module PwdRecoveryCore {
     NativeProof.ResponseErrnos(descriptorRequest,descriptorResponse);
     NativeProof.OperationCapabilities(descriptorRequest,inputs.observations,descriptorResponse,
                                       descriptorAfter.position,descriptorAfter.capabilities,descriptorAfter.ordinal,
-                                      descriptorAfter.statusOrdinal,descriptorAfter.cwdHint);
+                                      descriptorAfter.statusOrdinal);
     NativeProof.OperationPosition(descriptorRequest,inputs.observations,descriptorResponse,
                                   descriptorAfter.position,descriptorAfter.capabilities,descriptorAfter.ordinal,
-                                  descriptorAfter.statusOrdinal,descriptorAfter.cwdHint);
+                                  descriptorAfter.statusOrdinal);
     ghost var descriptorCall := Spec.RuntimeObservation(descriptorBefore,descriptorAfter,
                                                         Spec.DirectoryAction(descriptorRequest,descriptorResponse));
     assert Spec.RuntimeObservationFields(inputs,descriptorCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,descriptorCall);
     Trace.ConcatTraces(inputs,before,descriptorBefore,descriptorAfter,calls,[descriptorCall]);
     calls := calls+[descriptorCall];
     ghost var movementBefore := Model.State(io);
     ghost var movementRequest := BenchWorld.DirectoryRequest(if descriptor.Ok? then BenchWorld.DirectoryFchdir else BenchWorld.DirectoryChdirParent,
-                                                             movementBefore.ordinal,inputs.fs,inputs.topology,movementBefore.position,
-                                                             movementBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",movementBefore.statusOrdinal,movementBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                             movementBefore.ordinal,movementBefore.fs,inputs.topology,movementBefore.position,
+                                                             movementBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",movementBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var moved: BenchWorld.IOResult<BenchWorld.Unit>;
     if descriptor.Ok? {
       moved := io.FchdirDirectory(descriptor.v);
     } else {
       moved := io.ChdirParent();
     }
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var movementAfter := Model.State(io);
     ghost var movementResponse := inputs.observations(movementRequest);
@@ -429,14 +394,14 @@ module PwdRecoveryCore {
     NativeProof.ResponseErrnos(movementRequest,movementResponse);
     NativeProof.OperationCapabilities(movementRequest,inputs.observations,movementResponse,
                                       movementAfter.position,movementAfter.capabilities,movementAfter.ordinal,
-                                      movementAfter.statusOrdinal,movementAfter.cwdHint);
+                                      movementAfter.statusOrdinal);
     NativeProof.OperationPosition(movementRequest,inputs.observations,movementResponse,
                                   movementAfter.position,movementAfter.capabilities,movementAfter.ordinal,
-                                  movementAfter.statusOrdinal,movementAfter.cwdHint);
+                                  movementAfter.statusOrdinal);
     ghost var movementCall := Spec.RuntimeObservation(movementBefore,movementAfter,
                                                       Spec.DirectoryAction(movementRequest,movementResponse));
     assert Spec.RuntimeObservationFields(inputs,movementCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,movementCall);
     Trace.ConcatTraces(inputs,before,movementBefore,movementAfter,calls,[movementCall]);
@@ -455,15 +420,15 @@ module PwdRecoveryCore {
     }
     ghost var parentStatusBefore := Model.State(io);
     ghost var parentStatusRequest := BenchWorld.DirectoryRequest(if descriptor.Ok? then BenchWorld.DirectoryFstat else BenchWorld.DirectoryCurrentStatus,
-                                                                 parentStatusBefore.ordinal,inputs.fs,inputs.topology,parentStatusBefore.position,
-                                                                 parentStatusBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",parentStatusBefore.statusOrdinal,parentStatusBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                                 parentStatusBefore.ordinal,parentStatusBefore.fs,inputs.topology,parentStatusBefore.position,
+                                                                 parentStatusBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",parentStatusBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var observed: BenchWorld.IOResult<BenchWorld.FileStatus>;
     if descriptor.Ok? {
       observed := io.FstatDirectory(descriptor.v);
     } else {
       observed := io.GetCwdDirectoryIdentity();
     }
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var parentStatusAfter := Model.State(io);
     ghost var parentStatusResponse := inputs.observations(parentStatusRequest);
@@ -474,14 +439,14 @@ module PwdRecoveryCore {
     NativeProof.ResponseErrnos(parentStatusRequest,parentStatusResponse);
     NativeProof.OperationCapabilities(parentStatusRequest,inputs.observations,parentStatusResponse,
                                       parentStatusAfter.position,parentStatusAfter.capabilities,parentStatusAfter.ordinal,
-                                      parentStatusAfter.statusOrdinal,parentStatusAfter.cwdHint);
+                                      parentStatusAfter.statusOrdinal);
     NativeProof.OperationPosition(parentStatusRequest,inputs.observations,parentStatusResponse,
                                   parentStatusAfter.position,parentStatusAfter.capabilities,parentStatusAfter.ordinal,
-                                  parentStatusAfter.statusOrdinal,parentStatusAfter.cwdHint);
+                                  parentStatusAfter.statusOrdinal);
     ghost var parentStatusCall := Spec.RuntimeObservation(parentStatusBefore,parentStatusAfter,
                                                           Spec.DirectoryAction(parentStatusRequest,parentStatusResponse));
     assert Spec.RuntimeObservationFields(inputs,parentStatusCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,parentStatusCall);
     Trace.ConcatTraces(inputs,before,parentStatusBefore,parentStatusAfter,calls,[parentStatusCall]);
@@ -510,7 +475,7 @@ module PwdRecoveryCore {
     returns (parent: BenchWorld.FileStatus, name: string, failure: seq<Spec.RecoveryFailure>,
              ghost evidence: ParentSpec.ParentEvidence)
     requires height >= 1
-    modifies io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
     ensures Model.Inputs(io) == old(Model.Inputs(io))
     ensures ParentSpec.ParentAttemptFields(old(Model.Inputs(io)),old(Model.State(io)),
                                            Model.State(io),child,height,parent,name,failure,evidence)
@@ -550,13 +515,13 @@ module PwdRecoveryCore {
       reveal ParentSpec.AccessOutcomeFields();
     }
     Trace.ConcatTraces(inputs,before,searchBefore,Model.State(io),access.calls,search.calls);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     ghost var closeParentBefore := Model.State(io);
     ghost var closeParentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryClose,
-                                                                closeParentBefore.ordinal,inputs.fs,inputs.topology,closeParentBefore.position,
-                                                                closeParentBefore.capabilities,handle,0,"",closeParentBefore.statusOrdinal,closeParentBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                                closeParentBefore.ordinal,closeParentBefore.fs,inputs.topology,closeParentBefore.position,
+                                                                closeParentBefore.capabilities,handle,0,"",closeParentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var closed := io.CloseDirectoryCapability(handle);
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var closeParentAfter := Model.State(io);
     ghost var closeParentResponse := inputs.observations(closeParentRequest);
@@ -567,14 +532,14 @@ module PwdRecoveryCore {
     NativeProof.ResponseErrnos(closeParentRequest,closeParentResponse);
     NativeProof.OperationCapabilities(closeParentRequest,inputs.observations,closeParentResponse,
                                       closeParentAfter.position,closeParentAfter.capabilities,closeParentAfter.ordinal,
-                                      closeParentAfter.statusOrdinal,closeParentAfter.cwdHint);
+                                      closeParentAfter.statusOrdinal);
     NativeProof.OperationPosition(closeParentRequest,inputs.observations,closeParentResponse,
                                   closeParentAfter.position,closeParentAfter.capabilities,closeParentAfter.ordinal,
-                                  closeParentAfter.statusOrdinal,closeParentAfter.cwdHint);
+                                  closeParentAfter.statusOrdinal);
     ghost var closeParentCall := Spec.RuntimeObservation(closeParentBefore,closeParentAfter,
                                                          Spec.DirectoryAction(closeParentRequest,closeParentResponse));
     assert Spec.RuntimeObservationFields(inputs,closeParentCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,closeParentCall);
     Trace.ConcatTraces(inputs,before,closeParentBefore,closeParentAfter,calls,[closeParentCall]);
@@ -591,7 +556,7 @@ module PwdRecoveryCore {
   }
 
   method PhysicalDirectory(io: BenchIO.IO) returns (outcome: Spec.DirectoryOutcome)
-    modifies io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
     ensures Model.Inputs(io) == old(Model.Inputs(io))
     ensures Spec.DirectoryOutcomeFields(outcome)
     ensures exists evidence: PhysicalSpec.PhysicalEvidence ::
@@ -603,13 +568,13 @@ module PwdRecoveryCore {
     ghost var inputs := Model.Inputs(io);
     ghost var before := Model.State(io);
     ghost var calls: seq<Spec.RuntimeObservation> := [];
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     ghost var directBefore := Model.State(io);
     ghost var directRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryGetCwd,
-                                                           directBefore.ordinal,inputs.fs,inputs.topology,directBefore.position,
-                                                           directBefore.capabilities,0,0,"",directBefore.statusOrdinal,directBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                           directBefore.ordinal,directBefore.fs,inputs.topology,directBefore.position,
+                                                           directBefore.capabilities,0,0,"",directBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var direct := io.GetCwd();
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var directAfter := Model.State(io);
     ghost var directResponse := inputs.observations(directRequest);
@@ -621,7 +586,7 @@ module PwdRecoveryCore {
     ghost var directCall := Spec.RuntimeObservation(directBefore,directAfter,
                                                     Spec.DirectoryAction(directRequest,directResponse));
     assert Spec.RuntimeObservationFields(inputs,directCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,directCall);
     calls := calls+[directCall];
@@ -653,7 +618,7 @@ module PwdRecoveryCore {
     var root := io.GetFileStatus("/",false);
     ghost var rootAfter := Model.State(io);
     NativeProof.RootStatusKind(inputs.times,inputs.failures,rootBefore.statusOrdinal,
-                               rootAfter.statusOrdinal,inputs.fs,root);
+                               rootAfter.statusOrdinal,rootBefore.fs,root);
     ghost var rootCall := Spec.RuntimeObservation(rootBefore,rootAfter,
                                                   Spec.AbsoluteStatusAction("/",false,root));
     assert Spec.RuntimeObservationFields(inputs,rootCall) by {
@@ -674,10 +639,10 @@ module PwdRecoveryCore {
     }
     ghost var currentBefore := Model.State(io);
     ghost var currentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryCurrentStatus,
-                                                            currentBefore.ordinal,inputs.fs,inputs.topology,currentBefore.position,
-                                                            currentBefore.capabilities,0,0,"",currentBefore.statusOrdinal,currentBefore.cwdHint,inputs.occupiedLegacyHandles);
+                                                            currentBefore.ordinal,currentBefore.fs,inputs.topology,currentBefore.position,
+                                                            currentBefore.capabilities,0,0,"",currentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
     var current := io.GetCwdDirectoryIdentity();
-    Model.InputsMatchModel(io);
+    Trace.InputsMatchModel(io);
     assert Model.Inputs(io) == inputs;
     ghost var currentAfter := Model.State(io);
     ghost var currentResponse := inputs.observations(currentRequest);
@@ -689,7 +654,7 @@ module PwdRecoveryCore {
     ghost var currentCall := Spec.RuntimeObservation(currentBefore,currentAfter,
                                                      Spec.DirectoryAction(currentRequest,currentResponse));
     assert Spec.RuntimeObservationFields(inputs,currentCall) by {
-      reveal Spec.RuntimeObservationFields();
+      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
     }
     Trace.SingleObservation(inputs,currentCall);
     Trace.ConcatTraces(inputs,before,currentBefore,currentAfter,calls,[currentCall]);
@@ -707,7 +672,7 @@ module PwdRecoveryCore {
     }
     NativeProof.OperationPosition(currentRequest,inputs.observations,currentResponse,
                                   currentAfter.position,currentAfter.capabilities,currentAfter.ordinal,
-                                  currentAfter.statusOrdinal,currentAfter.cwdHint);
+                                  currentAfter.statusOrdinal);
     NativeProof.StatusKey(currentRequest,currentResponse);
     NativeProof.RootStatusKey(currentRequest,currentResponse,inputs.times,inputs.failures,
                               rootBefore.statusOrdinal,rootAfter.statusOrdinal,root);
@@ -795,23 +760,4 @@ module PwdRecoveryCore {
     }
     PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
   }
-
-  method FlushPhysical(outcome: Spec.DirectoryOutcome, io: BenchIO.IO) returns (exit: int)
-    requires Spec.DirectoryOutcomeFields(outcome)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Emission.PhysicalEmissionFields(outcome,old(io.stdout()),old(io.stderr()),
-                                            io.stdout(),io.stderr(),io.trustedStreams(),exit)
-  {
-    var output: BenchWorld.Bytes := [];
-    var diagnostics: BenchWorld.Bytes := [];
-    var normalExit := 0;
-    if outcome.DirectoryRecovered? {
-      output := Emission.CurrentDirectoryTextSpec(outcome.directory);
-    } else {
-      diagnostics := FormatRecoveryFailure(outcome.failure,io);
-      normalExit := 1;
-    }
-    exit := Emit.Flush(output,diagnostics,normalExit,io);
-  }
-
 }

@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/pwd/Impl/Pwd.dfy
   symbol: Pwd.PwdBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: PwdSchema.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
-          ensures PS.Spec(raw, io, exit)
+    method RunCore(raw: S.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/pwd/Impl/PwdCore.dfy

@@ -1,58 +1,37 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/PwdSchema.dfy"
-include "PwdCore.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/PwdSpec.dfy"
+include "PwdCore.dfy"
 
 module Pwd {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, PwdBenchmarkItem._ctor, PwdBenchmarkItem.Name, PwdBenchmarkItem.Schema, PwdBenchmarkItem.Decode, PwdBenchmarkItem.RunCore
+    reveals PwdBenchmarkItem
+
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import PwdSchema
+  import CliTypes
+  import S = PwdSchema
   import Core = PwdCore
-  import PS = PwdSpec
+  import Spec = PwdSpec
 
-  class {:termination false} PwdBenchmarkItem extends BenchItem.BenchmarkItemTwostate<PwdSchema.PwdCmdRaw> {
-    constructor()
-    {
-    }
+  class PwdBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.PwdCmdRaw> {
+    constructor() {}
 
-    method Name() returns (name: string)
-    {
+    method Name() returns (name: string) {
       name := "pwd";
     }
 
-    method Schema() returns (schema: CliTypes.CliSchema)
-    {
-      schema := PwdSchema.Schema();
+    method Schema() returns (schema: CliTypes.CliSchema) {
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := PwdSchema.ParserConfig();
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.PwdCmdRaw) {
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: PwdSchema.PwdCmdRaw)
-    {
-      raw := PwdSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := PwdSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PwdSchema.PwdCmdRaw>)
-    {
-      plan := PwdSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: PwdSchema.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.cwdRegion, io.statusObservationsRegion
-      ensures PS.Spec(raw, io, exit)
+    method RunCore(raw: S.PwdCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
+      ensures Spec.Spec(raw, io, exit)
     {
       exit := Core.RunCore(raw, io);
     }

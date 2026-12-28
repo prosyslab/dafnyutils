@@ -1,9 +1,20 @@
-include "../Spec/PwdRecoverySpec.dfy"
+include "../Spec/PwdRuntimeModel.dfy"
 
 module PwdRecoveryTraceProof {
   import BenchWorld
   import C = IOContract
+  import BenchIO
   import Spec = PwdRecoverySpec
+  import Model = PwdRuntimeModel
+
+  // The inputs of the run come from the directory model of the system.
+  lemma InputsMatchModel(io: BenchIO.IO)
+    ensures Model.Inputs(io).topology == io.directoryModel().views(io.fs())
+    ensures Model.Inputs(io).observations == io.directoryModel().observations
+  {
+    hide *;
+    var state := io.directoryState();
+  }
 
   lemma SingleObservation(inputs: Spec.RuntimeInputs, call: Spec.RuntimeObservation)
     requires Spec.RuntimeObservationFields(inputs,call)

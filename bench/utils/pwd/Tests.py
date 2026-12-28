@@ -1,13 +1,20 @@
 """Check pwd parity against GNU coreutils and verify its Dafny proof surface."""
 
 import fcntl
+import os
 import re
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -28,6 +35,7 @@ COREUTILS_PWD = coreutils_binary_path(ROOT, ROOT / "_build" / "coreutils" / "src
 PWD_VERIFY_TARGETS = [
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdSchema.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRecoverySpec.dfy",
+    ROOT / "bench" / "utils" / "pwd" / "Proof/PwdDirectoryModelProof.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Proof/PwdRecoveryIOProof.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Proof/PwdRecoveryTraceProof.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRecoveryParentSpec.dfy",
@@ -37,9 +45,6 @@ PWD_VERIFY_TARGETS = [
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRuntimeModel.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdLogicalSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/PwdLogicalCore.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdEmissionSpec.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Impl/PwdEmissionCore.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdTextSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/PwdCore.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/Pwd.dfy",
@@ -223,7 +228,21 @@ def test_help_version_precedence_matches_coreutils(args: list[str]) -> None:
         assert_result_matches_reference(ref, bench)
 
 
-@pytest.mark.parametrize("args", [["--bogus"], ["-/"]], ids=["unknown-long", "unknown-short"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bogus"],
+        ["-/"],
+        ["-LX"],
+        ["--logical=x"],
+        ["--help=1"],
+        ["--=x"],
+        ["--bogus", "--help"],
+        ["--help", "--bogus"],
+        ["--hel", "--foo"],
+        ["-Q", "--version"],
+    ],
+)
 def test_parse_errors_match_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/misc/invalid-opt.pl
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -232,6 +251,73 @@ def test_parse_errors_match_coreutils(args: list[str]) -> None:
         ref = run_system_pwd(args, cwd, env=env)
         bench = run_bench_pwd(args, cwd, env=env)
         assert_same_result(ref, bench)
+
+
+# POSIXLY_CORRECT ends the options at the first operand, so a later -P is an operand.
+@pytest.mark.parametrize("args", [["foo", "-P"], ["-L", "foo", "-P"], ["foo", "--help"]])
+def test_posixly_correct_stops_at_first_operand(args: list[str]) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        (cwd / "target").mkdir()
+        (cwd / "link").symlink_to("target")
+        env = base_env(cwd / "link", posixly_correct=True)
+        ref = run_system_pwd(args, cwd / "link", env=env)
+        bench = run_bench_pwd(args, cwd / "link", env=env)
+        assert_same_result(ref, bench)
+
+
+# A failed or closed standard output changes the diagnostic and the status.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [[], ["operand"], ["--help"], ["--version"]])
+def test_write_failure(args: list[str], failure: StdoutFailure) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    with tempfile.TemporaryDirectory() as tmp_dir, Path("/dev/full").open("wb") as full:
+        cwd = Path(tmp_dir)
+        options: dict[str, Any] = {
+            "stdout": full,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "env": base_env(cwd),
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 1) if failure == StdoutFailure.CLOSED else None,
+        }
+        expected = subprocess.run(["pwd", *args], executable=str(COREUTILS_PWD), cwd=cwd, **options)
+        actual = run_candidate(BENCH_PWD_DLL, args, cwd=cwd, **options)
+    assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
+    assert expected.returncode == 1
+
+
+def enter_removed_directory(directory: str) -> None:
+    """Start the child in a directory that no longer has a name."""
+    os.chdir(directory)
+    os.rmdir(directory)
+
+
+# A removed working directory has no name: both programs fail to find it in its parent.
+@pytest.mark.parametrize("args", [[], ["-L"], ["-P", "operand"]])
+def test_removed_working_directory(args: list[str]) -> None:
+    # upstream: none - Checks the recovery path for a directory without a name.
+    results = []
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for run in ("reference", "candidate"):
+            gone = Path(tmp_dir) / "gone"
+            gone.mkdir()
+            options: dict[str, Any] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "check": False,
+                "env": base_env(gone),
+                "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+                "preexec_fn": partial(enter_removed_directory, str(gone)),
+            }
+            if run == "reference":
+                done = subprocess.run(["pwd", *args], executable=str(COREUTILS_PWD), **options)
+            else:
+                done = run_candidate(BENCH_PWD_DLL, args, cwd=Path(tmp_dir), **options)
+            results.append((done.stdout, done.stderr, done.returncode))
+    assert results[1] == results[0]
+    assert results[0][2] == 1
 
 
 def test_deferred_pwd_long_path_placeholder() -> None:
