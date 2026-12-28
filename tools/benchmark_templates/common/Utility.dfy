@@ -31,8 +31,9 @@ module {{CLASS_NAME}} {
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

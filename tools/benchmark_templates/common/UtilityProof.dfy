@@ -1,17 +1,15 @@
 include "{{SPEC_PREFIX}}{{CLASS_NAME}}Spec.dfy"
-include "{{IMPL_PREFIX}}{{CLASS_NAME}}Core.dfy"
 
 module {{CLASS_NAME}}Proof {
   import BenchIO
-  import Schema = {{CLASS_NAME}}Schema
-  import Core = {{CLASS_NAME}}Core
-  import Spec = {{CLASS_NAME}}Spec
+  import opened Emission
+  import opened {{CLASS_NAME}}Schema
+  import opened {{CLASS_NAME}}Spec
 
-  twostate lemma CoreSummaryImpliesSpec(
-    raw: Schema.{{CLASS_NAME}}CmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
-    ensures Spec.Spec(raw, io, exit)
+  // TODO: add the lemmas that Core needs for PreparedSpec.
+  twostate lemma ReportImpliesSpec(raw: {{CLASS_NAME}}CmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+    ensures Spec(raw, io, exit)
   {
-    // TODO: prove this connection after replacing the false placeholder relations.
   }
 }
