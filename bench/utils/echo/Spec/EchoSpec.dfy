@@ -1,25 +1,16 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
 include "EchoSchema.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
 
 module EchoSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
+  import Sequences
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import EchoSchema
+  import opened BenchWorld
+  import opened Emission
+  import opened EchoSchema
 
-  datatype EchoMode = ModeRun | ModeHelp | ModeVersion
-
-  function PosixlyCorrect(env: map<string, string>): bool
-  {
-    "POSIXLY_CORRECT" in env
-  }
-
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: echo [SHORT-OPTION]... [STRING]...\n"
     + "  or:  echo LONG-OPTION\n"
@@ -63,7 +54,7 @@ module EchoSpec {
     + "or available locally via: info '(coreutils) echo invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "echo (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -74,369 +65,155 @@ module EchoSpec {
     + "Written by Brian Fox and Chet Ramey.\n"
   }
 
-  function ValidEchoOptionChar(c: char): bool
+  const OnWriteError := OutputFailure("echo: write error", 1, AtExit)
+
+  // "-" and then one or more of the letters n, e and E.
+  predicate OptionWord(word: string)
   {
-    c == 'n' || c == 'e' || c == 'E'
+    |word| > 1 && word[0] == '-' && forall i | 1 <= i < |word| :: word[i] in "neE"
   }
 
-  function IsHexDigit(c: char): bool
+  // The first `count` arguments are option words, and the next argument, if there is one, is not.
+  predicate LeadingOptions(arguments: seq<string>, count: nat)
   {
-    ('0' <= c <= '9') || ('a' <= c <= 'f') || ('A' <= c <= 'F')
+    count <= |arguments| &&
+    (forall i | 0 <= i < count :: OptionWord(arguments[i])) &&
+    (count == |arguments| || !OptionWord(arguments[count]))
+  }
+
+  // The letters of option words, in order.
+  function Letters(words: seq<string>): string
+    requires forall i | 0 <= i < |words| :: OptionWord(words[i])
+  {
+    Sequences.Concat(seq(|words|, i requires 0 <= i < |words| && OptionWord(words[i]) => words[i][1..]))
+  }
+
+  // "e" turns the escapes on and "E" turns them off. The last of these letters counts.
+  predicate EscapesOn(letters: string)
+  {
+    exists i | 0 <= i < |letters| :: letters[i] == 'e' && 'E' !in letters[i..]
+  }
+
+  predicate IsHexDigit(c: char)
+  {
+    '0' <= c <= '9' || 'a' <= c <= 'f' || 'A' <= c <= 'F'
   }
 
   function HexValue(c: char): int
     requires IsHexDigit(c)
   {
-    if '0' <= c <= '9' then
-      (c as int) - ('0' as int)
-    else if 'a' <= c <= 'f' then
-      10 + (c as int) - ('a' as int)
-    else
-      10 + (c as int) - ('A' as int)
+    if c <= '9' then c as int - '0' as int
+    else if c <= 'F' then c as int - 'A' as int + 10
+    else c as int - 'a' as int + 10
   }
 
-  predicate OptionToken(token: string)
+  // The number that a string of octal digits stands for.
+  function OctalNumber(digits: string): int
+    decreases |digits|
   {
-    |token| > 1 &&
-    token[0] == '-' &&
-    forall i :: 1 <= i < |token| ==> ValidEchoOptionChar(token[i])
+    if digits == "" then 0
+    else OctalNumber(digits[..|digits| - 1]) * 8 + (digits[|digits| - 1] as int - '0' as int)
   }
 
-  predicate MaximalOptionPrefix(args: seq<string>, next: nat)
-  {
-    next <= |args| &&
-    (forall i :: 0 <= i < next ==> OptionToken(args[i])) &&
-    (next == |args| || !OptionToken(args[next]))
-  }
+  // The escapes that stand for one fixed byte.
+  const NamedEscapes: map<char, RawByte> :=
+    map['a' := 7 as char, 'b' := 8 as char, 'e' := 27 as char, 'f' := 12 as char, 'v' := 11 as char,
+        'n' := '\n', 'r' := '\r', 't' := '\t', '\\' := '\\']
 
-  predicate NoNewlineInPrefix(args: seq<string>, next: nat, noNewline: bool)
-    requires next <= |args|
-  {
-    noNewline ==
-    (exists i ::
-       0 <= i < next &&
-       0 < |args[i]| &&
-       'n' in args[i][1..])
-  }
-
-  predicate LastEscapeOptionEnables(args: seq<string>, next: nat, enabled: bool)
-    requires next <= |args|
-  {
-    enabled ==
-    (exists i ::
-       0 <= i < next &&
-       exists j ::
-         1 <= j < |args[i]| &&
-         args[i][j] == 'e' &&
-         forall k ::
-           0 <= k < next ==>
-             forall l ::
-               1 <= l < |args[k]| &&
-               (i < k || (i == k && j < l)) ==>
-                 args[k][l] != 'e' && args[k][l] != 'E')
-  }
-
-  ghost predicate CommandRelation(
-    raw: EchoSchema.EchoCmdRaw,
-    posixlyCorrect: bool,
-    mode: EchoMode,
-    noNewline: bool,
-    escapes: bool,
-    operands: seq<string>
-  )
-  {
-    var args := raw.args;
-    var allowOptions := !posixlyCorrect || (|args| > 0 && args[0] == "-n");
-    if allowOptions && |args| == 1 && args[0] == "--help" then
-      mode == ModeHelp &&
-      !noNewline &&
-      !escapes &&
-      operands == []
-    else if allowOptions && |args| == 1 && args[0] == "--version" then
-      mode == ModeVersion &&
-      !noNewline &&
-      !escapes &&
-      operands == []
-    else if allowOptions then
-      mode == ModeRun &&
-      exists next: nat, doV9: bool ::
-        MaximalOptionPrefix(args, next) &&
-        NoNewlineInPrefix(args, next, noNewline) &&
-        LastEscapeOptionEnables(args, next, doV9) &&
-        escapes == (doV9 || posixlyCorrect) &&
-        operands == args[next..]
-    else
-      mode == ModeRun &&
-      !noNewline &&
-      escapes == posixlyCorrect &&
-      operands == args
-  }
-
-  predicate OctalSpan(text: string, start: nat, count: nat, limit: nat)
-  {
-    start <= |text| &&
-    count <= limit &&
-    start + count <= |text| &&
-    (forall i :: start <= i < start + count ==> BenchWorld.IsOctalDigit(text[i])) &&
-    (count >= 1 ==> BenchWorld.IsOctalDigit(text[start])) &&
-    (count >= 2 ==> BenchWorld.IsOctalDigit(text[start + 1])) &&
-    (count >= 3 ==> BenchWorld.IsOctalDigit(text[start + 2])) &&
-    (count == limit ||
-     start + count == |text| ||
-     !BenchWorld.IsOctalDigit(text[start + count]))
-  }
-
-  function OctalSpanValue(text: string, start: nat, count: nat): int
-    requires start + count <= |text|
-    requires count <= 3
-    requires count >= 1 ==> BenchWorld.IsOctalDigit(text[start])
-    requires count >= 2 ==> BenchWorld.IsOctalDigit(text[start + 1])
-    requires count >= 3 ==> BenchWorld.IsOctalDigit(text[start + 2])
-  {
-    if count == 0 then
-      0
-    else if count == 1 then
-      BenchWorld.CharToDigit(text[start])
-    else if count == 2 then
-      BenchWorld.CharToDigit(text[start]) * 8 +
-      BenchWorld.CharToDigit(text[start + 1])
-    else
-      BenchWorld.CharToDigit(text[start]) * 64 +
-      BenchWorld.CharToDigit(text[start + 1]) * 8 +
-      BenchWorld.CharToDigit(text[start + 2])
-  }
-
-  ghost predicate EscapeUnitRelation(
-    text: string,
-    lo: nat,
-    hi: nat,
-    piece: BenchWorld.Bytes,
-    stopped: bool
-  )
+  // The unit of `text` from `lo` to `hi`, a plain character or one backslash escape, prints `piece`.
+  // `stops` is true for "\c". A backslash without a known escape after it is printed as it is.
+  ghost predicate EscapeUnit(text: string, lo: nat, hi: nat, piece: Bytes, stops: bool)
   {
     lo < |text| &&
-    if text[lo] != '\\' || lo + 1 >= |text| then
-      hi == lo + 1 && piece == Utf8.EncodeChar(text[lo]) && !stopped
+    if text[lo] != '\\' || lo + 1 == |text| then
+      hi == lo + 1 && piece == Utf8.EncodeChar(text[lo]) && !stops
     else
       var e := text[lo + 1];
-      if e == 'c' then
-        hi == lo + 2 && piece == [] && stopped
-      else if e == 'a' then
-        hi == lo + 2 && piece == [(7 as char)] && !stopped
-      else if e == 'b' then
-        hi == lo + 2 && piece == [(8 as char)] && !stopped
-      else if e == 'e' then
-        hi == lo + 2 && piece == [(27 as char)] && !stopped
-      else if e == 'f' then
-        hi == lo + 2 && piece == [(12 as char)] && !stopped
-      else if e == 'n' then
-        hi == lo + 2 && piece == [(10 as char)] && !stopped
-      else if e == 'r' then
-        hi == lo + 2 && piece == [(13 as char)] && !stopped
-      else if e == 't' then
-        hi == lo + 2 && piece == [(9 as char)] && !stopped
-      else if e == 'v' then
-        hi == lo + 2 && piece == [(11 as char)] && !stopped
-      else if e == '\\' then
-        hi == lo + 2 && piece == ['\\'] && !stopped
-      else if e == 'x' && lo + 2 < |text| && IsHexDigit(text[lo + 2]) then
-        var count := if lo + 3 < |text| && IsHexDigit(text[lo + 3]) then 2 else 1;
-        hi == lo + 2 + count &&
-        piece == [
-          (if count == 2 then
-             HexValue(text[lo + 2]) * 16 + HexValue(text[lo + 3])
-           else
-             HexValue(text[lo + 2])) as char
-        ] &&
-        !stopped
-      else if e == 'x' then
-        hi == lo + 2 && piece == ['\\', 'x'] && !stopped
-      else if e == '0' then
-        exists count: nat {:trigger OctalSpan(text, lo + 2, count, 3)} ::
-          OctalSpan(text, lo + 2, count, 3) &&
-          hi == lo + 2 + count &&
-          piece == [(OctalSpanValue(text, lo + 2, count) % 256) as char] &&
-          !stopped
-      else if BenchWorld.IsOctalDigit(e) then
-        exists count: nat {:trigger OctalSpan(text, lo + 1, count, 3)} ::
-          1 <= count <= 3 &&
-          OctalSpan(text, lo + 1, count, 3) &&
-          hi == lo + 1 + count &&
-          piece == [(OctalSpanValue(text, lo + 1, count) % 256) as char] &&
-          !stopped
+      stops == (e == 'c') &&
+      if e == 'x' && lo + 2 < |text| && IsHexDigit(text[lo + 2]) then
+        // one or two hexadecimal digits
+        if lo + 3 < |text| && IsHexDigit(text[lo + 3]) then
+          hi == lo + 4 && piece == [(HexValue(text[lo + 2]) * 16 + HexValue(text[lo + 3])) as char]
+        else
+          hi == lo + 3 && piece == [HexValue(text[lo + 2]) as char]
+      else if IsOctalDigit(e) then
+        // "\0" takes up to three more digits. Another digit is the first of up to three.
+        var start := if e == '0' then lo + 2 else lo + 1;
+        start <= hi <= |text| && hi - start <= 3 &&
+        (forall i | start <= i < hi :: IsOctalDigit(text[i])) &&
+        (hi - start == 3 || hi == |text| || !IsOctalDigit(text[hi])) &&
+        piece == [(OctalNumber(text[start..hi]) % 256) as char]
       else
-        hi == lo + 2 && piece == ['\\'] + Utf8.EncodeChar(e) && !stopped
+        hi == lo + 2 &&
+        piece == if e == 'c' then []
+        else if e in NamedEscapes then [NamedEscapes[e]]
+        else ['\\'] + Utf8.EncodeChar(e)
   }
 
-  ghost predicate EscapedPartition(
-    text: string,
-    start: nat,
-    out: BenchWorld.Bytes,
-    stopped: bool,
-    inputCuts: seq<nat>,
-    outputCuts: seq<nat>
-  )
+  // What the escapes of `text` print. `stopped`: a "\c" in it ends the output there.
+  ghost predicate Unescaped(text: string, output: Bytes, stopped: bool)
   {
-    |inputCuts| == |outputCuts| &&
-    0 < |inputCuts| &&
-    start <= |text| &&
-    inputCuts[0] == start &&
-    outputCuts[0] == 0 &&
-    inputCuts[|inputCuts| - 1] <= |text| &&
-    outputCuts[|outputCuts| - 1] == |out| &&
-    (!stopped ==> inputCuts[|inputCuts| - 1] == |text|) &&
-    (stopped ==> 1 < |inputCuts|) &&
-    (forall i
-       {:trigger inputCuts[i], inputCuts[i + 1]}
-       {:trigger out[outputCuts[i]..outputCuts[i + 1]]} ::
-       0 <= i && i + 1 < |inputCuts| ==>
-         inputCuts[i] < inputCuts[i + 1] <= |text| &&
-         outputCuts[i] <= outputCuts[i + 1] <= |out| &&
-         EscapeUnitRelation(
-           text,
-           inputCuts[i],
-           inputCuts[i + 1],
-           out[outputCuts[i]..outputCuts[i + 1]],
-           stopped && i + 2 == |inputCuts|
-         ))
+    exists cuts: seq<nat>, pieces: seq<Bytes> ::
+      |cuts| == |pieces| + 1 && cuts[0] == 0 &&
+      (forall i | 0 <= i < |pieces| ::
+         EscapeUnit(text, cuts[i], cuts[i + 1], pieces[i], stopped && i + 1 == |pieces|)) &&
+      (if stopped then pieces != [] else cuts[|pieces|] == |text|) &&
+      output == Sequences.Concat(pieces)
   }
 
-  ghost predicate EscapedStringRelation(
-    text: string, out: BenchWorld.Bytes, stopped: bool
-  )
+  ghost predicate OperandText(operand: string, escapes: bool, output: Bytes, stopped: bool)
   {
-    exists inputCuts: seq<nat>, outputCuts: seq<nat> ::
-      EscapedPartition(text, 0, out, stopped, inputCuts, outputCuts)
+    if escapes then Unescaped(operand, output, stopped) else output == Utf8.Encode(operand) && !stopped
   }
 
-  ghost predicate ArgumentRelation(
-    text: string, escapes: bool, out: BenchWorld.Bytes, stopped: bool
-  )
+  function SpaceSeparated(texts: seq<Bytes>): seq<Bytes>
   {
-    if escapes then
-      EscapedStringRelation(text, out, stopped)
+    seq(|texts|, i requires 0 <= i < |texts| => if i == 0 then texts[i] else " " + texts[i])
+  }
+
+  // The operands with a space between them. A "\c" leaves out what follows it.
+  ghost predicate OperandsText(operands: seq<string>, escapes: bool, output: Bytes, stopped: bool)
+  {
+    exists texts: seq<Bytes> ::
+      |texts| <= |operands| && (if stopped then texts != [] else |texts| == |operands|) &&
+      (forall i | 0 <= i < |texts| ::
+         OperandText(operands[i], escapes, texts[i], stopped && i + 1 == |texts|)) &&
+      output == Sequences.Concat(SpaceSeparated(texts))
+  }
+
+  // The number of leading arguments that are read as options.
+  predicate OptionCount(arguments: seq<string>, readsOptions: bool, count: nat)
+  {
+    if readsOptions then LeadingOptions(arguments, count) else count == 0
+  }
+
+  // The report prints the operands, then a newline unless "\c" or "-n" leaves it out.
+  ghost predicate OperandsPrinted(operands: seq<string>, escapes: bool, newline: bool, report: Report)
+  {
+    exists text: Bytes, stopped: bool ::
+      OperandsText(operands, escapes, text, stopped) &&
+      report == Printed(text + (if stopped || !newline then "" else "\n"), 0)
+  }
+
+  // `posixlyCorrect`: the environment has POSIXLY_CORRECT. Then the escapes are always on, and options
+  // are read only if the first argument is "-n". --help and --version count only as the whole command line.
+  ghost predicate PreparedSpec(raw: EchoCmdRaw, posixlyCorrect: bool, report: Report)
+  {
+    var arguments := raw.arguments;
+    var readsOptions := !posixlyCorrect || (arguments != [] && arguments[0] == "-n");
+    if readsOptions && arguments == ["--help"] then report == Printed(HelpText(), 0)
+    else if readsOptions && arguments == ["--version"] then report == Printed(VersionText(), 0)
     else
-      out == Utf8.Encode(text) && !stopped
+      exists count: nat ::
+        OptionCount(arguments, readsOptions, count) &&
+        var letters := Letters(arguments[..count]);
+        OperandsPrinted(arguments[count..], posixlyCorrect || EscapesOn(letters), 'n' !in letters, report)
   }
 
-  ghost predicate OperandPartition(
-    args: seq<string>,
-    escapes: bool,
-    out: BenchWorld.Bytes,
-    stopped: bool,
-    count: nat,
-    pieces: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-  {
-    count <= |args| &&
-    |pieces| == count &&
-    |cuts| == count + 1 &&
-    cuts[0] == 0 &&
-    cuts[count] == |out| &&
-    (!stopped ==> count == |args|) &&
-    (stopped ==> 0 < count) &&
-    (forall i {:trigger cuts[i], cuts[i + 1]} ::
-       0 <= i < count ==>
-         cuts[i] <= cuts[i + 1] <= |out| &&
-         ArgumentRelation(args[i], escapes, pieces[i], stopped && i + 1 == count) &&
-         out[cuts[i]..cuts[i + 1]] ==
-         pieces[i] + (if i + 1 < count then [' '] else []))
-  }
-
-  ghost predicate OperandRelation(
-    args: seq<string>, escapes: bool, out: BenchWorld.Bytes, stopped: bool
-  )
-  {
-    exists count: nat, pieces: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      OperandPartition(args, escapes, out, stopped, count, pieces, cuts)
-  }
-
-  ghost predicate OutputRelation(
-    raw: EchoSchema.EchoCmdRaw,
-    posixlyCorrect: bool,
-    out: BenchWorld.Bytes
-  )
-  {
-    exists mode: EchoMode, noNewline: bool, escapes: bool, operands: seq<string> ::
-      CommandRelation(raw, posixlyCorrect, mode, noNewline, escapes, operands) &&
-      if mode == ModeHelp then
-        out == HelpText()
-      else if mode == ModeVersion then
-        out == VersionText()
-      else
-        exists rendered: BenchWorld.Bytes, stopped: bool ::
-          OperandRelation(operands, escapes, rendered, stopped) &&
-          out == rendered + (if stopped || noNewline then [] else "\n")
-  }
-
-  twostate predicate PreparedSpec(raw: EchoSchema.EchoCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    plannedStderr == old(io.stderr()) &&
-    (    exit == 0 &&
-         exists out: BenchWorld.Bytes ::
-           OutputRelation(raw, PosixlyCorrect(old(io.env())), out) &&
-           plannedStdout == old(io.stdout()) + out)
-  }
-
-  function Emits(raw: EchoSchema.EchoCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorText(message: string): string
-  {
-    "echo: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: EchoSchema.EchoCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: EchoCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: EchoSchema.EchoCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report ::
+      PreparedSpec(raw, "POSIXLY_CORRECT" in old(io.env()), report) && Emitted(io, report, OnWriteError, exit)
   }
 }

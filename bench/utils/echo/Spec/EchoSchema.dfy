@@ -1,34 +1,18 @@
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module EchoSchema {
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype EchoCmdRaw = EchoCmdRaw(args: seq<string>)
+  // GNU echo does not call getopt_long, so its arguments are kept as they are.
+  datatype EchoCmdRaw = EchoCmdRaw(arguments: seq<string>)
 
-  method Schema() returns (s: CliTypes.CliSchema)
+  method Schema() returns (schema: CliSchema)
   {
-    s := CliTypes.CliSchema([], false);
+    schema := CliSchema([]);
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
+  method Decode(parsed: ParsedArgs) returns (raw: EchoCmdRaw)
   {
-    cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst, false, false, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: EchoCmdRaw)
-  {
-    raw := EchoCmdRaw(p.positionals);
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    "echo: parse error\n"
-  }
-
-  method EchoFormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := ParseErrorText(e);
+    raw := EchoCmdRaw(parsed.positionals);
   }
 }

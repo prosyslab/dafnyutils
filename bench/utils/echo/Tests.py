@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -157,6 +159,49 @@ def test_posixly_correct_echo_sh_regressions_match_coreutils(args: list[str]) ->
     env = parity_env()
     env["POSIXLY_CORRECT"] = "1"
     assert_echo_parity(args, env=env)
+
+
+# Each escape takes as many digits as it can, and "\\c" drops everything after it.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-e", "\\x4", "\\x414", "\\xfF", "\\xg"],
+        ["-e", "\\0", "\\01234", "\\1234", "\\18", "\\8"],
+        ["-e", "a\\", "\\z", "\\é"],
+        ["-e", "a", "\\c", "b"],
+        ["-e", "x", "y\\cz", "w"],
+        ["-n-"],
+        ["-", "-n"],
+        ["-neEen", "\\n"],
+    ],
+)
+def test_escape_and_option_edges_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/echo.sh
+    assert_echo_parity(args)
+
+
+# With POSIXLY_CORRECT the escapes are on, and only a leading "-n" lets the options be read.
+@pytest.mark.parametrize(
+    "args", [["a\\tb"], ["-e", "a\\n"], ["-n", "--help"], ["-n", "-n", "\\c", "y"], ["x", "-n"]]
+)
+def test_posixly_correct_escapes_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/echo.sh
+    env = parity_env()
+    env["POSIXLY_CORRECT"] = ""
+    assert_echo_parity(args, env=env)
+
+
+# Text that cannot be written ends in a write error with its reason.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["x"], ["-n"], ["-e", "a\\c"], []])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/help/help-version.sh
+    # upstream: coreutils/tests/misc/io-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_ECHO, BENCH_ECHO_DLL, "echo", args, tmp_path, failure
+    )
 
 
 @pytest.mark.dafny_verify

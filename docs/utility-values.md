@@ -64,24 +64,18 @@ so no lemma is needed. [`OperandPart`](../bench/utils/dirname/Spec/DirnameSpec.d
 
 ### Implementation
 
-[`Command`](../bench/utils/echo/Impl/EchoCore.dfy) scans the initial run of valid
-`-n`, `-e` and `-E` option tokens. The last escape-setting option determines
-that setting; `POSIXLY_CORRECT` also changes option recognition and enables
-escape interpretation. `RenderEscaped` decodes named, octal and hexadecimal
-escapes. A `\c` stops the remaining argument and all later arguments, and
-suppresses the final newline. `RenderOperands` joins processed arguments with
-spaces; ordinary execution starts with status 0.
+[`Prepare`](../bench/utils/echo/Impl/EchoCore.dfy) reads `POSIXLY_CORRECT`, takes the leading `-n`, `-e`
+and `-E` words as options and collects their letters. `ReadUnit` reads one character or escape,
+`Unescape` applies it along one operand, and `RenderOperands` joins the operands with spaces until a `\c`.
+The arguments are not getopt options, so the entry plans the run from `argv` without the shared reader.
 
 ### Proof idea
 
-[`CommandRelation`](../bench/utils/echo/Spec/EchoSpec.dfy) characterizes the maximal
-option prefix and its effective settings without using the scanner.
-`EscapedPartition` divides an argument and its output into corresponding
-escape units; only the final unit may stop processing. `OperandPartition`
-extends this to arguments, spaces and early stopping.
-[`OutputSatisfiesRelation`](../bench/utils/echo/Proof/EchoProof.dfy) combines the
-scanner correspondence and these partitions to establish the exact output,
-including whether a newline is permitted.
+[`PreparedSpec`](../bench/utils/echo/Spec/EchoSpec.dfy) relates the number of option words, their letters
+and the printed operands. `EscapeUnit` says what one character or escape prints, `Unescaped` cuts an operand
+into such units, and `OperandsText` joins the operands. The loops of Core keep the cuts and the pieces as
+witnesses. [`EchoProof`](../bench/utils/echo/Proof/EchoProof.dfy) adds how the letters and the last `-e` or
+`-E` grow with one more word or letter.
 
 ## expr
 

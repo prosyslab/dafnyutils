@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/EchoSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "EchoCore.dfy"
-include "../Spec/EchoSpec.dfy"
 include "../Proof/EchoProof.dfy"
 
 module Echo {
   import BenchIO
-  import CP = EchoProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import EchoSchema
-  import Exec = EchoCore
-  import ES = EchoSpec
+  import CliTypes
+  import S = EchoSchema
+  import Core = EchoCore
+  import Proof = EchoProof
+  import Spec = EchoSpec
 
-  class {:termination false} EchoBenchmarkItem extends BenchItem.BenchmarkItemTwostate<EchoSchema.EchoCmdRaw> {
-    constructor()
-    {
-    }
+  class EchoBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.EchoCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,36 +21,27 @@ module Echo {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := EchoSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.EchoCmdRaw)
     {
-      cfg := EchoSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: EchoSchema.EchoCmdRaw)
+    // GNU echo reads its own options: "--" and unknown options are operands.
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.EchoCmdRaw>)
     {
-      raw := EchoSchema.Decode(parsed);
+      plan := CliTypes.CliRun(S.EchoCmdRaw(if argv == [] then [] else argv[1..]));
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := EchoSchema.EchoFormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<EchoSchema.EchoCmdRaw>)
-    {
-      var args := if |argv| > 0 then argv[1..] else [];
-      plan := CliTypes.CliRun(EchoSchema.EchoCmdRaw(args));
-    }
-
-    method RunCore(raw: EchoSchema.EchoCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.EchoCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures ES.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Exec.RunCore(raw, io);
-      CP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
