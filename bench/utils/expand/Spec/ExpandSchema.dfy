@@ -1,211 +1,259 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
+include "../../../core/Utf8.dfy"
 
 module ExpandSchema {
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened BenchWorld
+  import opened CliTypes
+  import opened Sequences
 
-  datatype ExpandMode = ModeRun | ModeHelp | ModeVersion | ModeInvalidTabs
-  datatype Input = Stdin | File(path: BenchWorld.Path)
-  datatype TabArg = TabArg(text: string, tokenIndex: int)
-  datatype RepeatMode = RepeatNone | RepeatFixed(width: nat) | RepeatIncremental(width: nat)
-  datatype TabStops = TabStops(stops: seq<nat>, repeat: RepeatMode)
-  datatype MarkerKind = MarkerNone | MarkerSlash | MarkerPlus
-  datatype MarkerScan = MarkerScan(index: nat, marker: MarkerKind, hasMarker: bool)
-  datatype TabAccum = TabAccum(
-    stops: seq<nat>,
-    extendSize: nat,
-    incrementSize: nat,
-    activeMarker: MarkerKind
-  )
-  datatype NatParse = NatOk(value: nat) | NatErr
-  datatype TabAccumParse = TabAccumOk(acc: TabAccum) | TabAccumErr(value: BenchWorld.Bytes)
-  datatype TabParse = TabOk(tabs: TabStops) | TabErr(value: BenchWorld.Bytes)
-  datatype OptionScan =
-    | ScanContinue(acc: TabAccum)
-    | ScanHelp
-    | ScanVersion
-    | ScanInvalidTabs(value: BenchWorld.Bytes)
+  // A number of a tab list stands alone, after "/" or after "+".
+  datatype Marker = Listed | Extend | Increment
+  datatype Entry = Entry(marker: Marker, value: nat)
 
-  datatype ExpandCmdRaw = ExpandCmdRaw(
-    tabArgs: seq<TabArg>,
-    seenInitial: bool,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    operands: seq<string>
-  )
+  // The listed tab stops and the sizes given by "/N" and "+N", 0 if there is none.
+  datatype TabSpec = TabSpec(stops: seq<nat>, extend: nat, increment: nat)
 
-  datatype ExpandCmd = ExpandCmd(
-    mode: ExpandMode,
-    tabs: TabStops,
-    initialOnly: bool,
-    invalidTabsValue: BenchWorld.Bytes,
-    inputs: seq<Input>
-  )
+  // `whileReading`: GNU reports the diagnostics while it reads the options, not after them.
+  datatype ExpandMode = ModeRun | ModeHelp | ModeVersion | ModeBadTabs(diagnostics: Bytes, whileReading: bool)
 
-  function NumericShortTabText(ch: char, value: CliTypes.OptionalString): string
+  datatype ExpandCmdRaw = ExpandCmdRaw(mode: ExpandMode, initialOnly: bool, tabs: TabSpec, operands: seq<string>)
+
+  // Commas and blanks cut a tab list into words.
+  predicate IsSeparator(ch: char)
   {
-    match value
-    case None => [ch]
-    case Some(suffix) => [ch] + suffix
+    ch == ',' || ch == ' ' || ch == '\t'
   }
 
-  method Schema() returns (s: CliTypes.CliSchema)
+  predicate IsMarker(ch: char)
   {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("expand.tabs", ['t'], ["tabs"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("expand.initial", ['i'], ["initial"], CliTypes.NoArg),
-        CliTypes.OptionDecl("expand.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("expand.version", [], ["version"], CliTypes.NoArg),
-        CliTypes.OptionDecl(
-          "expand.numeric-tabs",
-          ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
-          [],
-          CliTypes.OptArg
-        )
-      ],
-      true
-    );
+    ch == '/' || ch == '+'
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
+  predicate IsDigit(ch: char)
   {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
+    '0' <= ch <= '9'
   }
 
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: ExpandCmdRaw)
+  predicate HasDigit(text: string)
   {
-    var tabArgs: seq<TabArg> := [];
-    var seenInitial := false;
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
+    exists i | 0 <= i < |text| :: IsDigit(text[i])
+  }
 
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+  // The number that the digits of `text` spell. GNU reads past a misplaced "/" or "+".
+  function Value(text: string): nat
+  {
+    if text == "" then 0
+    else
+      var last := text[|text| - 1];
+      var rest := Value(text[..|text| - 1]);
+      if IsDigit(last) then rest * 10 + (last as int - '0' as int) else rest
+  }
+
+  // Where the word that holds position `p` starts.
+  function WordStart(text: string, p: nat): (start: nat)
+    requires p <= |text|
+    ensures start <= p
+  {
+    if p == 0 || IsSeparator(text[p - 1]) then p else WordStart(text, p - 1)
+  }
+
+  // The last "/" or "+" before position `p` holds for a number that ends there.
+  function MarkerAt(text: string, p: nat): Marker
+    requires p <= |text|
+  {
+    if p == 0 then Listed
+    else if text[p - 1] == '/' then Extend
+    else if text[p - 1] == '+' then Increment
+    else MarkerAt(text, p - 1)
+  }
+
+  predicate EndsNumber(text: string, end: nat)
+    requires end <= |text|
+  {
+    (end == |text| || IsSeparator(text[end])) && HasDigit(text[WordStart(text, end)..end])
+  }
+
+  function EntryAt(text: string, end: nat): Entry
+    requires end <= |text|
+  {
+    Entry(MarkerAt(text, end), Value(text[WordStart(text, end)..end]))
+  }
+
+  // The entries of the words that end before position `p`.
+  function EntriesBefore(text: string, p: nat): seq<Entry>
+    requires p <= |text| + 1
+  {
+    if p == 0 then []
+    else EntriesBefore(text, p - 1) + (if EndsNumber(text, p - 1) then [EntryAt(text, p - 1)] else [])
+  }
+
+  // GNU refuses a second "/N" or "+N" unless every one before it was 0.
+  predicate Repeats(entry: Entry, earlier: seq<Entry>)
+  {
+    !entry.marker.Listed? && exists other | other in earlier :: other.marker == entry.marker && other.value != 0
+  }
+
+  // INTMAX_MAX, the largest tab stop.
+  const MaxTab: nat := 9223372036854775807
+
+  function Quote(text: string): Bytes
+  {
+    StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(text))
+  }
+
+  function RepeatMessage(marker: Marker): Bytes
+  {
+    Quote(if marker.Extend? then "/" else "+") + " specifier only allowed with the last value"
+  }
+
+  function LeadingDigits(text: string): string
+  {
+    if text != "" && IsDigit(text[0]) then [text[0]] + LeadingDigits(text[1..]) else ""
+  }
+
+  function FromFirstDigit(text: string): string
+  {
+    if text != "" && !IsDigit(text[0]) then FromFirstDigit(text[1..]) else text
+  }
+
+  // What is wrong at one position of a tab list. After a `Fatal` finding GNU reads no further.
+  datatype Finding = Fine | Note(message: Bytes) | Fatal(message: Bytes)
+
+  // `earlier` are the entries of the tab lists before this one.
+  function FindingAt(text: string, p: nat, earlier: seq<Entry>): Finding
+    requires p < |text|
+  {
+    var start := WordStart(text, p);
+    var word := text[start..p];
+    var ch := text[p];
+    if IsSeparator(ch) then
+      if EndsNumber(text, p) && Repeats(EntryAt(text, p), earlier + EntriesBefore(text, p))
+      then Fatal(RepeatMessage(MarkerAt(text, p)))
+      else Fine
+    else if IsMarker(ch) then
+      if HasDigit(word) then Note(Quote([ch]) + " specifier not at start of number: " + Quote(text[p..])) else Fine
+    else if IsDigit(ch) then
+      if Value(word) <= MaxTab < Value(word + [ch])
+      then Note("tab stop is too large " + Quote(LeadingDigits(FromFirstDigit(text[start..]))))
+      else Fine
+    else Fatal("tab size contains invalid character(s): " + Quote(text[p..]))
+  }
+
+  // The messages from position `p` on.
+  function Findings(text: string, p: nat, earlier: seq<Entry>): seq<Bytes>
+    requires p <= |text|
+    decreases |text| - p
+  {
+    if p == |text| then []
+    else
+      match FindingAt(text, p, earlier)
+      case Fine => Findings(text, p + 1, earlier)
+      case Note(message) => [message] + Findings(text, p + 1, earlier)
+      case Fatal(message) => [message]
+  }
+
+  // Every message about one tab list. GNU adds the last number only if nothing was wrong before.
+  function TabListMessages(text: string, earlier: seq<Entry>): seq<Bytes>
+  {
+    var found := Findings(text, 0, earlier);
+    if found == [] && EndsNumber(text, |text|) && Repeats(EntryAt(text, |text|), earlier + EntriesBefore(text, |text|))
+    then [RepeatMessage(MarkerAt(text, |text|))]
+    else found
+  }
+
+  function ListedStops(entries: seq<Entry>): seq<nat>
+  {
+    if entries == [] then []
+    else
+      var last := entries[|entries| - 1];
+      ListedStops(entries[..|entries| - 1]) + (if last.marker.Listed? then [last.value] else [])
+  }
+
+  // The value of the last entry with `marker`, 0 if there is none.
+  function LastValue(entries: seq<Entry>, marker: Marker): nat
+  {
+    if entries == [] then 0
+    else if entries[|entries| - 1].marker == marker then entries[|entries| - 1].value
+    else LastValue(entries[..|entries| - 1], marker)
+  }
+
+  // The first stop that is 0 or not above the one before it.
+  function StopsError(stops: seq<nat>, previous: nat): Bytes
+  {
+    if stops == [] then []
+    else if stops[0] == 0 then "tab size cannot be 0"
+    else if stops[0] <= previous then "tab sizes must be ascending"
+    else StopsError(stops[1..], stops[0])
+  }
+
+  // What GNU checks after the options.
+  function TabsError(tabs: TabSpec): Bytes
+  {
+    var error := StopsError(tabs.stops, 0);
+    if error != [] then error
+    else if tabs.extend != 0 && tabs.increment != 0 then "'/' specifier is mutually exclusive with '+'"
+    else []
+  }
+
+  function ErrorLine(message: Bytes): Bytes
+  {
+    "expand: " + message + "\n"
+  }
+
+  function ErrorLines(messages: seq<Bytes>): Bytes
+  {
+    var lines: seq<Bytes> := seq(|messages|, i requires 0 <= i < |messages| => ErrorLine(messages[i]));
+    Concat(lines)
+  }
+
+  // The long options in the order of GNU's `longopts`, then the historical form such as -4 or -3,7.
+  method Schema() returns (schema: CliSchema)
+  {
+    schema := CliSchema([
+                          OptionDecl("expand.tabs", ['t'], ["tabs"], ReqArg),
+                          OptionDecl("expand.initial", ['i'], ["initial"], NoArg),
+                          OptionDecl("expand.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("expand.version", [], ["version"], NoArg, Exits),
+                          OptionDecl("expand.digits", "0123456789", [], OptArg)
+                        ]);
+  }
+
+  // The tab list of an option: the value of -t, or the digit of the historical form with what follows it.
+  function TabText(option: OptOccurrence): string
+  {
+    var value := if option.value.Some? then option.value.value else "";
+    if option.key == "expand.digits" && option.src.Short? then [option.src.ch] + value else value
+  }
+
+  // The reader stops at the first tab list that GNU refuses and at the first --help or --version.
+  method Decode(parsed: ParsedArgs) returns (raw: ExpandCmdRaw)
+  {
+    raw := ExpandCmdRaw(ModeRun, false, TabSpec([], 0, 0), parsed.positionals);
+    var entries: seq<Entry> := [];
+    for i := 0 to |parsed.options|
     {
-      var occ := p.options[i];
-      if occ.key == "expand.tabs" {
-        match occ.value
-        case Some(value) =>
-          tabArgs := tabArgs + [TabArg(value, occ.tokenIndex)];
-        case None =>
-      }
-      if occ.key == "expand.numeric-tabs" {
-        match occ.src
-        case Short(ch) =>
-          tabArgs := tabArgs + [TabArg(
-                                  NumericShortTabText(ch, occ.value), occ.tokenIndex
-                                )];
-        case Long(_) =>
-      }
-      if occ.key == "expand.initial" {
-        seenInitial := true;
-      }
-      if occ.key == "expand.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
+      var option := parsed.options[i];
+      match option.key
+      case "expand.help" => return raw.(mode := ModeHelp);
+      case "expand.version" => return raw.(mode := ModeVersion);
+      case "expand.initial" => raw := raw.(initialOnly := true);
+      case _ =>
+        var text := TabText(option);
+        var messages := TabListMessages(text, entries);
+        if messages != [] {
+          return raw.(mode := ModeBadTabs(ErrorLines(messages), true));
         }
-      }
-      if occ.key == "expand.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
-        }
-      }
-      i := i + 1;
+        entries := entries + EntriesBefore(text, |text| + 1);
     }
-
-    raw := ExpandCmdRaw(tabArgs, seenInitial, seenHelp, seenVersion, helpTokenIndex, versionTokenIndex, p.positionals);
-  }
-
-  function TryHelpText(): BenchWorld.Bytes
-  {
-    "Try 'expand --help' for more information.\n"
-  }
-
-  function HasPrefix(text: string, prefix: string): bool
-  {
-    |prefix| <= |text| && text[..|prefix|] == prefix
-  }
-
-  function BeforeEquals(text: string): string
-    decreases |text|
-  {
-    if |text| == 0 || text[0] == '=' then
-      ""
-    else
-      [text[0]] + BeforeEquals(text[1..])
-  }
-
-  function CanonicalLongName(rawToken: string): string
-  {
-    var name := if |rawToken| > 2 then BeforeEquals(rawToken[2..]) else "";
-    if HasPrefix("tabs", name) then "tabs"
-    else if HasPrefix("initial", name) then "initial"
-    else if HasPrefix("help", name) then "help"
-    else if HasPrefix("version", name) then "version"
-    else name
-  }
-
-  function ShortErrorCharFrom(rawToken: string, i: nat): char
-    requires i <= |rawToken|
-    decreases |rawToken| - i
-  {
-    if i == |rawToken| then
-      '?'
-    else if rawToken[i] == 'i' then
-      ShortErrorCharFrom(rawToken, i + 1)
-    else
-      rawToken[i]
-  }
-
-  function ShortErrorChar(rawToken: string): char
-  {
-    if |rawToken| > 1 then ShortErrorCharFrom(rawToken, 1) else '?'
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "expand: unrecognized option '" + e.rawToken + "'\n" + TryHelpText()
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        var option: string := [ShortErrorChar(e.rawToken)];
-        "expand: invalid option -- '" + option + "'\n" + TryHelpText()
-      else
-        "expand: invalid option\n" + TryHelpText()
-    else if e.kind == CliTypes.UnexpectedValue then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "expand: option '--" + CanonicalLongName(e.rawToken) +
-        "' doesn't allow an argument\n" + TryHelpText()
-      else
-        var option: string := [ShortErrorChar(e.rawToken)];
-        "expand: invalid option -- '" + option + "'\n" + TryHelpText()
-    else if e.kind == CliTypes.MissingValue then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "expand: option '--" + CanonicalLongName(e.rawToken) +
-        "' requires an argument\n" + TryHelpText()
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        var option: string := [ShortErrorChar(e.rawToken)];
-        "expand: option requires an argument -- '" +
-        option + "'\n" + TryHelpText()
-      else
-        "expand: option requires an argument\n" + TryHelpText()
-    else
-      "expand: option '" + e.rawToken + "' is ambiguous\n" + TryHelpText()
-  }
-
-  method ExpandFormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := Utf8.Encode(ParseErrorText(e));
+    var tabs := TabSpec(ListedStops(entries), LastValue(entries, Extend), LastValue(entries, Increment));
+    var error := TabsError(tabs);
+    if error != [] {
+      return raw.(mode := ModeBadTabs(ErrorLines([error]), false));
+    }
+    raw := raw.(tabs := tabs);
   }
 }

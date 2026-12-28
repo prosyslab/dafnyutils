@@ -46,6 +46,14 @@ characters) on each line to spaces.
 
 ## Benchmark scope
 
+Implemented: `-i`, `-t LIST` with `/N` and `+N`, the historical form such as `-4` or `-3,7`, file and standard-input
+operands, read diagnostics, a closed standard input, `--help` and `--version` in the C locale.
+
 Not implemented:
 
-- Locale-sensitive multibyte display width: the benchmark counts byte columns in `LC_ALL=C`.
+- A tab stop that is too large and that a misplaced `/` or `+` splits into two runs of digits: GNU reads the word
+  again and repeats its messages, without end for some lists; expand gives each message once.
+- Tab stops so far apart that one tab fills the memory: GNU writes the spaces as it goes.
+- Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; expand reads
+  every input and prints every diagnostic first.
+- Multibyte characters and their display widths: the C locale counts bytes.

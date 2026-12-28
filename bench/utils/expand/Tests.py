@@ -1,12 +1,19 @@
 """Check expand tab expansion parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -449,6 +457,87 @@ def test_version_exit_successfully_matches_coreutils() -> None:
             run_bench_expand(["--version"], cwd),
             ignore_stderr_when_exit_nonzero=False,
         )
+
+
+# GNU reports each misplaced specifier and ends at the first repeated one or at a foreign byte.
+@pytest.mark.parametrize(
+    "tabs",
+    [
+        "/1,/2,3x",
+        "1/2,/3,/4",
+        "4/8",
+        "/4,8",
+        "/0,/4",
+        "/4,/0",
+        "4/,8",
+        "+4,/8",
+        "/4,+8",
+        "99999999999999999999,5x",
+        "1,99999999999999999999,/4,/5",
+        "9223372036854775807",
+        "9223372036854775808",
+        "5,4,/2,+3",
+        "0,5",
+        ",,",
+        "/",
+    ],
+)
+def test_tab_list_diagnostics_match_coreutils(tmp_path: Path, tabs: str) -> None:
+    # upstream: coreutils/tests/misc/expand.pl
+    assert_result_matches_reference(
+        run_system_expand(["-t", tabs], tmp_path),
+        run_bench_expand(["-t", tabs], tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# The data of all inputs is one stream of lines, also behind a failed read.
+def test_line_across_inputs_matches_coreutils(tmp_path: Path) -> None:
+    (tmp_path / "n").write_bytes(b"abc")
+    (tmp_path / "m").write_bytes(b"\td\b\te\n\tf\n")
+    for args in (["-t4", "n", "missing", "m"], ["-i", "n", ".", "m"], ["-t", "2,6", "m", "n", "m"]):
+        assert_result_matches_reference(
+            run_system_expand(args, tmp_path),
+            run_bench_expand(args, tmp_path),
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+# A standard input that was never open fails to read and to close.
+@pytest.mark.parametrize("args", [[], ["-"], ["-", "-"], ["a", "-"], ["a"]])
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"a\tb\n")
+    options = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "preexec_fn": partial(os.close, 0),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    expected = subprocess.run(["expand", *args], executable=str(COREUTILS_EXPAND), **options)
+    actual = run_candidate(BENCH_EXPAND_DLL, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A failed write is reported after the diagnostics, with a reason only if output was still pending.
+@pytest.mark.parametrize(
+    "args", [["--help"], ["a"], ["a", "missing"], ["missing", "a"], ["missing"], ["empty"]]
+)
+def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"a\tb\n")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_EXPAND, BENCH_EXPAND_DLL, "expand", args, tmp_path, StdoutFailure.FULL
+    )
 
 
 # The expand CLI schema module verifies independently.
