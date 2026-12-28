@@ -83,10 +83,11 @@ cat
 
 ## Benchmark scope
 
-Implemented: all options, standard input, and the diagnostics for inputs and for a standard output that rejects writes.
+Implemented: all options, standard input, the refusal of an input that is the output file, and the diagnostics for
+inputs and for a standard output that rejects writes or is closed.
 
 Not implemented:
 
-- `cat FILE >> FILE`: GNU reports "input file is output file". The IO model cannot tell which file standard output is.
-- `cat FILE >&-`: GNU reports "standard output: Bad file descriptor" before it reads anything. The IO model shows a closed
-  standard output only when something is written to it.
+- `cat missing FILE > FILE 2>&1`: GNU also refuses `FILE` there, because the diagnostic before it went into `FILE`.
+  Diagnostics are not counted in the position of the output file, so a refusal that only they cause is missing. The exit
+  status is 1 in both.

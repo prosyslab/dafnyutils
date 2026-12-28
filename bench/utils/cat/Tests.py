@@ -4,6 +4,7 @@ import fcntl
 import os
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -494,11 +495,96 @@ def test_proc_cpuinfo_show_ends_placeholder() -> None:
     pytest.skip("requires procfs-specific dynamic output normalization")
 
 
-def test_same_input_output_descriptor_placeholder() -> None:
-    # Not ported yet: these regressions require stdout opened as the input file
-    # in truncate, append, or read/write fd modes instead of stdout=PIPE.
+# GNU refuses an input that is the file of its standard output while it has bytes before the end of the output.
+@pytest.mark.parametrize(
+    ("args", "stdin_name", "stdout_name", "stdout_mode"),
+    [
+        (["a", "b"], "/dev/null", "a", "ab"),
+        (["b", "a"], "/dev/null", "a", "wb"),
+        (["b", "a"], "/dev/null", "a", "r+b"),
+        (["a", "a"], "/dev/null", "a", "r+b"),
+        (["link", "b"], "/dev/null", "a", "ab"),
+        (["-"], "a", "a", "ab"),
+        (["b", "-", "b"], "a", "a", "ab"),
+        (["empty", "b"], "/dev/null", "empty", "ab"),
+        (["-E", "cr", "a"], "/dev/null", "a", "wb"),
+        (["-n", "b", "a"], "/dev/null", "a", "wb"),
+        (["/dev/null", "a"], "/dev/null", "/dev/null", "wb"),
+    ],
+)
+def test_input_that_is_the_output_matches_coreutils(
+    tmp_path: Path, args: list[str], stdin_name: str, stdout_name: str, stdout_mode: str
+) -> None:
     # upstream: coreutils/tests/cat/cat-self.sh
-    pytest.skip("requires direct file descriptor redirection support")
+    def run(candidate: bool) -> tuple[bytes, int, dict[str, bytes]]:
+        contents = {"a": b"one\n", "b": b"two\n", "cr": b"\r", "empty": b""}
+        for name, data in contents.items():
+            (tmp_path / name).write_bytes(data)
+        if not (tmp_path / "link").is_symlink():
+            (tmp_path / "link").symlink_to("a")
+        with (
+            (tmp_path / stdin_name).open("rb") as stdin,
+            (tmp_path / stdout_name).open(stdout_mode) as stdout,
+        ):
+            options: dict = {
+                "cwd": tmp_path,
+                "env": parity_env(),
+                "stdin": stdin,
+                "stdout": stdout,
+                "stderr": subprocess.PIPE,
+                "check": False,
+                "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            }
+            if candidate:
+                completed = run_candidate(BENCH_CAT_DLL, args, **options)
+            else:
+                completed = subprocess.run(["cat", *args], executable=str(COREUTILS_CAT), **options)
+        return (
+            completed.stderr,
+            completed.returncode,
+            {name: (tmp_path / name).read_bytes() for name in contents},
+        )
+
+    assert run(candidate=True) == run(candidate=False)
+
+
+# A standard stream that is closed at start gives GNU's diagnostics.
+@pytest.mark.parametrize(
+    ("args", "closed"),
+    [
+        ([], 0),
+        (["a"], 0),
+        (["a", "-", "a"], 0),
+        (["-E", "cr", "-"], 0),
+        (["a"], 1),
+        (["missing"], 1),
+        (["--help"], 1),
+        (["a", "missing"], 2),
+    ],
+)
+def test_closed_standard_stream_matches_coreutils(
+    tmp_path: Path, args: list[str], closed: int
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"one\n")
+    (tmp_path / "cr").write_bytes(b"\r")
+    options: dict = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        "preexec_fn": partial(os.close, closed),
+    }
+    ref = subprocess.run(["cat", *args], executable=str(COREUTILS_CAT), **options)
+    bench = run_candidate(BENCH_CAT_DLL, args, **options)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
 
 
 # --help and --version print the exact GNU text.

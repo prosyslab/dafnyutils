@@ -6,6 +6,7 @@ module CatProof {
   import opened CatSchema
   import opened CatSpec
   import opened Emission
+  import opened InputFiles
   import opened Sequences
 
   lemma ConcatAppend<T>(first: seq<seq<T>>, second: seq<seq<T>>)
@@ -57,6 +58,33 @@ module CatProof {
     var before := NumberedBefore(cmd, data, p);
     assert NumberedBefore(cmd, data, p + 1) == if Numbered(cmd, data, p) then before + {p} else before;
     assert (set q: nat | q <= p && Numbered(cmd, data, q)) == NumberedBefore(cmd, data, p + 1);
+  }
+
+  // Printing the whole data at once gives the pieces that nothing follows.
+  lemma AlonePieces(cmd: CatCmdRaw, data: Bytes, pieces: seq<Bytes>)
+    requires |pieces| == |data| && forall k: nat | k < |data| :: pieces[k] == PrintedByte(cmd, data, k)
+    ensures pieces == PiecesAlone(cmd, data)
+  {
+    var alone := PiecesAlone(cmd, data);
+    assert |alone| == |pieces|;
+    forall k | 0 <= k < |pieces|
+      ensures pieces[k] == alone[k]
+    {
+    }
+  }
+
+  // What the inputs have delivered after one more of them.
+  lemma MoreTaken(inputs: seq<Input>, outcomes: seq<Outcome>, outcome: Outcome)
+    requires |outcomes| < |inputs|
+    ensures Concat(Delivered(outcomes + [outcome])) == Concat(Delivered(outcomes)) + DataOf(outcome)
+    ensures Concat(FromStdin(inputs, Delivered(outcomes + [outcome]))) ==
+            Concat(FromStdin(inputs, Delivered(outcomes))) + if inputs[|outcomes|].Stdin? then DataOf(outcome) else []
+  {
+    var texts := Delivered(outcomes);
+    var more := Delivered(outcomes + [outcome]);
+    assert more == texts + [DataOf(outcome)];
+    assert more[..|texts|] == texts;
+    assert FromStdin(inputs, more)[..|texts|] == FromStdin(inputs, texts);
   }
 
   twostate lemma ReportImpliesSpec(raw: CatCmdRaw, io: BenchIO.IO, report: Report, exit: int)

@@ -30,7 +30,7 @@ module Cat {
     }
 
     method RunCore(raw: S.CatCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
+      modifies io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
       ghost var report;
