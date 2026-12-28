@@ -56,6 +56,8 @@ Not implemented:
 - Tab stops so far apart that one tab fills the memory: GNU writes the spaces as it goes.
 - Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; expand reads
   every input and prints every diagnostic first.
+- Closed pipes: GNU is ended by `SIGPIPE` without a message; expand reports a failed write and exits 1. With the
+  signal ignored, both report the failed write.
 - Multibyte characters and their display widths: the C locale counts bytes.
 - Merged streams: GNU writes each diagnostic between the outputs around it. expand writes all of standard output and
   then all diagnostics, so `2>&1` can show them in another order.
