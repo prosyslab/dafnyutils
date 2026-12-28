@@ -60,15 +60,8 @@ Not implemented:
   46624     1 a                              00157     1 a
   ```
 
-- Terminal standard input: standard input is modeled as one fixed byte sequence, but GNU clears
-  end-of-file after each `-`, so a later `-` reads newly typed input. Counterexample, `sum - -` on
-  a terminal, typing `a`, Enter, Ctrl-D, `b`, Enter, Ctrl-D:
-
-  ```text
-  GNU:              Specification:
-  32826     1 -     32826     1 -
-  00059     1 -     00000     0 -
-  ```
+- Closed pipes: GNU is ended by `SIGPIPE` without a message; sum reports a failed write and exits 1.
+  With the signal ignored, both report the failed write.
 
 - Interleaving of standard output and standard error: the IO model keeps them as two separate
   byte sequences and does not record their relative order, so all checksum lines are written
