@@ -8182,7 +8182,10 @@ module IOContract {
             }
           }
         }
-        assert InodeValidLinkObservations(result);
+        assert InodeValidLinkObservations(result) by {
+          hide *;
+          reveal InodeValidLinkObservations();
+        }
 
         if id == fs.namespace.id {
           assert [] in InodeNamespaceIdPaths(fs.namespace, id);

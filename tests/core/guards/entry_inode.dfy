@@ -36,7 +36,18 @@ module EntryInodeGuard {
     var st := io.GetFileStatus("/proc", false);
     if st.Err? { return false; }
     b := st.v.hostKey.inode != e.v.inode;
-    if b { Proc(fs, st.v); }
+    if b {
+      // Each precondition of the call is proved from the one contract it comes from.
+      assert FsContainsPath(fs, "/proc") by {
+        hide *;
+        reveal C.ReadDirInodeFields, C.ResultErrno;
+      }
+      assert C.FileStatusStructureContractFields(fs, "/proc", false, true, st.v, 0) by {
+        hide *;
+        reveal C.GetFileStatusSpec, C.ObservedNativeFileStatusContractFields, C.ResultValue, C.ResultErrno;
+      }
+      Proc(fs, st.v);
+    }
   }
 
   lemma Root(fs: FileSystem)
