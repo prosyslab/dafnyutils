@@ -342,16 +342,12 @@ command-level bridge also preserves operand-error selection and status.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/true/Impl/TrueCore.dfy) returns 0 and selects either
-help text, version text or no output. Ordinary execution performs no stream
-writes. Help and version use the emission path, so a write failure changes
-their final status to 1.
+[`Prepare`](../bench/utils/true/Impl/TrueCore.dfy) prints the help or version text if `--help` or
+`--version` is the whole command line, and nothing otherwise. The status is 0, or 1 if the text cannot be
+written. The arguments are not options, so the entry plans the run from `argv` without the shared reader.
 
 ### Proof idea
 
-[`PreparedSpec`](../bench/utils/true/Spec/TrueSpec.dfy) requires the selected text
-and normal status 0, with empty planned output in ordinary mode.
-[`PreparedSummaryImpliesPreparedSpec`](../bench/utils/true/Proof/TrueProof.dfy)
-discharges the mode cases directly. `Emits` and the emission relation distinguish
-the ordinary no-write result from informational output whose writes may fail;
-the final bridge carries that distinction into the utility specification.
+[`PreparedSpec`](../bench/utils/true/Spec/TrueSpec.dfy) states the report for the three cases. `Prepare`
+returns it directly, and a failed write of the text is covered by the shared
+[`Emitted`](../bench/core/Emission.dfy).

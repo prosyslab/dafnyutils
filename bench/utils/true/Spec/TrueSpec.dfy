@@ -1,17 +1,13 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
 include "TrueSchema.dfy"
+include "../../../core/Emission.dfy"
 
 module TrueSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
-  import BenchWorld
-  import Schema = TrueSchema
+  import opened BenchWorld
+  import opened Emission
+  import opened TrueSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: true [ignored command line arguments]\n"
     + "  or:  true OPTION\n"
@@ -34,7 +30,7 @@ module TrueSpec {
     + "or available locally via: info '(coreutils) true invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "true (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -45,79 +41,20 @@ module TrueSpec {
     + "Written by Jim Meyering.\n"
   }
 
-  twostate predicate PreparedSpec(raw: Schema.TrueCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  const OnWriteError := OutputFailure("true: write error", 1, AtExit)
 
+  // --help and --version count only as the whole command line. Every other argument is ignored.
+  ghost predicate PreparedSpec(raw: TrueCmdRaw, report: Report)
   {
-    plannedStderr == old(io.stderr()) &&
-    (    var cmd := Schema.Command(raw);
-         if cmd.mode == Schema.ModeHelp then
-           plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-           exit == 0
-         else if cmd.mode == Schema.ModeVersion then
-           plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-           exit == 0
-         else
-           plannedStdout == old(io.stdout()) &&
-           exit == 0)
+    report ==
+    if raw.arguments == ["--help"] then Printed(HelpText(), 0)
+    else if raw.arguments == ["--version"] then Printed(VersionText(), 0)
+    else Report([], 0)
   }
 
-  function Emits(raw: Schema.TrueCmdRaw): bool
-  {
-    Schema.Command(raw).mode == Schema.ModeHelp || Schema.Command(raw).mode == Schema.ModeVersion
-  }
-
-  function StreamWriteErrorText(message: string): string
-  {
-    "true: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.TrueCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: TrueCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.TrueCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

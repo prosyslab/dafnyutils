@@ -11,6 +11,8 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -187,18 +189,40 @@ def test_raw_argument_count_with_trailing_separator_matches_coreutils(
         assert_same_result(ref, bench)
 
 
-def test_closed_stdout_placeholder() -> None:
-    # Not ported yet: the current bench runner always captures stdout with PIPE,
-    # so it cannot execute with stdout closed.
-    # upstream: coreutils/tests/misc/close-stdout.sh
-    pytest.skip("requires closed stdout support in the runner")
-
-
-def test_dev_full_help_version_placeholder() -> None:
-    # Not ported yet: the current bench runner always captures stdout with PIPE,
-    # so it cannot model /dev/full write failures.
+# Only a whole --help or --version is recognized. Abbreviations and option syntax are ignored.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--hel"],
+        ["--vers"],
+        ["-n"],
+        ["--"],
+        ["--", "--help"],
+        ["--help=x"],
+        [""],
+        ["--help", "--help"],
+    ],
+)
+def test_other_arguments_match_coreutils(tmp_path: Path, args: list[str]) -> None:
     # upstream: coreutils/tests/misc/false-status.sh
-    pytest.skip("requires stdout redirection support in the runner")
+    assert_result_matches_reference(
+        run_system_true(args, tmp_path),
+        run_bench_true(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# Information that cannot be written ends in a write error with its reason. Nothing else is written.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["--help", "x"], []])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/help/help-version.sh
+    # upstream: coreutils/tests/misc/io-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_TRUE, BENCH_TRUE_DLL, "true", args, tmp_path, failure
+    )
 
 
 @pytest.mark.dafny_verify
