@@ -1,21 +1,17 @@
 include "UnlinkSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 
 module UnlinkSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
   import BenchIO
-  import BenchWorld
-  import CliTypes
-  import Schema = UnlinkSchema
-  import Utf8 = Utf8Semantics
-  import CliModel
   import C = IOContract
+  import CliText
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened UnlinkSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: unlink FILE\n"
     + "  or:  unlink OPTION\n"
@@ -34,7 +30,7 @@ module UnlinkSpec {
     + "or available locally via: info '(coreutils) unlink invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "unlink (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -45,254 +41,52 @@ module UnlinkSpec {
     + "Written by Michael Stone.\n"
   }
 
-
-  function LongOptionName(token: string): string
+  function MissingOperandText(): Bytes
   {
-    var eq := CliModel.FindChar(token, '=');
-    var name := if eq >= 0 then token[..eq] else token;
-    if |name| > 2 && CliModel.HasPrefix(name, "--") then
-      var abbreviation := name[2..];
-      if CliModel.HasPrefix("help", abbreviation) then "--help"
-      else if CliModel.HasPrefix("version", abbreviation) then "--version"
-      else name
-    else name
+    "unlink: missing operand\n" + CliText.TryHelpText("unlink")
   }
 
-  function ParseErrorTextPart1(): StreamWorld.Bytes
+  function ExtraOperandText(quotedOperand: Bytes): Bytes
   {
-    "unlink: unrecognized option '"
+    "unlink: extra operand " + quotedOperand + "\n" + CliText.TryHelpText("unlink")
   }
 
-  function ParseErrorTextPart2(): StreamWorld.Bytes
+  function CannotUnlinkText(quotedPath: Bytes, reason: string): Bytes
   {
-    "'\n"
+    "unlink: cannot unlink " + quotedPath + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function ParseErrorTextPart3(): StreamWorld.Bytes
+  const OnWriteError := OutputFailure("unlink: write error", 1, AtExit)
+
+  twostate predicate UnlinkResult(io: BenchIO.IO, path: Path, err: int)
+    reads io.fsRegion
   {
-    "Try 'unlink --help' for more information.\n"
+    C.UnlinkPathSpec(old(io.fs()), old(io.now()), old(io.trustedFilesystem()), io.fs(), path, err == 0, err)
   }
 
-  function ParseErrorTextPart4(): StreamWorld.Bytes
+  // The file system effect of the run and what it prints.
+  twostate predicate PreparedSpec(raw: UnlinkCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion
   {
-    "unlink: invalid option -- '"
-  }
-
-  function ParseErrorTextPart5(): StreamWorld.Bytes
-  {
-    "unlink: invalid option\nTry 'unlink --help' for more information.\n"
-  }
-
-  function ParseErrorTextPart6(): StreamWorld.Bytes
-  {
-    "unlink: option '"
-  }
-
-  function ParseErrorTextPart7(): StreamWorld.Bytes
-  {
-    "' doesn't allow an argument\n"
-  }
-
-  function ParseErrorTextPart8(): StreamWorld.Bytes
-  {
-    "' is ambiguous\n"
-  }
-
-  function ParseErrorTextPart9(): StreamWorld.Bytes
-  {
-    "unlink: "
-  }
-
-  function ParseErrorTextPart10(): StreamWorld.Bytes
-  {
-    "missing option value"
-  }
-
-  function ParseErrorTextPart11(): StreamWorld.Bytes
-  {
-    "parse error"
-  }
-
-  function ParseErrorTextPart12(): StreamWorld.Bytes
-  {
-    " at token '"
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError): BenchWorld.Bytes
-  {
-    var shortOptionPrefix: string := ParseErrorTextPart4();
-    var text: string := if err.kind == CliTypes.UnknownOption then
-                          if |err.rawToken| > 2 && err.rawToken[0] == '-' && err.rawToken[1] == '-' then
-                            ParseErrorTextPart1() + err.rawToken + ParseErrorTextPart2() +
-                            ParseErrorTextPart3()
-                          else if |err.rawToken| > 1 && err.rawToken[0] == '-' then
-                            shortOptionPrefix + [err.rawToken[1]] + ParseErrorTextPart2() +
-                            ParseErrorTextPart3()
-                          else
-                            ParseErrorTextPart5()
-                        else if err.kind == CliTypes.UnexpectedValue then
-                          ParseErrorTextPart6() + LongOptionName(err.rawToken) +
-                          ParseErrorTextPart7() +
-                          ParseErrorTextPart3()
-                        else if err.kind == CliTypes.Ambiguous then
-                          ParseErrorTextPart6() + err.rawToken + ParseErrorTextPart8() +
-                          ParseErrorTextPart3()
-                        else
-                          ParseErrorTextPart9() +
-                          (if err.kind == CliTypes.MissingValue
-                           then ParseErrorTextPart10()
-                           else ParseErrorTextPart11()) +
-                          ParseErrorTextPart12() + err.rawToken + ParseErrorTextPart2();
-    Utf8.Encode(text)
-  }
-
-  twostate predicate UnlinkResult(
-    io: BenchIO.IO,
-    path: BenchWorld.Path,
-    ok: bool,
-    err: int
-  )
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion
-  {
-    C.UnlinkPathSpec(
-      old(io.fs()),
-      old(io.now()),
-      old(io.trustedFilesystem()),
-      io.fs(),
-      path,
-      ok,
-      err
-    )
-  }
-
-  function MissingOperandText(): BenchWorld.Bytes
-  {
-    "unlink: missing operand\n"
-    + "Try 'unlink --help' for more information.\n"
-  }
-
-  function ExtraOperandText(quotedOperand: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    "unlink: extra operand " + quotedOperand + "\n"
-    + "Try 'unlink --help' for more information.\n"
-  }
-
-  function CannotUnlinkTextPart1(): StreamWorld.Bytes
-  {
-    "unlink: cannot unlink "
-  }
-
-  function CannotUnlinkTextPart2(): StreamWorld.Bytes
-  {
-    ": "
-  }
-
-  function CannotUnlinkTextPart3(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function CannotUnlinkText(
-    quotedPath: BenchWorld.Bytes,
-    reason: string
-  ): BenchWorld.Bytes
-  {
-    CannotUnlinkTextPart1() + quotedPath + CannotUnlinkTextPart2()
-    + Utf8.Encode(reason) + CannotUnlinkTextPart3()
-  }
-
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
-  {
-    "unlink: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion
-  {
-    if raw.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] + HelpTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] + VersionTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode != Schema.ModeRun then
-      match raw.mode
-      case ModeExtraOperand(operand) =>
-        io.fs() == old(io.fs()) &&
-        plannedStdout == [] &&
-        plannedStderr == [] +
-        ExtraOperandText(C.QuoteArgumentResult(Utf8.Encode(operand))) &&
-        exit == 1
-      case _ => false
-    else if |raw.operands| == 0 then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] &&
-      plannedStderr == [] + MissingOperandText() &&
-      exit == 1
+    if raw.mode.ModeRun? && |raw.operands| == 1 then
+      var path := raw.operands[0];
+      exists err: int ::
+        UnlinkResult(io, path, err) &&
+        report == (if err == 0 then Printed([], 0)
+                   else Rejected(CannotUnlinkText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err)), 1))
     else
-      exists ok: bool, err: int ::
-        UnlinkResult(io, raw.operands[0], ok, err) &&
-        plannedStdout == [] &&
-        (if ok then
-           plannedStderr == [] && exit == 0
-         else
-           plannedStderr == [] +
-           CannotUnlinkText(C.QuoteafPathResult(raw.operands[0]), C.CLocaleErrnoTextResult(err)) &&
-           exit == 1)
+      io.fs() == old(io.fs()) &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun =>
+                  Rejected(if raw.operands == [] then MissingOperandText()
+                           else ExtraOperandText(C.QuoteArgumentResult(Utf8.Encode(raw.operands[1]))), 1)
   }
 
-  twostate predicate Spec(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  twostate predicate Spec(raw: UnlinkCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, output, diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

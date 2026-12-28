@@ -1,163 +1,72 @@
-include "../../../core/Utf8.dfy"
 include "../Spec/UnlinkSpec.dfy"
-include "../../../core/IO.dfy"
-include "../Spec/UnlinkSchema.dfy"
 
 module UnlinkCore {
-  import Text = UnlinkSpec
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import IOContract
   import BenchIO
   import BenchWorld
-  import Schema = UnlinkSchema
-  import Spec = UnlinkSpec
   import C = IOContract
   import Utf8 = Utf8Semantics
+  import opened Emission
+  import opened UnlinkSchema
+  import opened UnlinkSpec
 
-  opaque twostate predicate PreparedSummary(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion
-  {
-    if raw.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] + Spec.HelpTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] + Spec.VersionTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode != Schema.ModeRun then
-      match raw.mode
-      case ModeExtraOperand(operand) =>
-        io.fs() == old(io.fs()) &&
-        plannedStdout == [] &&
-        plannedStderr == [] +
-        Spec.ExtraOperandText(C.QuoteArgumentResult(Utf8.Encode(operand))) &&
-        exit == 1
-      case _ => false
-    else if |raw.operands| == 0 then
-      io.fs() == old(io.fs()) &&
-      plannedStdout == [] &&
-      plannedStderr == [] + Spec.MissingOperandText() &&
-      exit == 1
-    else
-      exists ok: bool, err: int ::
-        Spec.UnlinkResult(io, raw.operands[0], ok, err) &&
-        plannedStdout == [] &&
-        (if ok then
-           plannedStderr == [] && exit == 0
-         else
-           plannedStderr == [] +
-           Spec.CannotUnlinkText(C.QuoteafPathResult(raw.operands[0]), C.CLocaleErrnoTextResult(err)) &&
-           exit == 1)
-  }
-
-  twostate predicate CoreSummary(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit, output, diagnostics) &&
-      Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                          io.trustedStreams(), output, diagnostics, normalExit, exit)
-  }
-
-  method Prepare(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
+  method Prepare(raw: UnlinkCmdRaw, io: BenchIO.IO) returns (report: Report)
     modifies io.fsRegion
-    ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
+    ensures PreparedSpec(raw, io, report)
   {
-
-    reveal PreparedSummary();    ghost var emissionBeforeOut: StreamWorld.Bytes := [];
-    ghost var emissionBeforeErr: StreamWorld.Bytes := [];
-    plannedStdout := [];
-    plannedStderr := [];
-    if raw.mode == Schema.ModeHelp {
-      plannedStdout := plannedStdout + (Spec.HelpTextSpec());
-      exit := 0;
-    } else if raw.mode == Schema.ModeVersion {
-      plannedStdout := plannedStdout + (Spec.VersionTextSpec());
-      exit := 0;
-    } else if raw.mode.ModeExtraOperand? {
-      var quotedOperand := io.QuoteArgument(Utf8.Encode(raw.mode.operand));
-      plannedStderr := plannedStderr + (Spec.ExtraOperandText(quotedOperand));
-      exit := 1;
-    } else if |raw.operands| == 0 {
-      plannedStderr := plannedStderr + (Spec.MissingOperandText());
-      exit := 1;
-    } else {
-      var unlinkPathResult := io.UnlinkPath(raw.operands[0]);
-      var ok := unlinkPathResult.Ok?;
-      var err := IOContract.ResultErrno(unlinkPathResult);
-      assert Spec.UnlinkResult(io, raw.operands[0], ok, err);
-
-      if ok {
-        exit := 0;
-      } else {
-        var reason := io.GetCLocaleErrnoText(err);
-        var quotedPath := io.QuoteafPath(raw.operands[0]);
-        plannedStderr := plannedStderr + (Text.CannotUnlinkText(quotedPath, reason));
-        exit := 1;
-
-        assert C.GetCLocaleErrnoTextSpec(err, reason);
-        assert Spec.UnlinkResult(io, raw.operands[0], ok, err);
+    match raw.mode
+    case ModeHelp => return Printed(HelpText(), 0);
+    case ModeVersion => return Printed(VersionText(), 0);
+    case ModeRun =>
+      if |raw.operands| == 0 {
+        return Rejected(MissingOperandText(), 1);
       }
-    }
-    assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-      hide *;
-      reveal PreparedSummary();
-    }
+      if |raw.operands| != 1 {
+        var quoted := io.QuoteArgument(Utf8.Encode(raw.operands[1]));
+        return Rejected(ExtraOperandText(quoted), 1);
+      }
+      var path := raw.operands[0];
+      var result := io.UnlinkPath(path);
+      var err := C.ResultErrno(result);
+      assert UnlinkResult(io, path, err);
+      if err == 0 {
+        return Printed([], 0);
+      }
+      var reason := io.GetCLocaleErrnoText(err);
+      var quotedPath := io.QuoteafPath(path);
+      return Rejected(CannotUnlinkText(quotedPath, reason), 1);
   }
 
-
-  method Flush(output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-               normalExit: int, io: BenchIO.IO) returns (exit: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var committed: nat := 0;
-    var outErr := 0;
-    if |output| != 0 {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
       var result := io.WriteStdout(output);
-      committed := StreamContract.WriteResultCommitted(result);
-      outErr := StreamContract.ResultErrno(result);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var finalDiagnostics := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostics := diagnostics + Text.WriteErrorText(reason);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert finalDiagnostics == diagnostics + (if outErr == 0 then []
-                                              else Spec.WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errCommitted: nat := 0;
-    var errErr := 0;
-    if |finalDiagnostics| != 0 {
-      var result := io.WriteStderr(finalDiagnostics);
-      errCommitted := StreamContract.WriteResultCommitted(result);
-      errErr := StreamContract.ResultErrno(result);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            finalDiagnostics, errCommitted, errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-    assert Spec.EmissionOutcomeFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                      io.trustedStreams(), output, diagnostics, normalExit, exit, committed, outErr, errCommitted, errErr);
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.UnlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: UnlinkCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.fsRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, output, diagnostics := Prepare(raw, io);
-    assert PreparedSummary(raw, io, normalExit, output, diagnostics);
-    exit := Flush(output, diagnostics, normalExit, io);
-    assert PreparedSummary(raw, io, normalExit, output, diagnostics);
-    assert Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                               io.trustedStreams(), output, diagnostics, normalExit, exit);
-    assert exists emitted: StreamWorld.Bytes, reported: StreamWorld.Bytes, preparedExit: int ::
-        PreparedSummary(raw, io, preparedExit, emitted, reported) &&
-        Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                            io.trustedStreams(), emitted, reported, preparedExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -359,6 +361,36 @@ def test_no_permission_matches_coreutils(executables: tuple[Path, Path], tmp_pat
     finally:
         ref_dir.chmod(0o755)
         bench_dir.chmod(0o755)
+
+
+# A long option that takes no value, and an abbreviation of one, are rejected as GNU does.
+@pytest.mark.parametrize(
+    "args", [["--h=1"], ["--version=x", "--help"], ["--=x"], ["--bogus=1", "a"], ["f", "--he=2"]]
+)
+def test_option_errors_match_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_parity(executables, args, tmp_path)
+
+
+# A non-ASCII short option preserves GNU getopt's first-byte diagnostic.
+def test_non_ascii_short_option_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - Adds byte-exact invalid-option diagnostic parity.
+    # upstream-reason: parity.
+    assert_parity(executables, ["-é"], tmp_path)
+
+
+# Information and diagnostics that cannot be written end as GNU ends them.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["nothing"], []])
+def test_failing_stdout_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/close-stdout.sh
+    assert_failing_stdout_matches_reference(*executables, UTILITY, args, tmp_path, failure)
 
 
 # Check each proof module as well as the entry contract required by make check.
