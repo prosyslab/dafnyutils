@@ -1,15 +1,8 @@
-"""The guard judgement of `tools/verify_core.py`."""
+"""The guard judgement of `tools.verify_core`."""
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
-SCRIPT = Path(__file__).resolve().parents[2] / "tools/verify_core.py"
-SPEC = importlib.util.spec_from_file_location("verify_core", SCRIPT)
-assert SPEC is not None and SPEC.loader is not None
-verify_core = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(verify_core)
+from tools import verify_core
 
 GUARD_FILE = """module M {
   lemma Helper()

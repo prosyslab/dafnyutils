@@ -19,7 +19,7 @@ test-final:
 	@$(MAKE) --no-print-directory test-unit && $(MAKE) --no-print-directory test-integration
 
 verify-core:
-	@python3 tools/verify_core.py --jobs $(CORE_JOBS) $(if $(CORE_CORES),--cores $(CORE_CORES))
+	@PYTHONPATH=src python3 -m tools.verify_core --jobs $(CORE_JOBS) $(if $(CORE_CORES),--cores $(CORE_CORES))
 
 scaffold:
 	@test -n "$(KIND)" -a -n "$(ID)" || \
