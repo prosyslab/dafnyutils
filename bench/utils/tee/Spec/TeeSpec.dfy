@@ -1,307 +1,191 @@
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "TeeSchema.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module TeeSpec {
-
-  const ReadErrorMessageSpecText0: BenchWorld.Bytes := "tee: "
-
-  const ReadErrorMessageSpecText1: BenchWorld.Bytes := ": "
-
-  const ReadErrorMessageSpecText2: BenchWorld.Bytes := "\n"
-
-  const WriteErrorMessageTextText0: BenchWorld.Bytes := "tee: "
-
-  const WriteErrorMessageTextText1: BenchWorld.Bytes := ": "
-
-  const WriteErrorMessageTextText2: BenchWorld.Bytes := "\n"
-
-  const StdinReadErrorTextText0: BenchWorld.Bytes := "tee: read error: "
-
-  const StdinReadErrorTextText1: BenchWorld.Bytes := "\n"
-
-  const WriteErrorTextText0: BenchWorld.Bytes := "tee: 'standard output': "
-
-  const WriteErrorTextText1: BenchWorld.Bytes := "tee: write error: "
-
-  const WriteErrorTextText2: BenchWorld.Bytes := "\n"
-
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import Schema = TeeSchema
+  import C = IOContract
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened TeeSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
-    "Usage: tee [OPTION]... [FILE]...\n"
-    + "Copy standard input to each FILE, and also to standard output.\n"
-    + "\n"
-    + "  -a, --append\n"
-    + "         append to the given FILEs, do not overwrite\n"
-    + "  -i, --ignore-interrupts\n"
-    + "         ignore interrupt signals\n"
-    + "  -p\n"
-    + "         operate in a more appropriate MODE with pipes\n"
-    + "      --output-error[=MODE]\n"
-    + "         set behavior on write error.  See MODE below\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "MODE determines behavior with write errors on the outputs:\n"
-    + "  warn           diagnose errors writing to any output\n"
-    + "  warn-nopipe    diagnose errors writing to any output not a pipe\n"
-    + "  exit           exit on error writing to any output\n"
-    + "  exit-nopipe    exit on error writing to any output not a pipe\n"
-    + "The default MODE for the -p option is 'warn-nopipe'.\n"
-    + "With \"nopipe\" MODEs, exit immediately if all outputs become broken pipes.\n"
-    + "The default operation when --output-error is not specified, is to\n"
-    + "exit immediately on error writing to a pipe, and diagnose errors\n"
-    + "writing to non pipe outputs.\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/tee>\n"
-    + "or available locally via: info '(coreutils) tee invocation'\n"
+    @"Usage: tee [OPTION]... [FILE]...
+Copy standard input to each FILE, and also to standard output.
+
+  -a, --append
+         append to the given FILEs, do not overwrite
+  -i, --ignore-interrupts
+         ignore interrupt signals
+  -p
+         operate in a more appropriate MODE with pipes
+      --output-error[=MODE]
+         set behavior on write error.  See MODE below
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+MODE determines behavior with write errors on the outputs:
+  warn           diagnose errors writing to any output
+  warn-nopipe    diagnose errors writing to any output not a pipe
+  exit           exit on error writing to any output
+  exit-nopipe    exit on error writing to any output not a pipe
+The default MODE for the -p option is 'warn-nopipe'.
+With ""nopipe"" MODEs, exit immediately if all outputs become broken pipes.
+The default operation when --output-error is not specified, is to
+exit immediately on error writing to a pipe, and diagnose errors
+writing to non pipe outputs.
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/tee>
+or available locally via: info '(coreutils) tee invocation'
+"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
-    "tee (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by Mike Parker, Richard M. Stallman, and David MacKenzie.\n"
+    @"tee (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Mike Parker, Richard M. Stallman, and David MacKenzie.
+"
   }
 
-  function ReadErrnoTextSpec(err: BenchWorld.IOError): string
+  // Only --help and --version report a failed write this way. A copying run uses StandardOutputText.
+  const OnWriteError := OutputFailure("tee: write error", 1, AtExit)
+
+  function StandardOutputText(reason: string): Bytes
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    "tee: 'standard output': " + Utf8.Encode(reason) + "\n"
   }
 
-  ghost function WriteErrnoTextSpec(err: int): string
+  function OutputErrorText(path: Path, reason: string): Bytes
   {
-    IOContract.CLocaleErrnoTextResult(err)
+    "tee: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function ReadErrorMessageSpec(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  function ReadErrorText(reason: string): Bytes
   {
-    ReadErrorMessageSpecText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-    ReadErrorMessageSpecText1 + Utf8.Encode(ReadErrnoTextSpec(err)) + ReadErrorMessageSpecText2
+    "tee: read error: " + Utf8.Encode(reason) + "\n"
   }
 
-  function WriteErrorMessageText(path: BenchWorld.Path, reason: string): BenchWorld.Bytes
+  function CloseInputText(reason: string): Bytes
   {
-    WriteErrorMessageTextText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-    WriteErrorMessageTextText1 + Utf8.Encode(reason) + WriteErrorMessageTextText2
+    "tee: standard input: " + Utf8.Encode(reason) + "\n"
   }
 
-  ghost function WriteErrorMessageSpec(path: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    WriteErrorMessageText(path, WriteErrnoTextSpec(err))
-  }
-
-  function CommandSpec(raw: Schema.TeeCmdRaw): Schema.TeeCmd
-  {
-    var mode :=
-      if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-        Schema.ModeHelp
-      else if raw.seenVersion then
-        Schema.ModeVersion
-      else
-        Schema.ModeRun;
-    Schema.TeeCmd(mode, raw.seenAppend, raw.seenIgnoreInterrupts, raw.operands)
-  }
-
-  ghost predicate WriteOneSpecFields(
-    append: bool,
-    path: BenchWorld.Path,
-    input: BenchWorld.Bytes,
-    preFs: BenchWorld.FileSystem,
-    preProps: map<string, string>,
-    preNow: int,
-    preCredentials: BenchWorld.ProcessCredentials,
-    preTrustedFilesystem: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    fs2: BenchWorld.FileSystem,
-    stderr: BenchWorld.Bytes,
-    exit: int
+  // Writing or, with -a, appending `data` to `path` in the file system `before` gave `result` and `after`.
+  ghost predicate FileWritten(
+    append: bool, path: Path, data: Bytes, before: FileSystem, after: FileSystem, result: IOResult<WriteReceipt>,
+    umask: bv32, now: int, credentials: ProcessCredentials,
+    files: TrustedFilesystemRequest -> TrustedFilesystemResult
   )
   {
     if append then
-      exists ok: bool, writeErr: int, committed: nat, stage: BenchWorld.FileWriteStage ::
-        IOContract.AppendFileSpec(preFs, preProps, preNow, preCredentials, preTrustedFilesystem,
-                                  fs2, path, input, ok, writeErr, committed, stage) &&
-        stderr == (if ok then [] else WriteErrorMessageSpec(path, writeErr)) &&
-        exit == (if ok then 0 else 1)
+      C.AppendFileSpec(before, umask, now, credentials, files, after, path, data, result.Ok?,
+                       C.ResultErrno(result), C.WriteResultCommitted(result), C.WriteResultStage(result))
     else
-      exists ok: bool, writeErr: int, committed: nat, stage: BenchWorld.FileWriteStage ::
-        IOContract.WriteFileSpec(preFs, preProps, preNow, preCredentials, preTrustedFilesystem,
-                                 fs2, path, input, ok, writeErr, committed, stage) &&
-        stderr == (if ok then [] else WriteErrorMessageSpec(path, writeErr)) &&
-        exit == (if ok then 0 else 1)
+      C.WriteFileSpec(before, umask, now, credentials, files, after, path, data, result.Ok?,
+                      C.ResultErrno(result), C.WriteResultCommitted(result), C.WriteResultStage(result))
   }
 
-  datatype WriteState = WriteState(
-    fs: BenchWorld.FileSystem,
-    stderr: BenchWorld.Bytes,
-    exit: int
-  )
+  // When GNU meets a failed output: as it opens the files, while it copies or as it closes them.
+  datatype Phase = Opening | Writing | Closing
 
-  opaque ghost predicate WriteStepRelation(
-    append: bool,
-    path: BenchWorld.Path,
-    input: BenchWorld.Bytes,
-    preProps: map<string, string>,
-    preNow: int,
-    preCredentials: BenchWorld.ProcessCredentials,
-    preTrustedFilesystem: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    before: WriteState,
-    after: WriteState
-  )
+  predicate FailedIn(result: IOResult<WriteReceipt>, phase: Phase)
   {
-    exists stepErr: BenchWorld.Bytes, stepExit: int ::
-      WriteOneSpecFields(append, path, input, before.fs, preProps, preNow, preCredentials,
-                         preTrustedFilesystem, after.fs, stepErr, stepExit) &&
-      after.stderr == before.stderr + stepErr &&
-      after.exit == (if before.exit == 0 && stepExit == 0 then 0 else 1)
+    result.Err? &&
+    phase ==
+    match C.WriteResultStage(result)
+    case WriteOpenFailed => Opening
+    case WriteCloseFailed => Closing
+    case _ => Writing
   }
 
-  opaque ghost predicate WriteOutputsSpecFields(
-    append: bool,
-    outputs: seq<BenchWorld.Path>,
-    input: BenchWorld.Bytes,
-    preFs: BenchWorld.FileSystem,
-    preProps: map<string, string>,
-    preNow: int,
-    preCredentials: BenchWorld.ProcessCredentials,
-    preTrustedFilesystem: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    fs2: BenchWorld.FileSystem,
-    stderr: BenchWorld.Bytes,
-    exit: int
-  )
+  ghost function OutputError(path: Path, result: IOResult<WriteReceipt>, phase: Phase): Bytes
   {
-    exists states: seq<WriteState> ::
-      |states| == |outputs| + 1 &&
-      states[0] == WriteState(preFs, [], 0) &&
-      states[|outputs|] == WriteState(fs2, stderr, exit) &&
-      forall i {:trigger WriteStepRelation(append, outputs[i], input, preProps, preNow, preCredentials,
-                                           preTrustedFilesystem, states[i], states[i + 1])} ::
-        0 <= i < |outputs| ==>
-          WriteStepRelation(append, outputs[i], input, preProps, preNow, preCredentials,
-                            preTrustedFilesystem, states[i], states[i + 1])
+    if FailedIn(result, phase) then OutputErrorText(path, ErrorReason(result.e)) else []
   }
 
-  function StdinReadErrorText(reason: string): BenchWorld.Bytes
+  // The diagnostics for the outputs that failed in `phase`, in command-line order.
+  ghost function OutputErrors(outputs: seq<Path>, results: seq<IOResult<WriteReceipt>>, phase: Phase): Bytes
+    requires |results| == |outputs|
   {
-    StdinReadErrorTextText0 + Utf8.Encode(reason) + StdinReadErrorTextText1
+    var lines: seq<Bytes> := seq(|outputs|, i requires 0 <= i < |outputs| => OutputError(outputs[i], results[i], phase));
+    Concat(lines)
   }
 
-  ghost function StdinReadError(err: int): BenchWorld.Bytes
+  // What a copying run writes: `openErrors`, then `data` to standard output, then `laterErrors`. `exit` is the
+  // status if both streams can be written.
+  datatype Copy = Copy(openErrors: Bytes, data: Bytes, laterErrors: Bytes, exit: int)
+
+  ghost function StandardOutputFailure(err: int): Bytes
   {
-    StdinReadErrorText(IOContract.CLocaleErrnoTextResult(err))
+    if err == 0 then [] else StandardOutputText(C.CLocaleErrnoTextResult(err))
   }
 
-
-  function WriteErrorText(raw: Schema.TeeCmdRaw, reason: string): StreamWorld.Bytes
-  {
-    (if CommandSpec(raw).mode == Schema.ModeRun then WriteErrorTextText0
-     else WriteErrorTextText1) + Utf8.Encode(reason) + WriteErrorTextText2
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    raw: Schema.TeeCmdRaw,
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
+  // GNU reports a failed write of standard output at once: after the open errors and before all other diagnostics.
+  ghost predicate Copied(
+    beforeStdout: Bytes, beforeStderr: Bytes, streams: TrustedStreamRequest -> TrustedStreamResult,
+    afterStdout: Bytes, afterStderr: Bytes, copy: Copy, exit: int
   )
   {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(raw, StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
+    exists committed: nat, outErr: int ::
+      StdoutWritten(beforeStdout, streams, afterStdout, copy.data, committed, outErr) &&
+      exists errCommitted: nat, errErr: int ::
+        StderrWritten(beforeStderr, streams, afterStderr,
+                      copy.openErrors + StandardOutputFailure(outErr) + copy.laterErrors, errCommitted, errErr) &&
+        exit == (if outErr != 0 || errErr != 0 then 1 else copy.exit)
   }
 
-  ghost predicate EmissionFields(
-    raw: Schema.TeeCmdRaw,
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(raw, beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  opaque twostate predicate PreparedSpec(raw: Schema.TeeCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
+  // Standard input is copied to every operand in order, also if reading it failed after some data.
+  twostate predicate PreparedSpec(raw: TeeCmdRaw, io: BenchIO.IO, copy: Copy)
     reads io.fsRegion, io.stdinRegion
   {
-    var cmd := CommandSpec(raw);
-    if cmd.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else
-      var read := IOContract.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
-      var input := IOContract.ReadResultData(read);
-      exists errOut: BenchWorld.Bytes, writeExit: int ::
-        WriteOutputsSpecFields(cmd.append, cmd.outputs, input, old(io.fs()), old(io.props()),
-                               old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
-                               io.fs(), errOut, writeExit) &&
-        io.stdin() == IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())) &&
-        plannedStdout == old(io.stdout()) + input &&
-        plannedStderr == old(io.stderr()) + errOut +
-        (if read.Ok? then [] else StdinReadError(IOContract.ResultErrno(read))) &&
-        exit == (if read.Ok? then writeExit else 1)
+    var stdinFile := C.ObservedStandardFileResultFields(
+                       old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+    var read := C.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
+    var data := C.ReadResultData(read);
+    var closed := stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF;
+    io.stdin().bytes == C.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())).bytes &&
+    exists states: seq<FileSystem>, results: seq<IOResult<WriteReceipt>> ::
+      |results| == |raw.operands| && |states| == |results| + 1 &&
+      states[0] == old(io.fs()) && states[|results|] == io.fs() &&
+      (forall i: nat | i < |results| ::
+         FileWritten(raw.append, raw.operands[i], data, states[i], states[i + 1], results[i],
+                     old(io.umask()), old(io.now()), old(io.credentials()), old(io.trustedFilesystem()))) &&
+      copy == Copy(
+        OutputErrors(raw.operands, results, Opening),
+        data,
+        OutputErrors(raw.operands, results, Writing) +
+        (if read.Err? then ReadErrorText(ErrorReason(read.e)) else []) +
+        OutputErrors(raw.operands, results, Closing) +
+        (if closed then CloseInputText(C.CLocaleErrnoTextResult(Errnos.EBADF)) else []),
+        if read.Err? || closed || exists i: nat | i < |results| :: results[i].Err? then 1 else 0)
   }
 
-  twostate predicate Spec(raw: Schema.TeeCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  twostate predicate Spec(raw: TeeCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, old(io.stdout()) + output, old(io.stderr()) + diagnostics) &&
-      EmissionFields(raw, old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    if raw.mode.ModeRun? then
+      exists copy: Copy ::
+        PreparedSpec(raw, io, copy) &&
+        Copied(old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), io.stdout(), io.stderr(), copy, exit)
+    else
+      io.fs() == old(io.fs()) && io.stdin().bytes == old(io.stdin()).bytes &&
+      Emitted(io, Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0), OnWriteError, exit)
   }
 }

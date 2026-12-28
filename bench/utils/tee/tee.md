@@ -198,10 +198,21 @@ tar chof - "$tardir" \
 
 ## Benchmark scope
 
-Implemented: `-a`/`--append`, `-i`/`--ignore-interrupts` (parsed as a no-op), `--help`,
-`--version` and any number of regular output file operands.
+Implemented: `-a`/`--append`, `-i`/`--ignore-interrupts`, any number of output operands, the diagnostics for
+outputs that cannot be opened, written or closed, read errors and a closed standard input, a failed write to
+standard output or standard error, `--help` and `--version` in the C locale.
 
 Not implemented:
 
-- Signal handling for `-i`: the `World` model has no signals.
-- Signal delivery and the optional `--output-error` policies.
+- Signals: `-i` is accepted and does nothing. A write to a broken pipe is reported as a failed write, while GNU is
+  ended by `SIGPIPE`.
+- `-p` and `--output-error`: the policies for failed outputs are left out. Both are refused as unsupported, so the
+  value is not checked: GNU rejects `--output-error=bogus` with the list of valid arguments.
+- Copying in blocks: the model reads all of standard input and then writes each output once. GNU writes each block
+  as it arrives, so the results differ
+  - when an operand is also the file of standard input or of standard output: after `tee a < a` GNU leaves `a`
+    empty and tee keeps its content, and after `printf 'xy\n' | tee a >> a` GNU leaves one copy and tee two;
+  - when `-a` names one file twice and the input is longer than one block: GNU alternates the blocks, tee appends
+    the whole input twice;
+  - when every output has failed: GNU stops reading, tee reads all of standard input;
+  - in the interleaving of standard output, standard error and operands such as `/dev/stderr` that name them.

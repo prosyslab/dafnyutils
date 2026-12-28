@@ -1,25 +1,16 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/TeeSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "TeeCore.dfy"
-include "../Spec/TeeSpec.dfy"
-include "../Proof/TeeProof.dfy"
 
 module Tee {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
+  import CliTypes
   import S = TeeSchema
   import Core = TeeCore
-  import TS = TeeSpec
-  import Proof = TeeProof
+  import Spec = TeeSpec
 
-  class {:termination false} TeeBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.TeeCmdRaw> {
-    constructor()
-    {
-    }
+  class TeeBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.TeeCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -31,32 +22,16 @@ module Tee {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.TeeCmdRaw)
     {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := S.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.TeeCmdRaw>)
-    {
-      plan := S.PlanParseFailure(err, argv);
-    }
-
     method RunCore(raw: S.TeeCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures TS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
       exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
     }
   }
 }

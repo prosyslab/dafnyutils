@@ -2,12 +2,18 @@
 
 import fcntl
 import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -15,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -222,3 +229,67 @@ def test_output_path_diagnostic_escaping_matches_coreutils(path: str) -> None:
         ref = run_system_tee([path], Path(ref_tmp), input_data=b"")
         bench = run_bench_tee([path], Path(bench_tmp), input_data=b"")
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+def run_both_in_copies(args: list[str], tmp_path: Path, **options) -> None:
+    results = []
+    for side in ("gnu", "candidate"):
+        cwd = tmp_path / side
+        cwd.mkdir(exist_ok=True)
+        run_options = {
+            "cwd": cwd,
+            "env": parity_env(),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            **options,
+        }
+        if side == "gnu":
+            done = subprocess.run(["tee", *args], executable=str(COREUTILS_TEE), **run_options)
+        else:
+            done = run_candidate(BENCH_TEE_DLL, args, **run_options)
+        files = {path.name: path.read_bytes() for path in cwd.iterdir() if path.is_file()}
+        results.append((done.stdout, done.stderr, done.returncode, files))
+    assert results[1] == results[0]
+
+
+# A closed standard input fails the read and then the close; the files are still created.
+@pytest.mark.parametrize("args", [[], ["a"], ["missing/x", "a"]])
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    run_both_in_copies(args, tmp_path, stdin=subprocess.DEVNULL, preexec_fn=partial(os.close, 0))
+
+
+# Errors are reported in the order GNU meets them: opening, standard output, writing, reading.
+@pytest.mark.parametrize(
+    "args", [["missing/x", "/dev/full", "a", "."], ["/dev/full", "missing/x"], ["a", "/dev/full"]]
+)
+def test_failed_outputs_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/tee/tee.sh
+    with open("/dev/full", "wb") as full:
+        run_both_in_copies(args, tmp_path, input=b"data\n", stdout=full)
+
+
+# A failed write of the help or version text is reported as usual.
+@pytest.mark.parametrize("args", [["--help"], ["--version"]])
+def test_full_stdout_of_texts_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_TEE, BENCH_TEE_DLL, "tee", args, tmp_path, StdoutFailure.FULL
+    )
+
+
+# Nothing is written to standard output for empty input, so a full device does not matter.
+def test_empty_input_with_full_stdout_matches_coreutils(tmp_path: Path) -> None:
+    with open("/dev/full", "wb") as full:
+        run_both_in_copies(["a"], tmp_path, input=b"", stdout=full)
+
+
+# Option errors name the option as GNU does.
+@pytest.mark.parametrize(
+    "args", [["--append=1"], ["--help=1"], ["-x"], ["--x"], ["-p=1"], ["--help", "--bogus"]]
+)
+def test_option_errors_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    run_both_in_copies(args, tmp_path, input=b"ignored")
