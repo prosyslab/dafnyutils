@@ -131,3 +131,18 @@ wc -L --files0-from=- | tail -n1
 ```
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: `-c`, `-m`, `-l`, `-w`, `-L`, file and standard-input operands, the total line for several operands,
+`POSIXLY_CORRECT`, read diagnostics, a closed standard input, `--help` and `--version` in the C locale.
+
+Not implemented:
+
+- `--total`: choosing when the total line is printed is left out. The option is refused as unsupported, so its value
+  is not checked: with `--total=bogus --help`, GNU rejects the value and wc prints the help text.
+- `--files0-from`: reading the file names from a file is left out.
+- `--debug`: it reports the line counting method of the processor, which the model does not have.
+- A read error on a regular standard input: GNU takes the number width from the size of the file, but the model
+  has no size for standard input and uses the offset plus the bytes that could be read.
+- Character sets: a character is a byte, as in the C locale.

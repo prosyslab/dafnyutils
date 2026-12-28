@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/wc/Impl/Wc.dfy
   symbol: Wc.WcBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: WcSchema.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-          ensures CS.Spec(raw, io, exit)
+    method RunCore(raw: S.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/wc/Impl/WcCore.dfy

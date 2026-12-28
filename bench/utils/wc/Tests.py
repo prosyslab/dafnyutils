@@ -1,12 +1,19 @@
 """Check wc count-format parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -246,3 +254,135 @@ def test_count_filename_escaping_matches_coreutils(name: str) -> None:
         ref = run_system_wc([name], cwd)
         bench = run_bench_wc([name], cwd)
         assert_result_matches_reference(ref, bench)
+
+
+def write_width_inputs(cwd: Path) -> None:
+    (cwd / "a").write_bytes(b"ab cd\n")
+    (cwd / "tt").write_bytes(b"\t\t")
+    (cwd / "big").write_bytes(bytes(1234))
+    (cwd / "big").chmod(0)
+    (cwd / "p").mkdir(mode=0)
+
+
+# The number width comes from the kind and the size of the inputs, not from the counts.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-cL", "tt"],
+        ["-L", "a", "tt"],
+        ["a", "big"],
+        ["a", "p"],
+        ["/dev/null", "a"],
+        ["-c", "/dev/null"],
+        ["missing", "a"],
+        [".", "a"],
+        ["", "a"],
+        ["", ""],
+    ],
+)
+def test_number_width_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/wc/wc.pl
+    write_width_inputs(tmp_path)
+    assert_result_matches_reference(
+        run_system_wc(args, tmp_path),
+        run_bench_wc(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+def run_both(args: list[str], cwd: Path, *, env: dict[str, str] | None = None, **options) -> None:
+    options = {
+        "cwd": cwd,
+        "env": parity_env() | (env or {}),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        **options,
+    }
+    expected = subprocess.run(["wc", *args], executable=str(COREUTILS_WC), **options)
+    actual = run_candidate(BENCH_WC_DLL, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A redirected file on standard input sets the width by its size.
+@pytest.mark.parametrize("args", [[], ["-cL"], ["-"], ["-", "a"], ["-c", "-", "-"]])
+def test_redirected_stdin_width_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/wc/wc.pl
+    (tmp_path / "a").write_bytes(b"ab cd\n")
+    for side in (str(COREUTILS_WC), None):
+        with (tmp_path / "a").open("rb") as stdin:
+            options = {
+                "cwd": tmp_path,
+                "env": parity_env(),
+                "stdin": stdin,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "check": False,
+                "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            }
+            if side:
+                expected = subprocess.run(["wc", *args], executable=side, **options)
+            else:
+                actual = run_candidate(BENCH_WC_DLL, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A non-breaking space separates words unless POSIXLY_CORRECT is set.
+@pytest.mark.parametrize("variables", [{}, {"POSIXLY_CORRECT": "1"}, {"POSIXLY_CORRECT": ""}])
+def test_non_breaking_space_matches_coreutils(tmp_path: Path, variables: dict[str, str]) -> None:
+    # upstream: coreutils/tests/wc/wc-nbsp.sh
+    run_both(["-w"], tmp_path, env=variables, input=b"a\xa0b \xa0 c\x0bd\n")
+
+
+# Closing a standard input that was never open fails after the total line.
+@pytest.mark.parametrize("args", [[], ["-"], ["-", "-"], ["a", "-"], ["-", "a"], ["a"]])
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"ab cd\n")
+    run_both(args, tmp_path, stdin=subprocess.DEVNULL, preexec_fn=partial(os.close, 0))
+
+
+# The run ends at the first line of counts that cannot be written; --help is reported without a reason.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help"],
+        ["--version"],
+        ["a"],
+        ["missing", "a"],
+        ["a", "missing"],
+        ["empty", "missing", "a"],
+        ["missing"],
+        ["", "a"],
+    ],
+)
+def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"ab cd\n")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_WC, BENCH_WC_DLL, "wc", args, tmp_path, StdoutFailure.FULL
+    )
+
+
+# Option errors name the option as GNU does.
+@pytest.mark.parametrize(
+    "args",
+    [["--l"], ["--lines=3"], ["--li", "--bogus"], ["-x"], ["--help", "--bogus"], ["--total"]],
+)
+def test_option_errors_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_result_matches_reference(
+        run_system_wc(args, tmp_path),
+        run_bench_wc(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )

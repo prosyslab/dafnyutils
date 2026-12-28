@@ -1,787 +1,316 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "WcSchema.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module WcSpec {
-
-  const ErrorMessageText0: BenchWorld.Bytes := "wc: "
-
-  const ErrorMessageText1: BenchWorld.Bytes := ": "
-
-  const ErrorMessageText2: BenchWorld.Bytes := "\n"
-
-  const StdinReadErrorMessageText0: BenchWorld.Bytes := ""
-
-  const StdinReadErrorMessageText1: BenchWorld.Bytes := "standard input"
-
-  const StreamWriteErrorMessageText0: BenchWorld.Bytes := "wc: write error: "
-
-  const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import WcSchema
+  import C = IOContract
+  import Decimal
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened WcSchema
 
-  datatype Counts = Counts(lines: int, words: int, chars: int, bytes: int, maxLine: int)
-  datatype Entry = Entry(name: string, counts: Counts, wide: bool)
-  datatype InputObservation = InputObservation(
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-    entries: seq<Entry>,
-    errorOutput: BenchWorld.Bytes,
-    failed: bool
-  )
-
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
-    "Usage: wc [OPTION]... [FILE]...\n"
-    + "  or:  wc [OPTION]... --files0-from=F\n"
-    + "Print newline, word, and byte counts for each FILE, and a total line if\n"
-    + "more than one FILE is specified.  A word is a nonempty sequence of non white\n"
-    + "space delimited by white space characters or by start or end of input.\n"
-    + "\n"
-    + "With no FILE, or when FILE is -, read standard input.\n"
-    + "\n"
-    + "The options below may be used to select which counts are printed, always in\n"
-    + "the following order: newline, word, character, byte, maximum line length.\n"
-    + "  -c, --bytes\n"
-    + "         print the byte counts\n"
-    + "  -m, --chars\n"
-    + "         print the character counts\n"
-    + "  -l, --lines\n"
-    + "         print the newline counts\n"
-    + "      --debug\n"
-    + "         indicate what line count acceleration is used\n"
-    + "      --files0-from=F\n"
-    + "         read input from the files specified by\n"
-    + "         NUL-terminated names in file F;\n"
-    + "         If F is -, read names from standard input\n"
-    + "  -L, --max-line-length\n"
-    + "         print the maximum display width\n"
-    + "  -w, --words\n"
-    + "         print the word counts\n"
-    + "      --total=WHEN\n"
-    + "         when to print a line with total counts;\n"
-    + "         WHEN can be: auto, always, only, never\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/wc>\n"
-    + "or available locally via: info '(coreutils) wc invocation'\n"
+    @"Usage: wc [OPTION]... [FILE]...
+  or:  wc [OPTION]... --files0-from=F
+Print newline, word, and byte counts for each FILE, and a total line if
+more than one FILE is specified.  A word is a nonempty sequence of non white
+space delimited by white space characters or by start or end of input.
+
+With no FILE, or when FILE is -, read standard input.
+
+The options below may be used to select which counts are printed, always in
+the following order: newline, word, character, byte, maximum line length.
+  -c, --bytes
+         print the byte counts
+  -m, --chars
+         print the character counts
+  -l, --lines
+         print the newline counts
+      --debug
+         indicate what line count acceleration is used
+      --files0-from=F
+         read input from the files specified by
+         NUL-terminated names in file F;
+         If F is -, read names from standard input
+  -L, --max-line-length
+         print the maximum display width
+  -w, --words
+         print the word counts
+      --total=WHEN
+         when to print a line with total counts;
+         WHEN can be: auto, always, only, never
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/wc>
+or available locally via: info '(coreutils) wc invocation'
+"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
-    "wc (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by Paul Rubin and David MacKenzie.\n"
+    @"wc (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Paul Rubin and David MacKenzie.
+"
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  // wc writes line by line. It ends at the first line of counts that it cannot write; --help and --version are
+  // written to the end and reported without a reason.
+  function OnWriteError(cmd: WcCmdRaw): OutputFailure
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    OutputFailure("wc: write error", 1, if cmd.mode.ModeRun? then AtOnce else ByLine)
   }
 
-  function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  // The name after the counts. Without operands there is none.
+  function OutputName(operands: seq<string>, input: Input): string
   {
-    ErrorMessageText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ErrorMessageText1 + Utf8.Encode(ErrnoText(err)) + ErrorMessageText2
+    if operands == [] then "" else if input.Stdin? then "-" else input.path
   }
 
-  function InputsFromOperands(operands: seq<string>): seq<WcSchema.Input>
-    decreases |operands|
+  function ErrorName(operands: seq<string>, input: Input): string
   {
-    if |operands| == 0 then
-      []
-    else
-      [(if operands[0] == "-" then WcSchema.Stdin("-") else WcSchema.File(operands[0]))] +
-      InputsFromOperands(operands[1..])
+    if input.File? then input.path else if operands == [] then "standard input" else "-"
   }
 
-  function Command(raw: WcSchema.WcCmdRaw): WcSchema.WcCmd
+  function InputErrorText(name: string, reason: string): Bytes
   {
-    var mode :=
-      if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-        WcSchema.ModeHelp
-      else if raw.seenVersion then
-        WcSchema.ModeVersion
-      else
-        WcSchema.ModeRun;
-    var selected :=
-      raw.seenLines || raw.seenWords || raw.seenChars || raw.seenBytes || raw.seenMaxLineLength;
-    var inputs := InputsFromOperands(raw.operands);
-    var runInputs := if mode == WcSchema.ModeRun && |inputs| == 0 then [WcSchema.Stdin("")] else inputs;
-    WcSchema.WcCmd(
-      mode,
-      if selected then raw.seenLines else true,
-      if selected then raw.seenWords else true,
-      if selected then raw.seenChars else false,
-      if selected then raw.seenBytes else true,
-      if selected then raw.seenMaxLineLength else false,
-      runInputs
-    )
+    "wc: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(name)) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function IsStdinInput(input: WcSchema.Input): bool
+  const EmptyNameText: Bytes := "wc: invalid zero-length file name\n"
+
+  function CloseInputText(reason: string): Bytes
   {
-    match input
-    case Stdin(_) => true
-    case File(_) => false
+    "wc: -: " + Utf8.Encode(reason) + "\n"
   }
 
-  function ZeroCounts(): Counts
+  // The bytes that separate words in the C locale. GNU adds the non-breaking space unless POSIXLY_CORRECT is set.
+  predicate Separator(byte: RawByte, posix: bool)
   {
-    Counts(0, 0, 0, 0, 0)
+    byte == ' ' || '\t' <= byte <= '\r' || (!posix && byte == 160 as char)
   }
 
-  function AddCounts(a: Counts, b: Counts): Counts
+  // A word starts at the byte at `p`.
+  predicate WordStart(data: Bytes, posix: bool, p: nat)
+    requires p < |data|
   {
-    Counts(a.lines + b.lines, a.words + b.words, a.chars + b.chars, a.bytes + b.bytes, Max(a.maxLine, b.maxLine))
+    !Separator(data[p], posix) && (p == 0 || Separator(data[p - 1], posix))
   }
 
-  function Max(a: int, b: int): int
+  // The display column after `byte`, which stands at column `column`.
+  function NextColumn(byte: RawByte, column: nat): nat
   {
-    if a < b then b else a
+    if byte == '\n' || byte == '\r' || byte == 12 as char then 0
+    else if byte == '\t' then column + 8 - column % 8
+    else if ' ' <= byte <= '~' then column + 1
+    else column
   }
 
-  function IsWordSpace(ch: char): bool
+  datatype Counts = Counts(lines: nat, words: nat, chars: nat, bytes: nat, width: nat)
+
+  ghost predicate Largest(values: seq<nat>, largest: nat)
   {
-    ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' ||
-    ch == (11 as char) || ch == (12 as char) || ch == (160 as char)
+    largest in values && forall value | value in values :: value <= largest
   }
 
-  function NextLineLen(ch: char, current: int): int
-    requires 0 <= current
+  // The counts of `data`. In the C locale a character is a byte. The width is that of the widest line.
+  ghost predicate Counted(data: Bytes, posix: bool, counts: Counts)
   {
-    if ch == '\t' then
-      current + (8 - current % 8)
-    else if ch == '\r' || ch == (12 as char) then
-      0
-    else if 32 <= ch as int < 127 then
-      current + 1
-    else
-      current
-  }
-
-  function NewlineIndices(data: BenchWorld.Bytes): set<nat>
-  {
-    set i: nat | i < |data| && data[i] == '\n'
-  }
-
-  function WordStartIndices(data: BenchWorld.Bytes): set<nat>
-  {
-    set i: nat {:trigger data[i]} |
-    i < |data| &&
-    !IsWordSpace(data[i]) &&
-    (i == 0 || IsWordSpace(data[i - 1]))
-  }
-
-  ghost predicate LineColumnTraceRelation(data: BenchWorld.Bytes, columns: seq<nat>)
-  {
-    |columns| == |data| + 1 &&
-    columns[0] == 0 &&
-    forall i: nat | i < |data| ::
-      columns[i + 1] ==
-      if data[i] == '\n' then 0
-      else NextLineLen(data[i], columns[i])
-  }
-
-  ghost predicate MaximumRelation(values: seq<nat>, maximum: int)
-  {
-    0 <= maximum &&
-    (forall i: nat | i < |values| :: values[i] <= maximum) &&
-    (maximum == 0 || maximum in values)
-  }
-
-  ghost predicate CountRelation(data: BenchWorld.Bytes, counts: Counts)
-  {
-    counts.bytes == |data| &&
+    counts.lines == |set p: nat | p < |data| && data[p] == '\n'| &&
+    counts.words == |set p: nat | p < |data| && WordStart(data, posix, p)| &&
     counts.chars == |data| &&
-    counts.lines == |NewlineIndices(data)| &&
-    counts.words == |WordStartIndices(data)| &&
+    counts.bytes == |data| &&
     exists columns: seq<nat> ::
-      LineColumnTraceRelation(data, columns) &&
-      MaximumRelation(columns, counts.maxLine)
+      |columns| == |data| + 1 && columns[0] == 0 &&
+      (forall p: nat | p < |data| :: columns[p + 1] == NextColumn(data[p], columns[p])) &&
+      Largest(columns, counts.width)
   }
 
-  ghost predicate ReadResultRelation(
-    cmd: WcSchema.WcCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    i: nat,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires i < |cmd.inputs|
+  ghost function Sum(values: seq<nat>): nat
   {
-    match cmd.inputs[i]
-    case File(path) =>
-      result == IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
-    case Stdin(_) =>
-      result == IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
+    if values == [] then 0 else Sum(values[..|values| - 1]) + values[|values| - 1]
   }
 
-  ghost predicate InputStepRelation(
-    input: WcSchema.Input,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                entries: seq<Entry>,
-                                errorOutput: BenchWorld.Bytes,
-                                hadError: bool
+  // The counts of the total line: the sum of every count and the largest width.
+  ghost predicate Totals(counts: seq<Counts>, total: Counts)
+  {
+    total.lines == Sum(seq(|counts|, i requires 0 <= i < |counts| => counts[i].lines)) &&
+    total.words == Sum(seq(|counts|, i requires 0 <= i < |counts| => counts[i].words)) &&
+    total.chars == Sum(seq(|counts|, i requires 0 <= i < |counts| => counts[i].chars)) &&
+    total.bytes == Sum(seq(|counts|, i requires 0 <= i < |counts| => counts[i].bytes)) &&
+    Largest(seq(|counts|, i requires 0 <= i < |counts| => counts[i].width), total.width)
+  }
+
+  // The selected counts in the order in which they are printed.
+  function Shown(cmd: WcCmdRaw, counts: Counts): seq<nat>
+  {
+    (if cmd.lines then [counts.lines] else []) +
+    (if cmd.words then [counts.words] else []) +
+    (if cmd.chars then [counts.chars] else []) +
+    (if cmd.bytes then [counts.bytes] else []) +
+    (if cmd.maxLine then [counts.width] else [])
+  }
+
+  // What the number width depends on for one input: the size of a regular file, that it is a file of another
+  // kind, or nothing if stat fails.
+  datatype Status = SizedFile(size: nat) | OtherFile | NoFile
+
+  function Size(status: Status): nat
+  {
+    if status.SizedFile? then status.size else 0
+  }
+
+  // The status that GNU gets for `input`. The size of a regular standard input is the offset at the start plus
+  // the `delivered` bytes that were read from it.
+  ghost predicate StatusOf(
+    input: Input, fs: FileSystem, times: StatusTimeObservations, failures: NativeFailureRequest -> int,
+    stdinFile: IOResult<StandardFile>, delivered: nat, status: Status
   )
   {
     match input
-    case Stdin(displayName) =>
-      (match result
-       case Ok(data) =>
-         exists counts: Counts ::
-           CountRelation(data, counts) &&
-           entries == [Entry(displayName, counts, true)] &&
-           errorOutput == [] &&
-           !hadError
-       case Err(error) =>
-         exists counts: Counts ::
-           CountRelation(IOContract.ReadResultData(result), counts) &&
-           entries == [Entry(displayName, counts, true)] &&
-           errorOutput == StdinReadErrorMessage(displayName, error) && hadError)
+    case Stdin =>
+      status ==
+      (match stdinFile
+       case Err(_) => NoFile
+       case Ok(file) =>
+         if !file.kind.RegularKind? then OtherFile
+         else SizedFile((if file.position.AtOffset? then file.position.offset else 0) + delivered))
     case File(path) =>
-      (match result
-       case Ok(data) =>
-         exists counts: Counts ::
-           CountRelation(data, counts) &&
-           entries == [Entry(path, counts, false)] &&
-           errorOutput == [] &&
-           !hadError
-       case Err(err) =>
-         entries ==
-         (if IOContract.IOErrorIsDirectory(err)
-          then [Entry(path, ZeroCounts(), true)]
-          else []) &&
-         errorOutput == ErrorMessage(path, err) &&
-         hadError)
+      exists ordinal: nat, ok: bool, found: FileStatus, err: int ::
+        C.ObservedNativeFileStatusContractFields(times, failures, ordinal, fs, path, true, ok, found, err) &&
+        status == (if !ok then NoFile else if found.kind.RegularKind? then SizedFile(found.storage.size) else OtherFile)
   }
 
-  ghost predicate FragmentsConcatenate<T>(
-    fragments: seq<seq<T>>,
-    combined: seq<T>,
-    cuts: seq<nat>
+  // The width of every number: the digits of the size of all regular inputs together, and at least 7 if an input
+  // is a file of another kind. One count of one input is not padded.
+  ghost predicate NumberWidth(
+    cmd: WcCmdRaw, fs: FileSystem, times: StatusTimeObservations, failures: NativeFailureRequest -> int,
+    stdinFile: IOResult<StandardFile>, delivered: nat, width: nat
   )
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i: nat {:trigger cuts[i]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1] &&
-      cuts[i + 1] <= |combined| &&
-      cuts[i + 1] == cuts[i] + |fragments[i]| &&
-      combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    var inputs := InputsOf(cmd.operands);
+    if |inputs| == 1 && |Shown(cmd, Counts(0, 0, 0, 0, 0))| == 1 then width == 1
+    else
+      exists statuses: seq<Status> ::
+        |statuses| == |inputs| &&
+        (forall i: nat | i < |inputs| :: StatusOf(inputs[i], fs, times, failures, stdinFile, delivered, statuses[i])) &&
+        var digits := |Decimal.NatText(Sum(seq(|statuses|, i requires 0 <= i < |statuses| => Size(statuses[i]))))|;
+        width == if OtherFile in statuses && digits < 7 then 7 else digits
   }
 
-  function StdinReadErrorMessage(name: string, error: BenchWorld.IOError): BenchWorld.Bytes
+  function Padded(text: Bytes, width: nat): Bytes
   {
-    ErrorMessage(if name == StdinReadErrorMessageText0 then StdinReadErrorMessageText1 else name, error)
+    seq(if |text| < width then width - |text| else 0, _ => ' ') + text
   }
 
-  ghost predicate StdinTraceRelation(
-    cmd: WcSchema.WcCmd, before: BenchWorld.Bytes, after: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    states: seq<BenchWorld.Bytes>
+  // The numbers, each right-aligned in `width` columns, then the name. A name with a newline is quoted.
+  function Line(numbers: seq<nat>, width: nat, name: string): Bytes
+  {
+    Concat(seq(|numbers|, i requires 0 <= i < |numbers| =>
+             (if i == 0 then "" else " ") + Padded(Utf8.Encode(Decimal.NatText(numbers[i])), width))) +
+    (if name == "" then ""
+     else " " + (if '\n' in name then StringEscaping.SpecQuoteFBytes(Utf8.Encode(name)) else Utf8.Encode(name))) +
+    "\n"
+  }
+
+  // The bytes that wc counts for an input. It does not open an empty name.
+  function Data(input: Input, result: IOResult<Bytes>): Bytes
+  {
+    if input == File("") then [] else C.ReadResultData(result)
+  }
+
+  predicate Failed(input: Input, result: IOResult<Bytes>)
+  {
+    input == File("") || result.Err?
+  }
+
+  // The line and the diagnostic of one input. There is a line for every input that could be opened, also if
+  // reading or closing it failed later.
+  ghost function InputWrites(
+    cmd: WcCmdRaw, input: Input, result: IOResult<Bytes>, counts: Counts, width: nat
+  ): seq<Part>
+  {
+    var counted := input != File("") && C.ReadResultStage(result) != OpenFailed;
+    [ Out(if counted then Line(Shown(cmd, counts), width, OutputName(cmd.operands, input)) else []),
+      Diag(if input == File("") then EmptyNameText
+           else if result.Err? then InputErrorText(ErrorName(cmd.operands, input), ErrorReason(result.e))
+           else []) ]
+  }
+
+  // GNU closes standard input at the end if it was an operand. That fails if the descriptor was never open.
+  ghost function ClosingWrites(inputs: seq<Input>, stdinFile: IOResult<StandardFile>): seq<Part>
+  {
+    if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF
+    then [Diag(CloseInputText(C.CLocaleErrnoTextResult(Errnos.EBADF)))]
+    else []
+  }
+
+  // The writes of a run whose inputs gave `results`: those of each input, the total line if there are several
+  // operands, and the closing writes.
+  ghost predicate RunReport(
+    cmd: WcCmdRaw, posix: bool, results: seq<IOResult<Bytes>>, width: nat, closing: seq<Part>, report: Report
   )
+    requires |results| == |InputsOf(cmd.operands)|
   {
-    |states| == |cmd.inputs| + 1 && states[0] == before && states[|cmd.inputs|] == after &&
-    forall i: nat | i < |cmd.inputs| ::
-      states[i + 1] == (if cmd.inputs[i].Stdin? then
-                          IOContract.ObservedReadStdinRemainingFields(states[i], observations) else states[i])
+    var inputs := InputsOf(cmd.operands);
+    exists counts: seq<Counts>, writes: seq<seq<Part>>, total: Counts ::
+      |counts| == |inputs| && |writes| == |inputs| &&
+      (forall i: nat | i < |inputs| ::
+         Counted(Data(inputs[i], results[i]), posix, counts[i]) &&
+         writes[i] == InputWrites(cmd, inputs[i], results[i], counts[i], width)) &&
+      Totals(counts, total) &&
+      report.parts ==
+      Concat(writes) +
+      (if |cmd.operands| > 1 then [Out(Line(Shown(cmd, total), width, "total"))] else []) +
+      closing &&
+      report.exit == if closing != [] || exists i: nat | i < |inputs| :: Failed(inputs[i], results[i]) then 1 else 0
   }
 
-  ghost predicate InputObservationRelation(
-    cmd: WcSchema.WcCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    i: nat,
-    observation: InputObservation,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires i < |cmd.inputs|
-  {
-    ReadResultRelation(cmd, preFs, preStdin, i, observation.result, preStreams) &&
-    InputStepRelation(
-      cmd.inputs[i],
-      observation.result,
-      observation.entries,
-      observation.errorOutput,
-      observation.failed
-    )
-  }
-
-  ghost function ObservationEntryFragments(
-    observations: seq<InputObservation>
-  ): seq<seq<Entry>>
-  {
-    seq(
-    |observations|,
-    i requires 0 <= i < |observations| => observations[i].entries
-      )
-  }
-
-  ghost function ObservationErrorFragments(
-    observations: seq<InputObservation>
-  ): seq<BenchWorld.Bytes>
-  {
-    seq(
-    |observations|,
-    i requires 0 <= i < |observations| => observations[i].errorOutput
-      )
-  }
-
-  ghost predicate HasFailedObservation(observations: seq<InputObservation>)
-  {
-    exists i: nat :: i < |observations| && observations[i].failed
-  }
-
-  ghost predicate OrderedTraceWitnessRelation(
-    cmd: WcSchema.WcCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    postStdin: BenchWorld.Bytes,
-    entries: seq<Entry>,
-    errorOutput: BenchWorld.Bytes,
-    hadError: bool,
-    observations: seq<InputObservation>,
-    entryCuts: seq<nat>,
-    errorCuts: seq<nat>,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    exists stdinStates: seq<BenchWorld.Bytes> ::
-      StdinTraceRelation(cmd, preStdin, postStdin, preStreams, stdinStates) &&
-      |observations| == |cmd.inputs| &&
-      (forall i: nat | i < |observations| ::
-         InputObservationRelation(
-           cmd,
-           preFs,
-           stdinStates[i],
-           i,
-           observations[i],
-           preStreams
-         )) &&
-      FragmentsConcatenate(
-        ObservationEntryFragments(observations),
-        entries,
-        entryCuts
-      ) &&
-      FragmentsConcatenate(
-        ObservationErrorFragments(observations),
-        errorOutput,
-        errorCuts
-      ) &&
-      hadError == HasFailedObservation(observations)
-  }
-
-  ghost predicate InputTraceRelation(
-    cmd: WcSchema.WcCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    postStdin: BenchWorld.Bytes,
-    entries: seq<Entry>,
-    errorOutput: BenchWorld.Bytes,
-    hadError: bool,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    exists observations: seq<InputObservation>,
-      entryCuts: seq<nat>,
-      errorCuts: seq<nat> ::
-      OrderedTraceWitnessRelation(
-        cmd,
-        preFs,
-        preStdin,
-        postStdin,
-        entries,
-        errorOutput,
-        hadError,
-        observations,
-        entryCuts,
-        errorCuts,
-        preStreams
-      )
-  }
-
-  function SelectedFieldCount(cmd: WcSchema.WcCmd): int
-  {
-    (if cmd.showLines then 1 else 0) +
-    (if cmd.showWords then 1 else 0) +
-    (if cmd.showChars then 1 else 0) +
-    (if cmd.showBytes then 1 else 0) +
-    (if cmd.showMaxLineLength then 1 else 0)
-  }
-
-  function SelectedValues(cmd: WcSchema.WcCmd, counts: Counts): seq<int>
-  {
-    (if cmd.showLines then [counts.lines] else []) +
-    (if cmd.showWords then [counts.words] else []) +
-    (if cmd.showChars then [counts.chars] else []) +
-    (if cmd.showBytes then [counts.bytes] else []) +
-    (if cmd.showMaxLineLength then [counts.maxLine] else [])
-  }
-
-  function MaxSelectedValue(cmd: WcSchema.WcCmd, counts: Counts): int
-  {
-    Max(
-      Max(
-        if cmd.showLines then counts.lines else 0,
-        if cmd.showWords then counts.words else 0
-      ),
-      Max(
-        Max(
-          if cmd.showChars then counts.chars else 0,
-          if cmd.showBytes then counts.bytes else 0
-        ),
-        if cmd.showMaxLineLength then counts.maxLine else 0
-      )
-    )
-  }
-
-  function ShouldPrintTotal(cmd: WcSchema.WcCmd): bool
-  {
-    |cmd.inputs| > 1
-  }
-
-  function TotalName(): string
-  {
-    "total"
-  }
-
-  ghost predicate TotalCountsWitnessRelation(
-    entries: seq<Entry>,
-    total: Counts,
-    prefixes: seq<Counts>
-  )
-  {
-    |prefixes| == |entries| + 1 &&
-    prefixes[0] == total &&
-    prefixes[|entries|] == ZeroCounts() &&
-    forall i: nat | i < |entries| ::
-      prefixes[i] == AddCounts(entries[i].counts, prefixes[i + 1])
-  }
-
-  ghost predicate DecimalTextWitness(
-    n: nat,
-    text: BenchWorld.Bytes,
-    digits: seq<nat>,
-    values: seq<nat>
-  )
-  {
-    |digits| > 0 &&
-    |text| == |digits| &&
-    |values| == |digits| + 1 &&
-    values[0] == 0 &&
-    values[|digits|] == n &&
-    (|digits| == 1 || digits[0] != 0) &&
-    forall i: nat | i < |digits| ::
-      digits[i] < 10 &&
-      text[i] == (('0' as int) + digits[i]) as char &&
-      values[i + 1] == values[i] * 10 + digits[i]
-  }
-
-  ghost predicate DecimalText(n: nat, text: BenchWorld.Bytes)
-  {
-    exists digits: seq<nat>, values: seq<nat> ::
-      DecimalTextWitness(n, text, digits, values)
-  }
-
-  ghost predicate PaddedDecimalText(
-    n: nat,
-    width: int,
-    padded: BenchWorld.Bytes
-  )
-  {
-    exists text: BenchWorld.Bytes,
-      digits: seq<nat>,
-      values: seq<nat> ::
-      DecimalTextWitness(n, text, digits, values) &&
-      |text| <= |padded| &&
-      |padded| == (if |text| >= width then |text| else width) &&
-      padded[|padded| - |text|..] == text &&
-      forall i: nat | i < |padded| - |text| :: padded[i] == ' '
-  }
-
-  ghost predicate ValueFragmentRelation(
-    value: int,
-    width: int,
-    first: bool,
-    fragment: BenchWorld.Bytes
-  )
-  {
-    0 <= value &&
-    exists padded: BenchWorld.Bytes
-      {:trigger PaddedDecimalText(value as nat, width, padded)} ::
-      PaddedDecimalText(value as nat, width, padded) &&
-      fragment == (if first then [] else [' ']) + padded
-  }
-
-  ghost predicate ValuesRenderWitnessRelation(
-    values: seq<int>,
-    width: int,
-    first: bool,
-    output: BenchWorld.Bytes,
-    fragments: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-  {
-    |fragments| == |values| &&
-    (forall i: nat | i < |values| ::
-       ValueFragmentRelation(
-         values[i], width, first && i == 0, fragments[i]
-       )) &&
-    FragmentsConcatenate(fragments, output, cuts)
-  }
-
-  ghost predicate ValuesRenderRelation(
-    values: seq<int>,
-    width: int,
-    first: bool,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      ValuesRenderWitnessRelation(
-        values, width, first, output, fragments, cuts
-      )
-  }
-
-  ghost predicate CountsLineRelation(
-    cmd: WcSchema.WcCmd,
-    counts: Counts,
-    name: string,
-    width: int,
-    line: BenchWorld.Bytes
-  )
-  {
-    exists valuesOutput: BenchWorld.Bytes ::
-      ValuesRenderRelation(
-        SelectedValues(cmd, counts), width, true, valuesOutput
-      ) &&
-      line ==
-      valuesOutput +
-      (if name == "" then [] else
-       [' '] + (if '\n' in name then SE.SpecQuoteFBytes(Utf8.Encode(name)) else Utf8.Encode(name))) +
-      ['\n']
-  }
-
-  ghost predicate EntryMaximumWitnessRelation(
-    cmd: WcSchema.WcCmd,
-    entries: seq<Entry>,
-    selectedSuffixes: seq<int>,
-    byteSuffixes: seq<int>
-  )
-  {
-    |selectedSuffixes| == |entries| + 1 &&
-    |byteSuffixes| == |entries| + 1 &&
-    selectedSuffixes[|entries|] == 0 &&
-    byteSuffixes[|entries|] == 0 &&
-    forall i: nat | i < |entries| ::
-      selectedSuffixes[i] ==
-      Max(MaxSelectedValue(cmd, entries[i].counts), selectedSuffixes[i + 1]) &&
-      byteSuffixes[i] ==
-      Max(entries[i].counts.bytes, byteSuffixes[i + 1])
-  }
-
-  ghost predicate FieldWidthRelation(
-    cmd: WcSchema.WcCmd,
-    entries: seq<Entry>,
-    total: Counts,
-    width: int
-  )
-  {
-    exists selectedSuffixes: seq<int>,
-      byteSuffixes: seq<int>,
-      maximum: int,
-      maximumText: BenchWorld.Bytes
-      {:trigger EntryMaximumWitnessRelation(
-        cmd, entries, selectedSuffixes, byteSuffixes
-      ), DecimalText(maximum as nat, maximumText)} ::
-      EntryMaximumWitnessRelation(
-        cmd, entries, selectedSuffixes, byteSuffixes
-      ) &&
-      maximum ==
-      Max(
-        Max(MaxSelectedValue(cmd, total), selectedSuffixes[0]),
-        Max(total.bytes, byteSuffixes[0])
-      ) &&
-      0 <= maximum &&
-      DecimalText(maximum as nat, maximumText) &&
-      width ==
-      if SelectedFieldCount(cmd) <= 1 && !ShouldPrintTotal(cmd) then
-        1
-      else if exists i: nat :: i < |entries| && entries[i].wide then
-        Max(7, |maximumText|)
-      else
-        Max(1, |maximumText|)
-  }
-
-  ghost predicate OutputWitnessRelation(
-    cmd: WcSchema.WcCmd,
-    entries: seq<Entry>,
-    output: BenchWorld.Bytes,
-    total: Counts,
-    totalPrefixes: seq<Counts>,
-    width: int,
-    entryLines: seq<BenchWorld.Bytes>,
-    entryOutput: BenchWorld.Bytes,
-    entryCuts: seq<nat>,
-    totalLine: BenchWorld.Bytes
-  )
-  {
-    TotalCountsWitnessRelation(entries, total, totalPrefixes) &&
-    FieldWidthRelation(cmd, entries, total, width) &&
-    |entryLines| == |entries| &&
-    (forall i: nat | i < |entries| ::
-       CountsLineRelation(
-         cmd, entries[i].counts, entries[i].name, width, entryLines[i]
-       )) &&
-    FragmentsConcatenate(entryLines, entryOutput, entryCuts) &&
-    (if ShouldPrintTotal(cmd) then
-       CountsLineRelation(cmd, total, TotalName(), width, totalLine) &&
-       output == entryOutput + totalLine
-     else
-       totalLine == [] &&
-       output == entryOutput)
-  }
-
-  ghost predicate OutputRelation(
-    cmd: WcSchema.WcCmd,
-    entries: seq<Entry>,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists total: Counts,
-      totalPrefixes: seq<Counts>,
-      width: int,
-      entryLines: seq<BenchWorld.Bytes>,
-      entryOutput: BenchWorld.Bytes,
-      entryCuts: seq<nat>,
-      totalLine: BenchWorld.Bytes ::
-      OutputWitnessRelation(
-        cmd, entries, output, total, totalPrefixes, width,
-        entryLines, entryOutput, entryCuts, totalLine
-      )
-  }
-
-  twostate predicate PreparedSpec(raw: WcSchema.WcCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  twostate predicate PreparedSpec(raw: WcCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    var cmd := Command(raw);
-    if cmd.mode == WcSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if cmd.mode == WcSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
+    if raw.mode.ModeRun? then
+      var inputs := InputsOf(raw.operands);
+      var stdinFile := C.ObservedStandardFileResultFields(
+                         old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+      exists results: seq<IOResult<Bytes>>, after: InputState, width: nat ::
+        InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
+        io.stdin().bytes == after.bytes &&
+        NumberWidth(
+          raw, old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()), stdinFile,
+          |Concat(seq(|results|, i requires 0 <= i < |results| =>
+                    if i < |inputs| && inputs[i].Stdin? then C.ReadResultData(results[i]) else []))|,
+          width) &&
+        RunReport(raw, "POSIXLY_CORRECT" in old(io.env()), results, width, ClosingWrites(inputs, stdinFile), report)
     else
-      exists entries: seq<Entry>,
-        outputPart: BenchWorld.Bytes,
-        errorOutput: BenchWorld.Bytes,
-        hadError: bool ::
-        InputTraceRelation(
-          cmd,
-          old(io.fs()),
-          old(io.stdin()),
-          io.stdin(),
-          entries,
-          errorOutput,
-          hadError,
-          old(io.trustedStreams())
-        ) &&
-        OutputRelation(cmd, entries, outputPart) &&
-        plannedStdout == outputPart &&
-        plannedStderr == errorOutput &&
-        exit == (if hadError then 1 else 0)
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
   }
 
-  function Emits(raw: WcSchema.WcCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessageText0 + message + StreamWriteErrorMessageText1)
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: WcSchema.WcCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: WcSchema.WcCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: WcCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   out, diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError(raw), exit)
   }
 }

@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/WcSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "WcCore.dfy"
-include "../Spec/WcSpec.dfy"
 include "../Proof/WcProof.dfy"
 
 module Wc {
   import BenchIO
-  import CP = WcProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import WcSchema
-  import Exec = WcCore
-  import CS = WcSpec
+  import CliTypes
+  import S = WcSchema
+  import Core = WcCore
+  import Proof = WcProof
+  import Spec = WcSpec
 
-  class {:termination false} WcBenchmarkItem extends BenchItem.BenchmarkItemTwostate<WcSchema.WcCmdRaw> {
-    constructor()
-    {
-    }
+  class WcBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.WcCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,21 @@ module Wc {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := WcSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.WcCmdRaw)
     {
-      cfg := WcSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: WcSchema.WcCmdRaw)
+    method RunCore(raw: S.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+      ensures Spec.Spec(raw, io, exit)
     {
-      raw := WcSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := WcSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<WcSchema.WcCmdRaw>)
-    {
-      plan := WcSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: WcSchema.WcCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures CS.Spec(raw, io, exit)
-    {
-      exit := Exec.RunCore(raw, io);
-      CP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
