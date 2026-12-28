@@ -308,11 +308,18 @@ public static partial class IOExtern {
   private static CapabilityLifecycle capabilityLifecycle = CapabilityLifecycle.LegacyUnused;
   private static readonly Dictionary<BigInteger, DescriptorCapability> capabilities =
     new Dictionary<BigInteger, DescriptorCapability> {
-      [BigInteger.Zero] = new DescriptorCapability(0),
-      [BigInteger.One] = new DescriptorCapability(1),
-      [new BigInteger(2)] = new DescriptorCapability(2)
+      [BigInteger.Zero] = new DescriptorCapability(InheritedDescriptor(0)),
+      [BigInteger.One] = new DescriptorCapability(InheritedDescriptor(1)),
+      [new BigInteger(2)] = new DescriptorCapability(InheritedDescriptor(2))
     };
   private static BigInteger nextCapability = new BigInteger(3);
+
+  // exec closes the close-on-exec descriptors, so an inherited one never has the flag. A standard number with
+  // the flag was closed at start and now holds a file of the .NET runtime. That stream stays closed (EBADF).
+  private static int InheritedDescriptor(int fd) {
+    var flags = fcntl(fd, F_GETFD);
+    return flags >= 0 && (flags & FD_CLOEXEC) == 0 ? fd : -1;
+  }
 
   private const string StartupLibrary = "libdafnyutils_startup.so";
   private const int StartupOk = 0;
@@ -605,6 +612,8 @@ public static partial class IOExtern {
   [DllImport("libc")]
   private static extern IntPtr getenv(string name);
 
+  private const int F_GETFD = 1;
+  private const int FD_CLOEXEC = 1;
   private const int F_GETFL = 3;
   private const int O_APPEND = 0x400;
   private const int SEEK_SET = 0;
