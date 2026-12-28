@@ -143,8 +143,14 @@ Not implemented:
   is not checked: with `--total=bogus --help`, GNU rejects the value and wc prints the help text.
 - `--files0-from`: reading the file names from a file is left out.
 - `--debug`: it reports the line counting method of the processor, which the model does not have.
-- A read error on a regular standard input: GNU takes the number width from the size of the file, but the model
-  has no size for standard input and uses the offset plus the bytes that could be read.
+- The size of a regular standard input: GNU takes the number width from it, but the model has no size for standard
+  input and uses the offset plus the bytes that could be read. The widths differ after a read error and for an offset
+  behind the end of the file: with offset 1000 in a file of 8 bytes, GNU prints `0 0 0` and wc pads each `0` to four
+  columns.
+- A regular standard input that cannot be read, such as one open for writing only: with no other counts than those of
+  `-c` and `-m`, GNU takes them from the size and succeeds; wc counts 0 and reports the read error.
+- Closed pipes: GNU is ended by `SIGPIPE` without a message; wc reports a failed write and exits 1. With the signal
+  ignored, both report the failed write.
 - Character sets: a character is a byte, as in the C locale.
 - Merged streams: GNU writes each diagnostic between the outputs around it. wc writes all of standard output and
   then all diagnostics, so `2>&1` can show them in another order.
