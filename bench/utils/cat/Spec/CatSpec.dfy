@@ -167,11 +167,12 @@ module CatSpec {
     reads io.stdinRegion
   {
     if raw.mode.ModeRun? then
-      exists results: seq<IOResult<Bytes>> ::
-        InputsRead(InputsOf(raw.operands), old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), results) &&
+      exists results: seq<IOResult<Bytes>>, after: InputState ::
+        InputsRead(InputsOf(raw.operands), old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
+        io.stdin().bytes == after.bytes &&
         RunReport(raw, results, report)
     else
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
   }
 

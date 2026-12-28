@@ -252,7 +252,7 @@ module UniqCore {
   ghost predicate InputTraceRelation(
     cmd: UniqSchema.UniqCmd,
     preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
+    preStdin: BenchWorld.InputState,
     preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
     readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
     stdoutPart: BenchWorld.Bytes,
@@ -269,7 +269,7 @@ module UniqCore {
       hadError == readResults[0].Err?
     case File(path) =>
       readResults[0] == IOContract.ObservedReadFileResultFields(
-        preFs, preStreams, path
+        preFs, preStdin, preStreams, path
       ) &&
       match readResults[0]
       case Ok(data) =>
@@ -286,13 +286,13 @@ module UniqCore {
   lemma RunTrace(
     cmd: UniqSchema.UniqCmd,
     preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
+    preStdin: BenchWorld.InputState,
     preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
     result: BenchWorld.IOResult<BenchWorld.Bytes>
   )
     requires result == match cmd.input
                        case Stdin => IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-                       case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
+                       case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStdin, preStreams, path)
     ensures InputTraceRelation(cmd, preFs, preStdin, preStreams, [result], OutputForRead(cmd, result),
                                ErrorForRead(cmd.input, result), HadInputError(cmd.input, result))
   {
@@ -355,7 +355,7 @@ module UniqCore {
       io.stdin() ==
       (match cmd.input
        case Stdin => IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams()))
-       case File(_) => old(io.stdin())) &&
+       case File(_) => IOContract.InputAfterFileRead(old(io.stdin()))) &&
       plannedStdout == stdoutPart &&
       plannedStderr == stderrPart &&
       exit == (if hadError then 1 else 0)

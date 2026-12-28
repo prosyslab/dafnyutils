@@ -463,7 +463,7 @@ module UniqSpec {
       hadError == readResults[0].Err?
     case File(path) =>
       readResults[0] == IOContract.ObservedReadFileResultFields(
-        old(io.fs()), old(io.trustedStreams()), path
+        old(io.fs()), old(io.stdin()), old(io.trustedStreams()), path
       ) &&
       match readResults[0]
       case Ok(data) =>
@@ -482,27 +482,27 @@ module UniqSpec {
     var cmd := Command(raw);
     match cmd.mode
     case ModeHelp =>
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       plannedStdout == HelpTextSpec() &&
       plannedStderr == [] &&
       exit == 0
     case ModeVersion =>
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       plannedStdout == VersionTextSpec() &&
       plannedStderr == [] &&
       exit == 0
     case ModeUnsupportedOutput(path) =>
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       plannedStdout == [] &&
       plannedStderr == UnsupportedOutputMessageSpec(path) &&
       exit == 1
     case ModeUnsupportedSkipChars(operand) =>
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       plannedStdout == [] &&
       plannedStderr == UnsupportedSkipCharsMessageSpec(operand) &&
       exit == 1
     case ModeExtraOperand(operand) =>
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       plannedStdout == [] &&
       plannedStderr == ExtraOperandMessageSpec(operand) &&
       exit == 1
@@ -514,10 +514,10 @@ module UniqSpec {
         InputTraceRelation(
           cmd, io, readResults, stdoutPart, stderrPart, hadError
         ) &&
-        io.stdin() ==
+        io.stdin().bytes ==
         (match cmd.input
-         case Stdin => IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams()))
-         case File(_) => old(io.stdin())) &&
+         case Stdin => IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())).bytes
+         case File(_) => old(io.stdin()).bytes) &&
         plannedStdout == stdoutPart &&
         plannedStderr == stderrPart &&
         exit == (if hadError then 1 else 0)
