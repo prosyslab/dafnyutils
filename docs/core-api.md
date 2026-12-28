@@ -209,6 +209,7 @@ Direct access to `*Region` field is not allowed.
 | `env()`, `props()` | Environment, process properties |
 | `environ()` | Environment block in its order |
 | `cwdContext()` | Authenticated current directory context and operation ordinal |
+| `namespaceVersion()` | Number of the current directory entry states, read from `fsRegion` ([live reads](#live-capabilities-and-physical-cwd-recovery)) |
 | `directoryState()`, `directoryModel()` | Validated live state; FS-indexed model and immutable response provider |
 | `directoryTopology()`, `directoryPosition()` | Current full-record directory view and position token |
 | `directoryCapabilities()`, `directoryOrdinal()`, `directoryObservations()` | Owned live capabilities, next occurrence, immutable responses |
@@ -736,6 +737,35 @@ has a constructive initial resource witness.
 | `CloseDirectoryCapability(handle)` | `DirectoryClose`; consumes on both outcomes | `directoryStateRegion` |
 | `GetOpenDirectoryCapabilityStatus(handle)` | Exact live opened libc `statx` status, including a returned ENOSYS | `directoryStateRegion`, `statusObservationsRegion` |
 
+`ReadDirectoryCapability` is exact only while `io.namespaceVersion()` is what it
+was when the capability was opened. The number stands for the states of all
+directory entries, so a call that may add, remove or rename an entry is free to
+change it. Calls that change only a mode, a time, a size or the working
+directory keep it, and so do the failed calls of the single-step namespace
+methods (`CreateDirectory`, `RemoveDirectory`, `CreateHardLink`, `UnlinkPath`,
+`CreateSymlink`, `CreateSpecialNode`, `DeletePath` and `RenamePath`).
+
+- Unchanged: each name in `remaining` is returned once, with its kind and raw
+  inode, and `DirectoryEnd` comes when none is left. One exception: a directory
+  without a name and without entries may have been removed before the open. Its
+  stream may also end at once, with the dots still in `remaining`; `ls -a` in a
+  removed directory prints nothing.
+- Changed: POSIX leaves open whether an entry that was added or removed after the
+  open is reported. A read may return any valid name, whether or not it is in
+  `remaining`, with any kind and inode, and `DirectoryEnd` may come at any point.
+  Only the dots are still bounded: they are in `remaining` when returned, and a
+  directory that still has a name returns them before the end.
+
+After a change, `remaining` therefore neither lists the names to come nor bounds
+a loop. A loop over a directory keeps
+`io.namespaceVersion() == io.directoryCapabilities()[handle].openedVersion` in
+its invariant, and each method that modifies `fsRegion` inside the loop states
+that it keeps the number. Requests of `ReadDirectoryCapability` and
+`OpenParentDirectory` carry the number as their last argument. The number is one
+for all directories, so a change anywhere counts. The relation of a successful
+read is the opaque `C.DirectoryReadNextFields`: a proof that needs its facts
+reveals it together with `C.DirectoryResponseFields`.
+
 The first nine operations use `DirectoryOperationSpec`; the context-form
 `ContextOperationSpec` binds the same request and full before/after context.
 Requests include the actual occupied legacy keys, so live allocation is fresh
@@ -747,8 +777,9 @@ inode observations remain explicit: raw `d_ino` can be zero and need not equal
 a mounted child's stat inode. Optional dot observations are separate. Unlike
 these live reads, legacy `ReadDir` does not provide temporal retry semantics.
 An owned read or descriptor operation requires its corresponding current-anchor
-predicate; utility traces derive and preserve that fact. Live opened-directory
-status advances both context and status ordinals on either outcome.
+predicate, and a read also requires every name of `remaining` to be present;
+utility traces derive and preserve those facts. Live opened-directory status
+advances both context and status ordinals on either outcome.
 
 Read-only recovery preserves the filesystem and complete legacy handle/origin
 maps. Mode and open operations preserve those same legacy projections despite
@@ -903,7 +934,7 @@ trusted.
 
 ### Opaque definitions
 
-Four relations of `IOContract` are opaque, so that a proof does not unfold them
+Five relations of `IOContract` are opaque, so that a proof does not unfold them
 at every obligation. A proof sees their facts through a lemma or a `reveal`.
 
 | Definition | Facts without unfolding |
@@ -912,14 +943,16 @@ at every obligation. A proof sees their facts through a lemma or a `reveal`.
 | `FilesystemRequestCanSucceedFields` | `FilesystemSuccessPathFields`: path conditions of query, `mkdir`, `rmdir` and unlink. |
 | `NativeRequestCanSucceedFields` | `NativeSuccessFields`: conditions of status, metadata, readlink, identity, open and directory requests. |
 | `ValidStreamObservation` | `StreamObservationAdmitsRequest` gives the relation of a request's result; `StreamObservationKind` its result kind. |
+| `DirectoryReadNextFields` | `DirectoryResponseFields` without it gives the errno and that the handle is owned, but nothing about the entry or the end. |
 
 For another fact, reveal the definition in the one lemma that needs it, for
 example `reveal C.FilesystemRequestCanSucceedFields();` for the conditions of
 `CreateHardLink`, and keep that lemma small (`hide *;` first). The contracts
 that carry an observation also state its status directly: errno is
 not negative, and the call succeeds exactly when errno is 0. A guard in
-`tests/core/guards` that calls `BenchIO` reveals all four definitions, or it
-could refute its goal only because a definition is hidden.
+`tests/core/guards` that calls `BenchIO` reveals the first four definitions, and
+a guard about a directory read also reveals the fifth, or it could refute its
+goal only because a definition is hidden.
 
 ### Directory creation
 

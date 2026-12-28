@@ -1553,11 +1553,14 @@ module BenchWorld {
     ghost objects: map<HostInodeKey, InodeRecord>)
   // The position of the working directory in the live topology. Operations use it
   // for a directory without a name, and for descriptor-relative movement.
+  // `namespaceVersion` numbers the states of the directory entries: a call that
+  // may add, remove or rename an entry is free to change it.
   datatype CwdContext = CwdContext(
     topology: LiveDirectoryTopology, position: DirectoryPosition,
     ordinal: nat, ghost capabilities: map<int,DirectoryCapabilityState> := map[],
     ghost legacyHandles: map<int,DirHandleState> := map[],
-    ghost legacyOrigins: map<int,FileSystem> := map[])
+    ghost legacyOrigins: map<int,FileSystem> := map[],
+    ghost namespaceVersion: nat := 0)
   datatype CwdTarget =
     CwdNamedTarget(path: Path) |
     CwdDirectoryTarget(position: DirectoryPosition) |
@@ -1569,7 +1572,7 @@ module BenchWorld {
   datatype DirectoryCapabilityState = DirectoryCapabilityState(
     position: DirectoryPosition, remaining: set<string>, descriptor: seq<int>,
     anchorFs: FileSystem, anchorTopology: LiveDirectoryTopology,
-    ghost includeDots: bool := false)
+    ghost includeDots: bool := false, ghost openedVersion: nat := 0)
   datatype DirectoryOperation =
     DirectoryGetCwd | DirectoryCurrentStatus | DirectoryOpenParent |
     DirectoryGetDescriptor | DirectoryFchdir | DirectoryChdirParent |
@@ -1579,7 +1582,7 @@ module BenchWorld {
     topology: LiveDirectoryTopology, position: DirectoryPosition,
     capabilities: map<int, DirectoryCapabilityState>, handle: int,
     fd: int, name: string, statusOrdinal: nat,
-    ghost occupiedLegacyHandles: set<int> := {})
+    ghost occupiedLegacyHandles: set<int> := {}, ghost namespaceVersion: nat := 0)
   datatype DirectoryResponse = DirectoryResponse(
     err: int, path: Path, status: FileStatus, handle: int, fd: int,
     read: DirectoryRead, ghost remainingAfterReadError: set<string>)
