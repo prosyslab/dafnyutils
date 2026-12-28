@@ -1,16 +1,24 @@
 """GNU parity cases for sum, including coreutils/tests/cksum/sum.pl and sum-sysv.sh scenarios."""
 
+import os
+import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
     build_coreutils_utility,
     coreutils_binary_path,
     evaluation_target_root,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -199,6 +207,62 @@ def test_cli_matches_coreutils(
     # upstream: none - sum.pl does not exercise option parsing.
     # upstream-reason: covers getopt_long diagnostics and help/version precedence.
     assert_parity(executables, args, tmp_path)
+
+
+# A closed standard stream gives GNU's diagnostics, also the one for closing standard input.
+@pytest.mark.parametrize(
+    ("args", "closed"),
+    [
+        pytest.param([], 0, id="stdin-default"),
+        pytest.param(["a", "-", "missing"], 0, id="stdin-between-files"),
+        pytest.param(["a"], 0, id="stdin-unused"),
+        pytest.param(["a", "missing"], 1, id="stdout"),
+        pytest.param(["a", "missing", "a"], 2, id="stderr"),
+    ],
+)
+def test_closed_standard_stream_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], closed: int
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    reference, candidate = executables
+    (tmp_path / "a").write_bytes(b"hello")
+    options: dict = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        "preexec_fn": partial(os.close, closed),
+    }
+    expected = subprocess.run([UTILITY, *args], executable=str(reference), **options)
+    actual = run_candidate(candidate, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A full standard output is reported without a reason, after every other diagnostic.
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--help"], id="help"),
+        pytest.param(["a", "missing"], id="line-and-error"),
+        pytest.param(["missing"], id="error-only"),
+    ],
+)
+def test_full_stdout_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    reference, candidate = executables
+    (tmp_path / "a").write_bytes(b"hello")
+    assert_failing_stdout_matches_reference(
+        reference, candidate, UTILITY, args, tmp_path, StdoutFailure.FULL
+    )
 
 
 # Check each proof module as well as the entry contract required by make check.

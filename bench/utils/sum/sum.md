@@ -45,18 +45,19 @@ next section) is preferable in new applications.
 ## Benchmark scope
 
 Implemented: the BSD (`-r`, default) and System V (`-s`/`--sysv`) checksums and block counts,
-file and standard-input operands, read diagnostics, `--help` and `--version`.
+file and standard-input operands, read diagnostics, a closed standard input, `--help` and
+`--version`.
 
 Not implemented:
 
-- Closing standard input: GNU reports a failed close of standard input, but the IO model has no
-  standard-input close operation. Counterexample, `sum - <&-` (standard input closed), standard
-  error:
+- An operand that is also the file of standard output: GNU reads the lines that it has already
+  written, but the specification reads every input as it is at the start. Counterexample,
+  `printf hi > a; sum a a >> a`, contents of `a` afterwards:
 
   ```text
-  GNU:                                        Specification:
-  sum: -: Bad file descriptor                 sum: -: Bad file descriptor
-  sum: standard input: Bad file descriptor
+  GNU:                                       Specification:
+  hi00157     1 a                            hi00157     1 a
+  46624     1 a                              00157     1 a
   ```
 
 - Terminal standard input: standard input is modeled as one fixed byte sequence, but GNU clears

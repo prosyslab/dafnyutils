@@ -1,119 +1,36 @@
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
-include "../Impl/CliSupport.dfy"
 
 module SumSchema {
-  import BenchWorld
-  import CliTypes
-  import CliModel
+  import opened CliTypes
 
-  datatype SumMode = ModeRunBSD | ModeRunSysv | ModeHelp | ModeVersion
+  datatype SumMode = ModeRun | ModeHelp | ModeVersion
+  datatype Algorithm = Bsd | Sysv
 
-  datatype SumCmdRaw = SumCmdRaw(
-    seenHelp: bool,
-    seenVersion: bool,
-    seenR: bool,
-    seenS: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    rTokenIndex: int,
-    sTokenIndex: int,
-    operands: seq<string>)
+  datatype SumCmdRaw = SumCmdRaw(mode: SumMode, algorithm: Algorithm, operands: seq<string>)
 
-  datatype Input = Stdin | File(path: BenchWorld.Path)
-
-  datatype SumCmd = SumCmd(
-    mode: SumMode,
-    printNames: bool,
-    inputs: seq<Input>
-  )
-
-  function HelpOrVersion(token: string): CliTypes.PriorRequest
+  // The long options in the order of GNU's `longopts`, then the option that only has a letter.
+  method Schema() returns (schema: CliSchema)
   {
-    if |token| > 2 && CliModel.HasPrefix(token, "--") && CliModel.HasPrefix("help", token[2..]) then
-      CliTypes.RequestHelp
-    else if |token| > 2 && CliModel.HasPrefix(token, "--") && CliModel.HasPrefix("version", token[2..]) then
-      CliTypes.RequestVersion
-    else
-      CliTypes.RequestNone
+    schema := CliSchema([
+                          OptionDecl("sum.sysv", ['s'], ["sysv"], NoArg),
+                          OptionDecl("sum.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("sum.version", [], ["version"], NoArg, Exits),
+                          OptionDecl("sum.bsd", ['r'], [], NoArg)
+                        ]);
   }
 
-  function PriorRequest(argv: seq<string>, i: nat, limit: int): CliTypes.PriorRequest
-    decreases |argv| - i
+  // The reader stops at the first --help or --version. The later of -r and -s wins.
+  method Decode(parsed: ParsedArgs) returns (raw: SumCmdRaw)
   {
-    if i >= |argv| || i >= limit then
-      CliTypes.RequestNone
-    else if HelpOrVersion(argv[i]) != CliTypes.RequestNone then
-      HelpOrVersion(argv[i])
-    else
-      PriorRequest(argv, i + 1, limit)
-  }
-
-  method Schema() returns (schema: CliTypes.CliSchema)
-  {
-    schema := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("sum.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("sum.version", [], ["version"], CliTypes.NoArg),
-        CliTypes.OptionDecl("sum.r", ['r'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("sum.s", ['s'], ["sysv"], CliTypes.NoArg)
-      ], true);
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: SumCmdRaw)
-  {
-    var seenHelp := false;
-    var seenVersion := false;
-    var seenR := false;
-    var seenS := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-    var rTokenIndex := -1;
-    var sTokenIndex := -1;
-    var i := 0;
-    while i < |p.options|
-      invariant 0 <= i <= |p.options|
-      decreases |p.options| - i
+    raw := SumCmdRaw(ModeRun, Bsd, parsed.positionals);
+    for i := 0 to |parsed.options|
     {
-      var occurrence := p.options[i];
-      if occurrence.key == "sum.r" {
-        seenR := true;
-        rTokenIndex := i;
-      }
-      if occurrence.key == "sum.s" {
-        seenS := true;
-        sTokenIndex := i;
-      }
-      if occurrence.key == "sum.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1  {
-          helpTokenIndex := i;
-        }
-      }
-      if occurrence.key == "sum.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 {
-          versionTokenIndex := i;
-        }
-      }
-      i := i + 1;
+      match parsed.options[i].key
+      case "sum.help" => return raw.(mode := ModeHelp);
+      case "sum.version" => return raw.(mode := ModeVersion);
+      case "sum.sysv" => raw := raw.(algorithm := Sysv);
+      case "sum.bsd" => raw := raw.(algorithm := Bsd);
+      case _ =>
     }
-
-    raw := SumCmdRaw(
-      seenHelp,
-      seenVersion,
-      seenR,
-      seenS,
-      helpTokenIndex,
-      versionTokenIndex,
-      rTokenIndex,
-      sTokenIndex,
-      p.positionals
-    );
   }
 }
