@@ -59,10 +59,16 @@ module PrintenvSpec {
     if nullTerminated then [(0 as char)] else "\n"
   }
 
-  // Every entry of the block in its order, each one ended.
+  // Each entry of the block, ended.
+  ghost function ListedEntries(entries: seq<string>, end: Bytes): seq<Bytes>
+  {
+    seq<Bytes>(|entries|, i requires 0 <= i < |entries| => Utf8.Encode(entries[i]) + end)
+  }
+
+  // Every entry of the block in its order.
   ghost function Listing(entries: seq<string>, end: Bytes): Bytes
   {
-    Concat(seq(|entries|, i requires 0 <= i < |entries| => Utf8.Encode(entries[i]) + end))
+    Concat(ListedEntries(entries, end))
   }
 
   // The entry sets the operand `name`. GNU skips a name with '=', and the empty name matches no entry.
@@ -71,17 +77,29 @@ module PrintenvSpec {
     name != "" && '=' !in name && C.SetsVariable(entry, name)
   }
 
+  // For each entry of the block, its value if it sets `name`.
+  ghost function ValuesByEntry(entries: seq<string>, name: string, end: Bytes): seq<Bytes>
+  {
+    seq<Bytes>(|entries|, i requires 0 <= i < |entries| =>
+      if Sets(entries[i], name) then Utf8.Encode(entries[i][|name| + 1..]) + end else [])
+  }
+
   // The values of the entries that set `name`, in the order of the block, each one ended.
   ghost function Values(entries: seq<string>, name: string, end: Bytes): Bytes
   {
-    Concat(seq(|entries|, i requires 0 <= i < |entries| =>
-             if Sets(entries[i], name) then Utf8.Encode(entries[i][|name| + 1..]) + end else []))
+    Concat(ValuesByEntry(entries, name, end))
+  }
+
+  // What each operand selects.
+  ghost function ValuesByOperand(entries: seq<string>, names: seq<string>, end: Bytes): seq<Bytes>
+  {
+    seq<Bytes>(|names|, k requires 0 <= k < |names| => Values(entries, names[k], end))
   }
 
   // The output for the operands, in their order.
   ghost function Selection(entries: seq<string>, names: seq<string>, end: Bytes): Bytes
   {
-    Concat(seq(|names|, k requires 0 <= k < |names| => Values(entries, names[k], end)))
+    Concat(ValuesByOperand(entries, names, end))
   }
 
   ghost predicate IsSet(entries: seq<string>, name: string)

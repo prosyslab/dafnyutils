@@ -14,7 +14,7 @@ module PrintenvCore {
   method ListEntries(entries: seq<string>, end: Bytes) returns (output: Bytes)
     ensures output == Listing(entries, end)
   {
-    ghost var pieces := seq(|entries|, i requires 0 <= i < |entries| => Utf8.Encode(entries[i]) + end);
+    ghost var pieces := ListedEntries(entries, end);
     output := [];
     for i := 0 to |entries|
       invariant output == Concat(pieces[..i])
@@ -29,8 +29,7 @@ module PrintenvCore {
     ensures output == Values(entries, name, end)
     ensures found == IsSet(entries, name)
   {
-    ghost var pieces := seq(|entries|, i requires 0 <= i < |entries| =>
-      if Sets(entries[i], name) then Utf8.Encode(entries[i][|name| + 1..]) + end else []);
+    ghost var pieces := ValuesByEntry(entries, name, end);
     output, found := [], false;
     for i := 0 to |entries|
       invariant output == Concat(pieces[..i])
@@ -49,17 +48,21 @@ module PrintenvCore {
     ensures output == Selection(entries, names, end)
     ensures missing <==> exists k | 0 <= k < |names| :: !IsSet(entries, names[k])
   {
-    ghost var pieces := seq(|names|, k requires 0 <= k < |names| => Values(entries, names[k], end));
-    output, missing := [], false;
+    ghost var pieces := ValuesByOperand(entries, names, end);
+    output := [];
+    var isSet: seq<bool> := [];
     for k := 0 to |names|
       invariant output == Concat(pieces[..k])
-      invariant missing <==> exists j | 0 <= j < k :: !IsSet(entries, names[j])
+      invariant |isSet| == k && forall j | 0 <= j < k :: isSet[j] == IsSet(entries, names[j])
     {
+      hide *;
+      reveal Concat, ValuesByOperand;
       assert pieces[..k + 1][..k] == pieces[..k];
       var values, found := SelectValues(entries, names[k], end);
       output := output + values;
-      missing := missing || !found;
+      isSet := isSet + [found];
     }
+    missing := false in isSet;
     assert pieces[..|pieces|] == pieces;
   }
 
