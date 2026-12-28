@@ -73,7 +73,11 @@ mkdir
 Implemented: one directory per operand in command-line order, `-v`/`--verbose`, `--help`
 and `--version`.
 
-Not implemented. Each option needs a process-state operation that `IO.dfy` does not provide:
+Not implemented. A command line that uses one of these options, and has no error that GNU
+reports while it reads the options, creates nothing and ends with status 1 and
+`mkdir: option '-p' is not supported by this benchmark`, naming the first such option.
+This holds also without an operand, where GNU reports the missing operand.
+Each option needs a process-state operation that `IO.dfy` does not provide:
 
 - `-p`/`--parents`: GNU computes an ancestor umask with the owner write and search bits cleared
   and sets it while creating ancestors (`src/mkdir.c`). `IO.dfy` has `GetUmask` but no setter.
