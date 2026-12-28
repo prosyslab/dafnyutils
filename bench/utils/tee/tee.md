@@ -204,8 +204,9 @@ standard output or standard error, `--help` and `--version` in the C locale.
 
 Not implemented:
 
-- Signals: `-i` is accepted and does nothing. A write to a broken pipe is reported as a failed write, while GNU is
-  ended by `SIGPIPE`.
+- Signals: `-i` is accepted and does nothing. A write to a broken pipe is reported as a failed write and tee exits
+  1, while GNU is ended by `SIGPIPE`, or, if the caller ignores that signal, stops writing to that output without a
+  message and does not count it as a failure.
 - `-p` and `--output-error`: the policies for failed outputs are left out. Both are refused as unsupported, so the
   value is not checked: GNU rejects `--output-error=bogus` with the list of valid arguments.
 - Copying in blocks: the model reads all of standard input and then writes each output once. GNU writes each block
