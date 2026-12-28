@@ -1,12 +1,18 @@
 """Check uniq adjacent-line parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -364,3 +370,69 @@ def test_extra_operand_diagnostic_escaping_matches_coreutils(operand: str) -> No
         ref = run_system_uniq(args, cwd)
         bench = run_bench_uniq(args, cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# GNU names a file that does not open. After that every failure is "error reading" the quoted name, '-' for
+# standard input. A stdin_path of None closes standard input.
+@pytest.mark.parametrize(
+    ("args", "stdin_path"),
+    [([], "."), (["-"], "."), ([], None), (["/proc/self/mem"], "/dev/null")],
+)
+def test_read_failure_diagnostics_match_coreutils(args: list[str], stdin_path: str | None) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    def install() -> None:
+        if stdin_path is None:
+            os.close(0)
+        else:
+            os.dup2(os.open(stdin_path, os.O_RDONLY), 0)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        options: dict = {
+            "cwd": Path(tmp_dir),
+            "env": parity_env(),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": install,
+        }
+        ref = subprocess.run(["uniq", *args], executable=str(COREUTILS_UNIQ), **options)
+        bench = run_candidate(BENCH_UNIQ_DLL, args, **options)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
+
+
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+@pytest.mark.parametrize("args", [["--help"], ["--version"], [], ["-c"], ["missing"]])
+def test_failing_stdout_matches_coreutils(args: list[str], failure: StdoutFailure) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        assert_failing_stdout_matches_reference(
+            COREUTILS_UNIQ,
+            BENCH_UNIQ_DLL,
+            "uniq",
+            args,
+            Path(tmp_dir),
+            failure,
+            input_data=b"a\na\nb\n",
+        )
+
+
+# Long inputs: many lines, one long run of equal lines and one long line.
+@pytest.mark.parametrize(
+    ("args", "payload"),
+    [
+        ([], b"".join(b"%d\n" % n for n in range(50000))),
+        (["-c"], b"a\n" * 50000),
+        (["-i", "-1"], (b"x " + b"A" * 50000 + b"\n") + (b"y " + b"a" * 50000 + b"\n")),
+    ],
+    ids=["distinct-lines", "equal-lines", "long-lines"],
+)
+def test_long_input_matches_coreutils(args: list[str], payload: bytes) -> None:
+    # upstream: coreutils/tests/uniq/uniq-perf.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        assert_uniq_parity(args, Path(tmp_dir), input_data=payload)

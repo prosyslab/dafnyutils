@@ -8,22 +8,6 @@ include "UniqSchema.dfy"
 
 module UniqSpec {
 
-  const StdinReadErrorMessageText0: BenchWorld.Bytes := "uniq: error reading 'standard input': "
-
-  const StdinReadErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  const ReadErrorMessageSpecText0: BenchWorld.Bytes := "uniq: error reading "
-
-  const ReadErrorMessageSpecText1: BenchWorld.Bytes := ": "
-
-  const ReadErrorMessageSpecText2: BenchWorld.Bytes := "\n"
-
-  const ReadErrorMessageSpecText3: BenchWorld.Bytes := "uniq: "
-
-  const ReadErrorMessageSpecText4: BenchWorld.Bytes := ": "
-
-  const ReadErrorMessageSpecText5: BenchWorld.Bytes := "\n"
-
   const StreamWriteErrorMessageText0: BenchWorld.Bytes := "uniq: write error: "
 
   const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
@@ -128,16 +112,16 @@ module UniqSpec {
 
   function StdinReadErrorMessage(error: BenchWorld.IOError): BenchWorld.Bytes
   {
-    StdinReadErrorMessageText0 + Utf8.Encode(ErrnoText(error)) + StdinReadErrorMessageText1
+    "uniq: error reading '-': " + Utf8.Encode(ErrnoText(error)) + "\n"
   }
 
+  // GNU names a file that does not open. After the open, every failure is an error reading it.
   function ReadErrorMessageSpec(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
   {
-    if IOContract.IOErrorIsDirectory(err) then
-      ReadErrorMessageSpecText0 + SE.SpecQuoteAfBytes(Utf8.Encode(path)) +
-      ReadErrorMessageSpecText1 + Utf8.Encode(ErrnoText(err)) + ReadErrorMessageSpecText2
+    if err.ReadFailure? && !err.readStage.OpenFailed? then
+      "uniq: error reading " + SE.SpecQuoteAfBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(ErrnoText(err)) + "\n"
     else
-      ReadErrorMessageSpecText3 + QuoteIfNeeded(path) + ReadErrorMessageSpecText4 + Utf8.Encode(ErrnoText(err)) + ReadErrorMessageSpecText5
+      "uniq: " + QuoteIfNeeded(path) + ": " + Utf8.Encode(ErrnoText(err)) + "\n"
   }
 
   // Formal specification gap: non-"-" OUTPUT operands are intentionally

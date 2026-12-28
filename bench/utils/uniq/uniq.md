@@ -164,5 +164,6 @@ Not implemented. Upstream paths are under `coreutils/tests`:
 - Locale-sensitive collation, locale blank classification and multibyte character and case
   behavior (`uniq/uniq-collate.sh`, the `schar` case of `uniq/uniq.pl`, and the generated
   `*-mb` and `w1-mb` cases).
-- Write failures and injected host IO faults, which need `/dev/full`, closed pipes or injected
-  EIO (`misc/io-errors.sh` and `misc/write-errors.sh`).
+- Injected host IO faults (`misc/io-errors.sh`) and death by `SIGPIPE` on a closed pipe.
+- `+N` under `_POSIX2_VERSION=200112`: GNU then reads it as a file name. The benchmark always
+  takes `+N` as the old skip option.

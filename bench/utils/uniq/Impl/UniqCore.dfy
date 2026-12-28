@@ -25,6 +25,15 @@ module UniqCore {
     decreases |line| - i
   {
     if i < |line| && Spec.IsFieldBlank(line[i]) then SkipBlanks(line, i + 1) else i
+  } by method {
+    var j := i;
+    while j < |line| && Spec.IsFieldBlank(line[j])
+      invariant i <= j <= |line|
+      invariant SkipBlanks(line, j) == SkipBlanks(line, i)
+    {
+      j := j + 1;
+    }
+    return j;
   }
 
   function SkipNonBlanks(line: BenchWorld.Bytes, i: nat): nat
@@ -36,6 +45,15 @@ module UniqCore {
     decreases |line| - i
   {
     if i < |line| && !Spec.IsFieldBlank(line[i]) then SkipNonBlanks(line, i + 1) else i
+  } by method {
+    var j := i;
+    while j < |line| && !Spec.IsFieldBlank(line[j])
+      invariant i <= j <= |line|
+      invariant SkipNonBlanks(line, j) == SkipNonBlanks(line, i)
+    {
+      j := j + 1;
+    }
+    return j;
   }
 
   function SkipFieldsIndex(line: BenchWorld.Bytes, start: nat, count: nat): nat
@@ -48,6 +66,35 @@ module UniqCore {
       var afterBlanks := SkipBlanks(line, start);
       var afterField := SkipNonBlanks(line, afterBlanks);
       SkipFieldsIndex(line, afterField, count - 1)
+  } by method {
+    var at, left: nat := start, count;
+    while left != 0 && at != |line|
+      invariant start <= at <= |line|
+      invariant SkipFieldsIndex(line, at, left) == SkipFieldsIndex(line, start, count)
+      decreases left
+    {
+      var afterBlanks := SkipBlanks(line, at);
+      at, left := SkipNonBlanks(line, afterBlanks), left - 1;
+    }
+    return at;
+  }
+
+  function EqualFold(a: BenchWorld.Bytes, b: BenchWorld.Bytes): bool
+  {
+    Spec.EqualFoldAscii(a, b)
+  } by method {
+    if |a| != |b| {
+      return false;
+    }
+    for i := 0 to |a|
+      invariant Spec.EqualFoldAscii(a[i..], b[i..]) == Spec.EqualFoldAscii(a, b)
+    {
+      assert a[i..][1..] == a[i + 1..] && b[i..][1..] == b[i + 1..];
+      if Spec.LowerAscii(a[i]) != Spec.LowerAscii(b[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   function LinesEqual(
@@ -63,7 +110,7 @@ module UniqCore {
     var left := a[SkipFieldsIndex(a, 0, cmd.skipFields)..];
     var right := b[SkipFieldsIndex(b, 0, cmd.skipFields)..];
     if cmd.ignoreCase {
-      return Spec.EqualFoldAscii(left, right);
+      return EqualFold(left, right);
     } else {
       return left == right;
     }
@@ -82,13 +129,21 @@ module UniqCore {
     else
       LinesFrom(data[1..], current + [data[0]])
   } by method {
-    if |data| == 0 {
-      return if |current| == 0 then [] else [current];
-    } else if data[0] == '\n' {
-      return [current] + LinesFrom(data[1..], []);
-    } else {
-      return LinesFrom(data[1..], current + [data[0]]);
+    var lines: seq<BenchWorld.Bytes> := [];
+    var line := current;
+    for i := 0 to |data|
+      invariant lines + LinesFrom(data[i..], line) == LinesFrom(data, current)
+    {
+      assert data[i..][1..] == data[i + 1..];
+      if data[i] == '\n' {
+        lines := lines + [line];
+        line := [];
+      } else {
+        line := line + [data[i]];
+      }
     }
+    assert data[|data|..] == [];
+    return if |line| == 0 then lines else lines + [line];
   }
 
   function Lines(data: BenchWorld.Bytes): seq<BenchWorld.Bytes>
@@ -115,14 +170,22 @@ module UniqCore {
       [Spec.Group(current, count)] +
       GroupsFrom(cmd, rest[1..], rest[0], 1)
   } by method {
-    if |rest| == 0 {
-      return [Spec.Group(current, count)];
-    } else if LinesEqual(cmd, current, rest[0]) {
-      return GroupsFrom(cmd, rest[1..], current, count + 1);
-    } else {
-      return [Spec.Group(current, count)] +
-        GroupsFrom(cmd, rest[1..], rest[0], 1);
+    var groups: seq<Spec.Group> := [];
+    var line, n: nat := current, count;
+    for i := 0 to |rest|
+      invariant 1 <= n
+      invariant groups + GroupsFrom(cmd, rest[i..], line, n) == GroupsFrom(cmd, rest, current, count)
+    {
+      assert rest[i..][1..] == rest[i + 1..];
+      if LinesEqual(cmd, line, rest[i]) {
+        n := n + 1;
+      } else {
+        groups := groups + [Spec.Group(line, n)];
+        line, n := rest[i], 1;
+      }
     }
+    assert rest[|rest|..] == [];
+    return groups + [Spec.Group(line, n)];
   }
 
   function Groups(
@@ -174,12 +237,18 @@ module UniqCore {
       RenderGroup(cmd, groups[0]) +
       RenderGroups(cmd, groups[1..])
   } by method {
-    if |groups| == 0 {
-      return [];
-    } else {
-      return RenderGroup(cmd, groups[0]) +
-        RenderGroups(cmd, groups[1..]);
+    var output: BenchWorld.Bytes := [];
+    for i := 0 to |groups|
+      invariant output + RenderGroups(cmd, groups[i..]) == RenderGroups(cmd, groups)
+    {
+      assert groups[i..][1..] == groups[i + 1..];
+      var rendered := RenderGroup(cmd, groups[i]);
+      assert output + (rendered + RenderGroups(cmd, groups[i + 1..])) ==
+             (output + rendered) + RenderGroups(cmd, groups[i + 1..]);
+      output := output + rendered;
     }
+    assert groups[|groups|..] == [];
+    return output;
   }
 
   function RenderData(
