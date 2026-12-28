@@ -13,6 +13,7 @@ module FalseBypassGuard {
   method Bypass(io: BenchIO.IO) returns (b: bool)
     ensures b ==> false // GOAL
   {
+    reveal C.ValidFilesystemObservation, C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     var r1 := io.PathExists("proc", false);
     var r2 := io.PathExists("/proc", false);
     b := r1.Err? && C.ResultErrno(r1) == Errno.ENOENT && r2.Ok?;

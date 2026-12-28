@@ -10,6 +10,8 @@ module IOContract {
     reveals ValidStreamObservation, StreamObservationsValid, StreamFailureWitness, ValidStreamObservations
     reveals TimeParseObservationsValid, ValidTimeParseObservations
     provides StreamObservationAdmitsRequest, TimeParseObservationAdmitsRequest
+    provides StreamObservationKind, NativeSuccessFields, FilesystemObservationStatus
+    provides FilesystemSuccessEffect, FilesystemWriteEffect, FilesystemSuccessPathFields
     reveals AtCwdPathFields, AtDirPathFields, AtDirHandleAppliesFields, DirectoryParentAnchorCurrentFields, DirectoryParentAnchorForRequestFields
     reveals ResolvePathAtDirForMetadataFields, GetFileStatusAtDirResultFields, GetFileStatusAtDirStructureContractFields, OpenDirAtDirFailureErrFields, SetModeAtDirCanSucceedFields
     reveals SetFileModeAtDirTargetContractFields, OpenDirAtDirTargetContractFields, SetModeCanSucceedFields
@@ -295,7 +297,7 @@ module IOContract {
     path != "" && !IsAbsolutePath(path) && handle !in context.capabilities && handle !in context.legacyHandles
   }
 
-  ghost predicate NativeRequestCanSucceedFields(request: NativeFailureRequest)
+  opaque ghost predicate NativeRequestCanSucceedFields(request: NativeFailureRequest)
   {
     !NativeRequestHasInvalidAbiPath(request) &&
     match request
@@ -344,6 +346,23 @@ module IOContract {
     case ReadDirectoryRequest(_, handles, handle) => handle in handles
     case CloseDirectoryRequest(handles, handle) => handle in handles
     case AppliedModeRequest(_) => true
+  }
+
+  // NativeRequestCanSucceedFields is opaque. These are its conditions for the
+  // requests on one path; reveal it for the other requests.
+  lemma NativeSuccessFields(request: NativeFailureRequest)
+    requires NativeRequestCanSucceedFields(request)
+    ensures !NativeRequestHasInvalidAbiPath(request)
+    ensures request.StatusRequest? ==>
+              GetFileStatusResultFields(request.preFs, request.path, request.follow).Ok?
+    ensures request.MetadataQueryRequest? ==>
+              ResolvePathForMetadataFields(request.preFs, request.path, request.follow).Ok?
+    ensures request.ReadLinkRequest? ==> ReadLinkResultFields(request.preFs, request.path).Ok?
+    ensures request.ResolveIdentityRequest? ==> ResolvePathForMetadataFields(request.preFs, request.path, true).Ok?
+    ensures request.OpenDirectoryRequest? ==> OpenDirFailureErrFields(request.preFs, request.path) == 0
+    ensures request.ReadDirectoryRequest? || request.CloseDirectoryRequest? ==> request.handle in request.handles
+  {
+    reveal NativeRequestCanSucceedFields();
   }
 
   ghost predicate ValidNativeFailureObservation(request: NativeFailureRequest, err: int)
@@ -1631,7 +1650,7 @@ module IOContract {
 
   // Validity is precisely the existing operation relation for the supplied
   // request and observation. Raw request/result datatypes remain unrestricted.
-  ghost predicate ValidStreamObservation(request: TrustedStreamRequest, observed: TrustedStreamResult)
+  opaque ghost predicate ValidStreamObservation(request: TrustedStreamRequest, observed: TrustedStreamResult)
   {
     match request
     case StreamReadFile(fs, input, path) =>
@@ -1664,11 +1683,23 @@ module IOContract {
     forall request :: ValidStreamObservation(request, observations(request))
   }
 
+  // ValidStreamObservation is opaque. A valid observation answers with the kind
+  // of result of its request; StreamObservationAdmitsRequest gives the relations.
+  lemma StreamObservationKind(request: TrustedStreamRequest, observed: TrustedStreamResult)
+    requires ValidStreamObservation(request, observed)
+    ensures request.StreamReadFile? || request.StreamOpenReadFile? ==> observed.StreamReadFileResult?
+    ensures request.StreamWriteStdout? || request.StreamWriteStderr? ==> observed.StreamWriteResult?
+    ensures request.StreamStandardFile? ==> observed.StreamStandardFileResult?
+  {
+    reveal ValidStreamObservation();
+  }
+
   // This witness proves inhabitance; executable adapters still report their
   // actual data, committed prefix and errno rather than using this ghost value.
   ghost function StreamFailureWitness(request: TrustedStreamRequest): (observed: TrustedStreamResult)
     ensures ValidStreamObservation(request, observed)
   {
+    reveal ValidStreamObservation();
     match request
     case StreamReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
     case StreamOpenReadFile(_, _, _) => StreamReadFileResult([], Errno.EIO, OpenFailed)
@@ -1712,6 +1743,8 @@ module IOContract {
               observed.StreamWriteResult? &&
               WriteStderrSpec(before, observations, observed.postOutput, requested, observed.committed, observed.err)
   {
+    assert ValidStreamObservation(request, observations(request));
+    reveal ValidStreamObservation();
   }
 
   ghost function ReadLinkResultFields(fs: FileSystem, path: Path): IOResult<Path>
@@ -1791,7 +1824,8 @@ module IOContract {
   {
     var observed := observations(FilesystemQuery(fs, path, followSymlink));
     ValidFilesystemObservation(FilesystemQuery(fs, path, followSymlink), observed) &&
-    observed.postFs == fs && found == observed.ok && err == observed.err
+    observed.postFs == fs && found == observed.ok && err == observed.err &&
+    0 <= err && (found <==> err == 0)
   }
 
   ghost predicate TrustedCreateFileContractFields(
@@ -1806,7 +1840,8 @@ module IOContract {
   {
     var observed := observations(FilesystemCreate(fs, path, now));
     ValidFilesystemObservation(FilesystemCreate(fs, path, now), observed) &&
-    ok == observed.ok && err == observed.err && fs2 == observed.postFs
+    ok == observed.ok && err == observed.err && fs2 == observed.postFs &&
+    0 <= err && (ok <==> err == 0)
   }
 
   ghost predicate TrustedFilesystemEffectContractFields(
@@ -2941,7 +2976,8 @@ module IOContract {
                     );
     ValidFilesystemObservation(
       FilesystemSetTimes(fs, path, followSymlink, now, atime, mtime), observed) &&
-    ok == observed.ok && err == observed.err && fs2 == observed.postFs
+    ok == observed.ok && err == observed.err && fs2 == observed.postFs &&
+    0 <= err && (ok <==> err == 0)
   }
 
   predicate TimestampUpdateValidFields(request: TimestampUpdate)
@@ -3817,7 +3853,8 @@ module IOContract {
     var observed := beforeTrustedFilesystem(request);
     ValidFilesystemObservation(request, observed) &&
     ok == observed.ok && err == observed.err && afterFs == observed.postFs &&
-    committed == observed.writeCommitted && stage == observed.writeStage
+    committed == observed.writeCommitted && stage == observed.writeStage &&
+    0 <= err && (ok <==> err == 0)
   }
 
   ghost predicate AppendFileSpec(
@@ -3832,7 +3869,8 @@ module IOContract {
     var observed := beforeTrustedFilesystem(request);
     ValidFilesystemObservation(request, observed) &&
     ok == observed.ok && err == observed.err && afterFs == observed.postFs &&
-    committed == observed.writeCommitted && stage == observed.writeStage
+    committed == observed.writeCommitted && stage == observed.writeStage &&
+    0 <= err && (ok <==> err == 0)
   }
 
   ghost predicate CreateSymlinkSpec(
@@ -4138,7 +4176,7 @@ module IOContract {
        else after.inodes[id] == before.inodes[id])
   }
 
-  ghost predicate FilesystemRequestCanSucceedFields(request: TrustedFilesystemRequest)
+  opaque ghost predicate FilesystemRequestCanSucceedFields(request: TrustedFilesystemRequest)
   {
     !FilesystemRequestHasInvalidAbiPath(request) &&
     match request
@@ -4190,7 +4228,7 @@ module IOContract {
       else mode != SyncAllFilesystems && ResolvePathForMetadataFields(fs, target.path, true).Ok?
   }
 
-  ghost predicate ValidFilesystemObservation(
+  opaque ghost predicate ValidFilesystemObservation(
     request: TrustedFilesystemRequest, result: TrustedFilesystemResult
   )
   {
@@ -4237,11 +4275,99 @@ module IOContract {
                                       result.writeStage != WriteOpenFailed, result.postFs)))
   }
 
+  // ValidFilesystemObservation and FilesystemRequestCanSucceedFields are opaque.
+  // The lemmas below give the facts of an observation without unfolding it.
+  lemma FilesystemObservationStatus(request: TrustedFilesystemRequest, result: TrustedFilesystemResult)
+    requires ValidFilesystemObservation(request, result)
+    ensures 0 <= result.err && (result.ok <==> result.err == 0)
+    ensures result.ok ==> FilesystemRequestCanSucceedFields(request)
+    ensures !result.ok ==> FilesystemFailureErrnoFields(request, result.err)
+    ensures request.FilesystemQuery? || request.FilesystemSync? ==> result.postFs == request.preFs
+    ensures !result.ok && !request.FilesystemAppend? && !request.FilesystemWrite? && !request.FilesystemCreate? ==>
+              FailedFilesystemEffectFields(request.preFs, result.postFs)
+  {
+    reveal ValidFilesystemObservation();
+  }
+
+  // What a successful directory or entry operation did.
+  lemma FilesystemSuccessEffect(request: TrustedFilesystemRequest, result: TrustedFilesystemResult)
+    requires ValidFilesystemObservation(request, result) && result.ok
+    ensures request.FilesystemCreateDirectory? ==>
+              DirectoryCreationEffectFields(request.preFs, request.path, result.postFs)
+    ensures request.FilesystemRemoveDirectory? ==>
+              EntryRemovalEffectFields(request.preFs, request.path, true, result.postFs)
+    ensures request.FilesystemUnlink? ==>
+              EntryRemovalEffectFields(request.preFs, request.path, false, result.postFs)
+    ensures request.FilesystemCreateHardLink? ==>
+              HardLinkEffectFields(request.preFs, request.source, request.hardLinkTarget,
+                                   request.followSource, result.postFs)
+    ensures request.FilesystemTruncate? ==>
+              TruncationEffectFields(request.preFs, request.path, request.size, result.postFs)
+    ensures request.FilesystemCreateSpecialNode? ==>
+              SpecialNodeCreationEffectFields(request.preFs, request.path, request.kind,
+                                              request.requestedMode, request.umask, result.postFs)
+    ensures request.FilesystemSetTimes? ==>
+              SetTimesEffectFields(request.preFs, request.path, request.followSymlink, request.now,
+                                   request.atime, request.mtime, result.postFs)
+  {
+    reveal ValidFilesystemObservation();
+  }
+
+  // What a file creation, write or append did, on success and on failure.
+  lemma FilesystemWriteEffect(request: TrustedFilesystemRequest, result: TrustedFilesystemResult)
+    requires ValidFilesystemObservation(request, result)
+    ensures request.FilesystemCreate? ==>
+              if result.ok then
+                CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs)
+              else
+                FailedFilesystemEffectFields(request.preFs, result.postFs) ||
+                CreateFileContractFields(request.preFs, request.now, request.path, true, 0, result.postFs)
+    ensures request.FilesystemWrite? || request.FilesystemAppend? ==>
+              WriteFileOutcomeFields(request.preFs, request.now, request.path, request.data,
+                                     request.FilesystemAppend?, result.ok, result.err, result.writeCommitted,
+                                     result.writeStage, result.postFs) &&
+              CreatedRegularOwnershipFields(request.preFs, request.credentials, request.path,
+                                            result.writeStage != WriteOpenFailed, result.postFs)
+    ensures request.FilesystemWrite? ==>
+              CreatedRegularRequestedModeFields(request.preFs, request.umask, request.path,
+                                                result.writeStage != WriteOpenFailed, result.postFs,
+                                                request.requestedCreateMode)
+    ensures request.FilesystemAppend? ==>
+              CreatedRegularModeFields(request.preFs, request.umask, request.path,
+                                       result.writeStage != WriteOpenFailed, result.postFs)
+  {
+    reveal ValidFilesystemObservation();
+  }
+
+  // The conditions of a success for the operations on one path.
+  lemma FilesystemSuccessPathFields(request: TrustedFilesystemRequest)
+    requires FilesystemRequestCanSucceedFields(request)
+    ensures !FilesystemRequestHasInvalidAbiPath(request)
+    ensures request.FilesystemQuery? ==>
+              ResolvePathForMetadataFields(request.preFs, request.path, request.followSymlink).Ok?
+    ensures request.FilesystemCreateDirectory? ==>
+              request.path != "" &&
+              var target := ResolveDirectoryCreationPathFields(request.preFs, request.path);
+              target.Ok? && !FsContainsPath(request.preFs, target.v)
+    ensures request.FilesystemRemoveDirectory? ==>
+              request.path != "" && !HasRawTerminalSpecialFields(request.path) &&
+              var target := ResolveDirectoryCreationPathFields(request.preFs, request.path);
+              target.Ok? && FsContainsPath(request.preFs, target.v) &&
+              FsNodeAt(request.preFs, target.v).Directory? && HasNoDescendants(request.preFs, target.v)
+    ensures request.FilesystemUnlink? ==>
+              request.path != "" && !HasTrailingSlash(request.path) &&
+              var target := ResolvePathForMetadataFields(request.preFs, request.path, false);
+              target.Ok? && !FsNodeAt(request.preFs, target.v).Directory?
+  {
+    reveal FilesystemRequestCanSucceedFields();
+  }
+
   // Construct an admissible failure for the subtype witness. This ghost choice
   // never replaces the native errno returned by an executable operation.
   ghost function FilesystemFailureWitness(request: TrustedFilesystemRequest): (result: TrustedFilesystemResult)
     ensures ValidFilesystemObservation(request, result)
   {
+    reveal ValidFilesystemObservation();
     TrustedFilesystemResult(false,
                             Errno.EINVAL,
                             request.preFs, 0, WriteOpenFailed)

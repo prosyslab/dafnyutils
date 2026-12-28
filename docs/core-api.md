@@ -828,6 +828,26 @@ effects come from each operation's own predicate. The check is proved
 satisfiable and never replaces a native errno. The native filesystem is still
 trusted.
 
+### Opaque definitions
+
+Four relations of `IOContract` are opaque, so that a proof does not unfold them
+at every obligation. A proof sees their facts through a lemma or a `reveal`.
+
+| Definition | Facts without unfolding |
+| --- | --- |
+| `ValidFilesystemObservation` | `FilesystemObservationStatus`: errno, success and failure, and what a failure leaves unchanged. `FilesystemSuccessEffect`: the effect of a successful directory, link, special node, truncate or timestamp call. `FilesystemWriteEffect`: what a file creation, write or append did. |
+| `FilesystemRequestCanSucceedFields` | `FilesystemSuccessPathFields`: path conditions of query, `mkdir`, `rmdir` and unlink. |
+| `NativeRequestCanSucceedFields` | `NativeSuccessFields`: conditions of status, metadata, readlink, identity, open and directory requests. |
+| `ValidStreamObservation` | `StreamObservationAdmitsRequest` gives the relation of a request's result; `StreamObservationKind` its result kind. |
+
+For another fact, reveal the definition in the one lemma that needs it, for
+example `reveal C.FilesystemRequestCanSucceedFields();` for the conditions of
+`CreateHardLink`, and keep that lemma small (`hide *;` first). The contracts
+that carry an observation also state its status directly: errno is
+not negative, and the call succeeds exactly when errno is 0. A guard in
+`tests/core/guards` that calls `BenchIO` reveals all four definitions, or it
+could refute its goal only because a definition is hidden.
+
 ### Directory creation
 
 Example: creating `parent/new` successfully leaves a fresh empty directory at the

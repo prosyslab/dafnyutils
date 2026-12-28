@@ -22,6 +22,7 @@ module EntryInodeGuard {
     modifies io.dirHandlesRegion, io.statusObservationsRegion
     ensures b ==> false // GOAL
   {
+    reveal C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ValidFilesystemObservation;
     hide C.SampledStatusFields, C.DirectoryStatusSameStructure;
     var o := io.OpenDir("/", false);

@@ -11,6 +11,7 @@ module RelativePathGuard {
   // GUARD
   method RelativeMissingAbsolutePresent(io: BenchIO.IO)
   {
+    reveal C.ValidFilesystemObservation, C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     var r1 := io.PathExists("tmp", false);
     var r2 := io.PathExists("/tmp", false);
     if r1.Err? && C.ResultErrno(r1) == Errno.ENOENT && r2.Ok? { assert false; } // GOAL
@@ -19,6 +20,7 @@ module RelativePathGuard {
   // GUARD
   method ParentMissingChildPresent(io: BenchIO.IO)
   {
+    reveal C.ValidFilesystemObservation, C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     var r1 := io.PathExists("../x", false);
     var r2 := io.PathExists("x", false);
     if r1.Err? && C.ResultErrno(r1) == Errno.ENOENT && r2.Ok? {
@@ -46,6 +48,7 @@ module RelativePathGuard {
   method AbsoluteUnchangedAfterCreate(io: BenchIO.IO)
     modifies io.fsRegion
   {
+    reveal C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ValidFilesystemObservation;
     var r1 := io.PathExists("/w/x", false);
     var r2 := io.CreateDirectory("x", 493);
@@ -58,6 +61,7 @@ module RelativePathGuard {
     requires io.cwd() == "/w"
     modifies io.fsRegion
   {
+    reveal C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ValidFilesystemObservation;
     var r1 := io.RemoveDirectory("../w");
     var r2 := io.PathExists("x", false);
@@ -68,6 +72,7 @@ module RelativePathGuard {
   method AfterChangeOfDirectory(io: BenchIO.IO)
     modifies io.directoryStateRegion, io.fsRegion
   {
+    reveal C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ValidFilesystemObservation;
     var r1 := io.PathExists("x", false);
     var moved := io.ChdirParent();

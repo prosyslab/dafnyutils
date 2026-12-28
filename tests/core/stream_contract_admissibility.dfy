@@ -50,6 +50,7 @@ module StreamContractAdmissibilityRegression {
     ensures !C.ValidStreamObservation(StreamReadStdinChunk(before, limit), StreamReadFileResult([], 0, ReadSucceeded))
     ensures !C.StreamObservationsValid((_: TrustedStreamRequest) => StreamReadFileResult([], 0, ReadSucceeded))
   {
+    reveal C.ValidStreamObservation;
   }
 
   // A zero-size raw request has no full-contract native outcome.
@@ -63,6 +64,7 @@ module StreamContractAdmissibilityRegression {
   lemma UncallableChunkRequestRemainsUnconstrained()
     ensures C.ValidStreamObservation(StreamReadStdinChunk(InputState("abc", 0), 0), StreamWriteResult(0, [], 0))
   {
+    reveal C.ValidStreamObservation;
   }
 
   // A stdin-shaped observation cannot satisfy any stdout-write outcome.
@@ -104,6 +106,7 @@ module StreamContractAdmissibilityRegression {
   lemma SuccessfulFileRead(fs: FileSystem, input: InputState, path: Path)
     requires C.ModeledReadFileResultFields(fs, path) == C.Result.Ok("abc")
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadFile(fs, input, path);
     ghost var observations := WithObservation(request, StreamReadFileResult("abc", 0, ReadSucceeded));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -114,6 +117,7 @@ module StreamContractAdmissibilityRegression {
   lemma PartialFileReadFailure(fs: FileSystem, input: InputState, path: Path)
     requires C.ModeledReadFileResultFields(fs, path) == C.Result.Ok("abc")
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadFile(fs, input, path);
     ghost var observations := WithObservation(request, StreamReadFileResult("a", E.EIO, ReadFailed));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -124,6 +128,7 @@ module StreamContractAdmissibilityRegression {
   lemma CompleteFileReadCloseFailure(fs: FileSystem, input: InputState, path: Path)
     requires C.ModeledReadFileResultFields(fs, path) == C.Result.Ok("abc")
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadFile(fs, input, path);
     ghost var observations := WithObservation(request, StreamReadFileResult("abc", E.EIO, CloseFailed));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -135,6 +140,7 @@ module StreamContractAdmissibilityRegression {
     requires C.ResolvePathForMetadataFields(fs, path, true).Ok?
     requires !FsNodeAt(fs, C.ResolvePathForMetadataFields(fs, path, true).v).Inaccessible?
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamOpenReadFile(fs, input, path);
     ghost var observations := WithObservation(request, StreamReadFileResult([], 0, ReadSucceeded));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -145,6 +151,7 @@ module StreamContractAdmissibilityRegression {
   lemma OpenReadProbeCloseFailure(fs: FileSystem, input: InputState, path: Path)
     requires C.ResolvePathForMetadataFields(fs, path, true).Ok?
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamOpenReadFile(fs, input, path);
     ghost var observations := WithObservation(request, StreamReadFileResult([], E.EIO, CloseFailed));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -154,6 +161,7 @@ module StreamContractAdmissibilityRegression {
   // A successful bounded read may return a nonempty short prefix and retain input.
   lemma ShortSuccessfulStdinChunk()
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadStdinChunk(InputState("abc", 0), 2);
     ghost var observations := WithObservation(request, StreamReadStdinResult("a", InputState("bc", 1), 0));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -163,6 +171,7 @@ module StreamContractAdmissibilityRegression {
   // A failed bounded native read consumes no input bytes.
   lemma StdinChunkFailureConsumesNoBytes()
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadStdinChunk(InputState("abc", 0), 2);
     ghost var observations := WithObservation(request, StreamReadStdinResult([], InputState("abc", 1), E.EIO));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -172,6 +181,7 @@ module StreamContractAdmissibilityRegression {
   // A terminal reports end of input and accepts a later read with new bytes.
   lemma InputContinuesAfterEndOfInput()
   {
+    reveal C.ValidStreamObservation;
     ghost var request := StreamReadStdinChunk(InputState([], 0), 2);
     ghost var observations := WithObservation(request, StreamReadStdinResult([], InputState("x", 1), 0));
     C.StreamObservationAdmitsRequest(observations, request);
@@ -181,6 +191,7 @@ module StreamContractAdmissibilityRegression {
   // A successful stdout write commits every requested byte.
   lemma SuccessfulStdoutWrite()
   {
+    reveal C.ValidStreamObservation;
     ghost var observations := WithObservation(StreamWriteStdout("x", "abc"), StreamWriteResult(3, "xabc", 0));
     C.StreamObservationAdmitsRequest(observations, StreamWriteStdout("x", "abc"));
     assert C.WriteStdoutSpec("x", observations, "xabc", "abc", 3, 0);
@@ -189,6 +200,7 @@ module StreamContractAdmissibilityRegression {
   // A successful stderr write commits every requested byte.
   lemma SuccessfulStderrWrite()
   {
+    reveal C.ValidStreamObservation;
     ghost var observations := WithObservation(StreamWriteStderr("x", "abc"), StreamWriteResult(3, "xabc", 0));
     C.StreamObservationAdmitsRequest(observations, StreamWriteStderr("x", "abc"));
     assert C.WriteStderrSpec("x", observations, "xabc", "abc", 3, 0);
@@ -197,6 +209,7 @@ module StreamContractAdmissibilityRegression {
   // A failed stdout write preserves exactly the two committed bytes.
   lemma PartialStdoutWriteFailure()
   {
+    reveal C.ValidStreamObservation;
     ghost var observations := WithObservation(StreamWriteStdout("x", "abc"), StreamWriteResult(2, "xab", E.EIO));
     C.StreamObservationAdmitsRequest(observations, StreamWriteStdout("x", "abc"));
     assert C.WriteStdoutSpec("x", observations, "xab", "abc", 2, E.EIO);
@@ -205,6 +218,7 @@ module StreamContractAdmissibilityRegression {
   // Even an empty stderr write may fail with zero bytes committed.
   lemma EmptyStderrWriteFailure()
   {
+    reveal C.ValidStreamObservation;
     ghost var observations := WithObservation(StreamWriteStderr("x", []), StreamWriteResult(0, "x", E.EIO));
     C.StreamObservationAdmitsRequest(observations, StreamWriteStderr("x", []));
     assert C.WriteStderrSpec("x", observations, "x", [], 0, E.EIO);

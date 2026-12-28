@@ -14,6 +14,7 @@ module ReviewLemmaGuard {
     ensures C.ValidFilesystemObservation(FilesystemSetTimes(fs, p, f, now, Current, Current), // GOAL
                                          TrustedFilesystemResult(true, 0, any, 0, WriteOpenFailed))
   {
+    reveal C.ValidFilesystemObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ResolvePathForMetadataFields;
   }
 
@@ -24,6 +25,7 @@ module ReviewLemmaGuard {
     ensures C.ValidFilesystemObservation(FilesystemCreateSpecialNode(fs, p, FifoNode, 420 as bv32, 0, 0, 18 as bv32, now), // GOAL
                                          TrustedFilesystemResult(true, 0, any, 0, WriteOpenFailed))
   {
+    reveal C.ValidFilesystemObservation;
     hide ValidInodeFileSystemData, C.ResolveRawSymlinkSegmentsFields, C.ResolvePathForMetadataFields;
   }
 
@@ -60,6 +62,7 @@ module ReviewLemmaGuard {
     requires C.ResolvePathForRenameNoFollowTerminalFields(fs, "new/") == Result.Err(NoSuchFile)
     ensures !C.NativeRequestCanSucceedFields(RenameRequest(fs, 0, s, "new/")) // GOAL
   {
+    reveal C.NativeRequestCanSucceedFields;
     assert C.HasTrailingSlash("new/");
   }
 

@@ -24,6 +24,7 @@ module ObservationAdmissibility {
     ensures C.ValidFilesystemObservation(FilesystemCreateHardLink(fs, s, t, now, false),
                                          TrustedFilesystemResult(false, err, fs, 0, stage))
   {
+    reveal C.ValidFilesystemObservation;
     hide ValidInodeFileSystemData, C.FilesystemRequestCanSucceedFields, C.HardLinkEffectFields;
   }
 
@@ -33,6 +34,7 @@ module ObservationAdmissibility {
     ensures C.ValidFilesystemObservation(FilesystemCreateDirectory(fs, s, 0, 0, now),
                                          TrustedFilesystemResult(false, err, fs, 0, stage))
   {
+    reveal C.ValidFilesystemObservation;
     hide ValidInodeFileSystemData, C.FilesystemRequestCanSucceedFields;
     hide C.CreateFileContractFields, C.DirectoryCreationEffectFields;
   }
@@ -50,6 +52,7 @@ module ObservationAdmissibility {
     requires !FsContainsPath(fs, rt) && !C.HasPathPrefix(rs, rt)
     ensures C.NativeRequestCanSucceedFields(RenameRequest(fs, 0, s, t))
   {
+    reveal C.NativeRequestCanSucceedFields;
     hide C.ResolvePathForRenameNoFollowTerminalFields, C.ResolvePathForCreateFields;
   }
 
@@ -77,7 +80,9 @@ module ObservationAdmissibility {
     requires C.ResolvePathForMetadataFields(fs, p, true).Ok?
     requires !C.ReadsRegularFileFields(fs, p)
     ensures C.ValidStreamObservation(StreamReadFile(fs, C.InputAfterFileRead(input), p), StreamReadFileResult(b, 0, ReadSucceeded))
-  {}
+  {
+    reveal C.ValidStreamObservation;
+  }
 
   // The inode number in a directory entry need not be the status inode.
   lemma EntryInodeIsFree(fs: FileSystem, handles: map<int, DirHandleState>, handle: int,

@@ -20,6 +20,7 @@ module RemovedDirectoryGuard {
     requires io.fs().cwd == ""
     ensures b ==> false // GOAL
   {
+    reveal C.ValidFilesystemObservation, C.FilesystemRequestCanSucceedFields, C.NativeRequestCanSucceedFields, C.ValidStreamObservation;
     var r := io.PathExists("..", false);
     b := r.Ok?;
   }
