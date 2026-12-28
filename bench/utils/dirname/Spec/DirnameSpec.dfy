@@ -1,138 +1,18 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
 include "DirnameSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/PathNames.dfy"
 
 module DirnameSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Utf8 = Utf8Semantics
   import BenchIO
-  import BenchWorld
-  import Schema = DirnameSchema
+  import CliText
+  import PathNames
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened DirnameSchema
 
-  function IsSlash(ch: char): bool
-  {
-    ch == '/'
-  }
-
-  function HelpRequested(raw: Schema.DirnameCmdRaw): bool
-  {
-    raw.seenHelp &&
-    (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex)
-  }
-
-  function VersionRequested(raw: Schema.DirnameCmdRaw): bool
-  {
-    !HelpRequested(raw) && raw.seenVersion
-  }
-
-  function OutputSeparator(zeroTerminated: bool): string
-  {
-    if zeroTerminated then ['\0'] else "\n"
-  }
-
-  predicate SlashFree(text: string)
-  {
-    '/' !in text
-  }
-
-  predicate SlashesOnly(text: string)
-  {
-    forall i :: 0 <= i < |text| ==> IsSlash(text[i])
-  }
-
-  ghost predicate PathWithoutTrailingSlashes(
-    path: string, trimmed: string, trailing: string
-  )
-  {
-    path == trimmed + trailing &&
-    SlashesOnly(trailing) &&
-    0 < |trimmed| &&
-    !IsSlash(trimmed[|trimmed| - 1])
-  }
-
-  ghost predicate MaximalDirnamePrefix(
-    trimmed: string, prefix: string, component: string
-  )
-  {
-    trimmed == prefix + "/" + component &&
-    0 < |component| &&
-    SlashFree(component)
-  }
-
-  ghost predicate NormalizedDirnamePrefix(prefix: string, value: string)
-  {
-    if |prefix| == 0 then
-      value == "/"
-    else if SlashesOnly(prefix) then
-      value == "/"
-    else
-      exists trailing: string ::
-        prefix == value + trailing &&
-        SlashesOnly(trailing) &&
-        0 < |value| &&
-        !IsSlash(value[|value| - 1])
-  }
-
-  opaque ghost predicate DirnameRelation(path: string, value: string)
-  {
-    if |path| == 0 then
-      value == "."
-    else if SlashesOnly(path) then
-      value == "/"
-    else
-      exists trimmed: string, trailing: string ::
-        PathWithoutTrailingSlashes(path, trimmed, trailing) &&
-        (if SlashFree(trimmed) then
-           value == "."
-         else
-           exists prefix: string, component: string ::
-             MaximalDirnamePrefix(trimmed, prefix, component) &&
-             NormalizedDirnamePrefix(prefix, value))
-  }
-
-  ghost predicate OperandOutputPartition(
-    paths: seq<string>,
-    sep: string,
-    out: string,
-    pieces: seq<string>,
-    cuts: seq<nat>
-  )
-  {
-    |pieces| == |paths| &&
-    |cuts| == |paths| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|paths|] == |out| &&
-    (forall i {:trigger cuts[i + 1]} :: 0 <= i < |paths| ==>
-                                          cuts[i] <= cuts[i + 1] <= |out|) &&
-    (forall i {:trigger out[cuts[i]..cuts[i + 1]]} ::
-       0 <= i < |paths| &&
-       cuts[i] <= cuts[i + 1] <= |out| ==>
-         DirnameRelation(paths[i], pieces[i]) &&
-         out[cuts[i]..cuts[i + 1]] == pieces[i] + sep)
-  }
-
-  ghost predicate OperandOutputRelation(
-    paths: seq<string>, sep: string, out: string
-  )
-  {
-    exists pieces: seq<string>, cuts: seq<nat> ::
-      OperandOutputPartition(paths, sep, out, pieces, cuts)
-  }
-
-  ghost predicate CommandOutputRelation(
-    zeroTerminated: bool,
-    operands: seq<string>,
-    out: string
-  )
-  {
-    OperandOutputRelation(operands, OutputSeparator(zeroTerminated), out)
-  }
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: dirname [OPTION] NAME...\n"
     + "Output each NAME with its last non-slash component and trailing slashes\n"
@@ -158,7 +38,7 @@ module DirnameSpec {
     + "or available locally via: info '(coreutils) dirname invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "dirname (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -169,91 +49,36 @@ module DirnameSpec {
     + "Written by David MacKenzie and Jim Meyering.\n"
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  function MissingOperandText(): Bytes
   {
-    "dirname: missing operand\nTry 'dirname --help' for more information.\n"
+    "dirname: missing operand\n" + CliText.TryHelpText("dirname")
   }
 
-  twostate predicate PreparedSpec(raw: Schema.DirnameCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  const OnWriteError := OutputFailure("dirname: write error", 1, AtExit)
 
+  // What is printed for one operand.
+  ghost predicate OperandPart(path: string, terminator: string, part: Part)
   {
-    if HelpRequested(raw) then
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if VersionRequested(raw) then
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if |raw.operands| == 0 then
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + MissingOperandMessageSpec() &&
-      exit == 1
-    else
-      plannedStderr == old(io.stderr()) &&
-      exit == 0 &&
-      exists out: string ::
-        CommandOutputRelation(raw.seenZero, raw.operands, out) &&
-        plannedStdout == old(io.stdout()) + Utf8.Encode(out)
+    exists dir: string ::
+      PathNames.DirnameRelation(path, dir) && part == Out(Utf8.Encode(dir + terminator))
   }
 
-  function Emits(raw: Schema.DirnameCmdRaw): bool
+  ghost predicate PreparedSpec(raw: DirnameCmdRaw, report: Report)
   {
-    true
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands == [] then report == Rejected(MissingOperandText(), 1)
+      else
+        report.exit == 0 && |report.parts| == |raw.operands| &&
+        forall i | 0 <= i < |raw.operands| ::
+          OperandPart(raw.operands[i], if raw.zeroTerminated then "\0" else "\n", report.parts[i])
   }
 
-  function StreamWriteErrorText(message: string): string
-  {
-    "dirname: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.DirnameCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: DirnameCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.DirnameCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

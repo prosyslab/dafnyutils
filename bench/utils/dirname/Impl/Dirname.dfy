@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/DirnameSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "DirnameCore.dfy"
 include "../Proof/DirnameProof.dfy"
-include "../Spec/DirnameSpec.dfy"
 
 module Dirname {
   import BenchIO
-  import DP = DirnameProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import DirnameSchema
+  import CliTypes
+  import S = DirnameSchema
   import Core = DirnameCore
-  import DS = DirnameSpec
+  import Proof = DirnameProof
+  import Spec = DirnameSpec
 
-  class {:termination false} DirnameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<DirnameSchema.DirnameCmdRaw> {
-    constructor()
-    {
-    }
+  class DirnameBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.DirnameCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,36 +21,21 @@ module Dirname {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := DirnameSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.DirnameCmdRaw)
     {
-      cfg := DirnameSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: DirnameSchema.DirnameCmdRaw)
-    {
-      raw := DirnameSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := DirnameSchema.DirnameFormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<DirnameSchema.DirnameCmdRaw>)
-    {
-      var msg := DirnameSchema.DirnameFormatParseError(err);
-      plan := CliTypes.CliEarlyExit(1, [], msg);
-    }
-
-    method RunCore(raw: DirnameSchema.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures DS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      DP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

@@ -13,6 +13,8 @@ from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
     GNULIB_DIRNAME_CLI_PATHS,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -274,12 +276,56 @@ def test_long_zero_option_matches_coreutils() -> None:
         assert_same_result(ref, bench)
 
 
-def test_version_write_error_placeholder() -> None:
-    # Not ported yet: exact generated help/version text and write failures need
-    # stdout redirection or closed stdout support beyond the current runner.
+# Usage errors name the real character or option, and an earlier information option wins.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help", "-Z"],
+        ["--hel", "--foo"],
+        ["-Z", "--help"],
+        ["-zZ"],
+        ["--zero=1", "a"],
+        ["--help=x"],
+        ["--=x"],
+        ["-é"],
+        ["--bogus", "a"],
+        ["a", "--bogus"],
+    ],
+)
+def test_usage_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_result_matches_reference(
+        run_system_dirname(args, tmp_path),
+        run_bench_dirname(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# With POSIXLY_CORRECT the first operand ends the options.
+@pytest.mark.parametrize("args", [["a/b", "-z"], ["-z", "a/b", "--help"]])
+def test_posixly_correct_matches_coreutils(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    monkeypatch.setenv("POSIXLY_CORRECT", "1")
+    assert_result_matches_reference(
+        run_system_dirname(args, tmp_path),
+        run_bench_dirname(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# Text that cannot be written ends in a write error with its reason.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["a/b", "c"], []])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
     # upstream: coreutils/tests/help/help-version.sh
     # upstream: coreutils/tests/misc/io-errors.sh
-    pytest.skip("requires stdout redirection or closed stdout support in the runner")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_DIRNAME, BENCH_DIRNAME_DLL, "dirname", args, tmp_path, failure
+    )
 
 
 @pytest.mark.dafny_verify

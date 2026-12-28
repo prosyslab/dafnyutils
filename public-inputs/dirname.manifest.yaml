@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/dirname/Impl/Dirname.dfy
   symbol: Dirname.DirnameBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: DirnameSchema.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.DirnameCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
-          ensures DS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/dirname/Impl/DirnameCore.dfy

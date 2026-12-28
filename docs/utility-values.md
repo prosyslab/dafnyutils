@@ -49,22 +49,16 @@ proof obligations.
 
 ### Implementation
 
-[`ComputeDirnameValue`](../bench/utils/dirname/Impl/DirnameCore.dfy) trims trailing
-slashes, finds the last remaining slash and trims the prefix before it. Empty
-input and paths without a directory component produce `.`; all-slash paths
-and a root-level prefix produce `/`. `BuildRunOutput` applies this to each
-operand, using newline or NUL termination. No operands produce a diagnostic
-and status 1; otherwise computation succeeds before stream emission.
+[`DirectoryName`](../bench/utils/dirname/Impl/DirnameCore.dfy) scans backward past trailing slashes, past the
+last component and past the slashes before it. Empty input and a path without a slash give `.`, and a path or
+a prefix of slashes only gives `/`. `Prepare` makes one part of the report for each operand, ended by a newline
+or, with `-z`, a NUL. Without operands it prints the usage diagnostic with status 1.
 
 ### Proof idea
 
-[`DirnameRelation`](../bench/utils/dirname/Spec/DirnameSpec.dfy) requires a decomposition
-into a trailing-slash-free path, its final slash-free component and a normalized
-directory prefix. It states the `.` and `/` cases separately.
-[`DirnameValueSummaryGivesRelation`](../bench/utils/dirname/Proof/DirnameProof.dfy)
-turns the trimming and last-slash summaries into those witnesses.
-`RenderSummaryGivesRelation` supplies an output partition proving one correctly
-terminated result per operand in the original order.
+[`DirnameRelation`](../bench/core/PathNames.dfy) says that the path is a parent, the last component and
+slashes, and that the result is the parent without its trailing slashes. The loop invariants give that split,
+so no lemma is needed. [`OperandPart`](../bench/utils/dirname/Spec/DirnameSpec.dfy) adds the terminator.
 
 ## echo
 
