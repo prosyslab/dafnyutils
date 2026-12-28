@@ -145,19 +145,15 @@ to `RunRelation`.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/false/Impl/FalseCore.dfy) selects help text, version text
-or no output. Every branch returns 1, including help and version. Ordinary
-execution performs no stream writes; the selected informational modes use
-the normal emission path, whose failures also return 1.
+[`Prepare`](../bench/utils/false/Impl/FalseCore.dfy) prints the help or version text if `--help` or
+`--version` is the whole command line, and nothing otherwise. The status is 1 in every case. The arguments
+are not options, so the entry plans the run from `argv` without the shared reader.
 
 ### Proof idea
 
-[`PreparedSpec`](../bench/utils/false/Spec/FalseSpec.dfy) directly enumerates the
-three modes and requires status 1 in each. There is no computational result to
-characterize: [`PreparedSummaryImpliesPreparedSpec`](../bench/utils/false/Proof/FalseProof.dfy)
-checks those branches, and the final bridge retains the specified emission
-result. `Emits` limits writes to help and version, so ordinary false behavior
-does not depend on a stdout write succeeding.
+[`PreparedSpec`](../bench/utils/false/Spec/FalseSpec.dfy) states the report for the three cases. `Prepare`
+returns it directly, and a failed write of the text is covered by the shared
+[`Emitted`](../bench/core/Emission.dfy).
 
 ## logname
 

@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/FalseSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "FalseCore.dfy"
-include "../Spec/FalseSpec.dfy"
 include "../Proof/FalseProof.dfy"
 
 module False {
   import BenchIO
-  import FP = FalseProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import FalseSchema
+  import CliTypes
+  import S = FalseSchema
   import Core = FalseCore
-  import FS = FalseSpec
+  import Proof = FalseProof
+  import Spec = FalseSpec
 
-  class {:termination false} FalseBenchmarkItem extends BenchItem.BenchmarkItemTwostate<FalseSchema.FalseCmdRaw> {
-    constructor()
-    {
-    }
+  class FalseBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.FalseCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,41 +21,27 @@ module False {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := FalseSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.FalseCmdRaw)
     {
-      cfg := FalseSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: FalseSchema.FalseCmdRaw)
+    // GNU false has no options: "--" and "-x" are arguments like any other.
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.FalseCmdRaw>)
     {
-      raw := FalseSchema.Decode(parsed);
+      plan := CliTypes.CliRun(S.FalseCmdRaw(if argv == [] then [] else argv[1..]));
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := [];
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<FalseSchema.FalseCmdRaw>)
-    {
-      plan := FalseSchema.PlanParseFailure(err, argv);
-    }
-
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<FalseSchema.FalseCmdRaw>)
-    {
-      var raw := FalseSchema.FromArgv(argv);
-      plan := CliTypes.CliRun(raw);
-    }
-
-    method RunCore(raw: FalseSchema.FalseCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.FalseCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures FS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      FP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

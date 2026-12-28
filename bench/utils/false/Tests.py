@@ -11,6 +11,8 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -182,6 +184,42 @@ def test_help_version_and_mixed_arguments_match_coreutils(args: list[str]) -> No
         ref = run_system_false(args, cwd)
         bench = run_bench_false(args, cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# Only a whole --help or --version is recognized. Abbreviations and option syntax are ignored.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--hel"],
+        ["--vers"],
+        ["-n"],
+        ["--"],
+        ["--", "--help"],
+        ["--help=x"],
+        [""],
+        ["--help", "--help"],
+    ],
+)
+def test_other_arguments_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/false-status.sh
+    assert_result_matches_reference(
+        run_system_false(args, tmp_path),
+        run_bench_false(args, tmp_path),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# Information that cannot be written ends in a write error with its reason. Nothing else is written.
+@pytest.mark.parametrize("failure", StdoutFailure)
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["--help", "x"], []])
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/help/help-version.sh
+    # upstream: coreutils/tests/misc/io-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_FALSE, BENCH_FALSE_DLL, "false", args, tmp_path, failure
+    )
 
 
 @pytest.mark.dafny_verify
