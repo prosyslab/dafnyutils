@@ -16,7 +16,7 @@ module CopyCore {
     report := Printed(C.ReadResultData(read), if readErr == 0 then 0 else 1);
   }
 
-  // Writes the report. It is the same method in every utility.
+  // Writes the report. Most utilities have this same method.
   method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
     ensures Emitted(io, report, OnWriteError, exit)

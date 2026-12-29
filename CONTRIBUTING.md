@@ -300,7 +300,7 @@ make -C bench/utils/base32 lint
 base32: valid
 ```
 
-The command exits 0 for a completed utility. An untouched scaffold exits 1 with
+The command succeeds for a completed utility. An untouched scaffold fails with
 `base32: source details are incomplete`, which is the expected unfinished state.
 
 It validates YAML/schema, completed source metadata, required files and paths. It
