@@ -328,9 +328,8 @@ publication; it does not prove the native date parser or timestamp syscall.
 [`ScanSizes`](../bench/utils/truncate/Impl/TruncateCore.dfy) reads the `--size` texts and judges them
 in order, as GNU does while it reads options; `EndsEarly` uses the same method. `Prepare` then handles
 help, version and the checks of the command line. With `--reference`, `ResizeByReference` reads the
-status of the reference file first. A regular file has the size of its status; a memory device, told by its
-device number, is probed with `ProbeReadFile` and has size 0; any other file is refused. `Open` opens or
-creates each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
+status of the reference file first and refuses one that is not a regular file. `Open` opens or creates
+each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
 blocks or relative to the file, computes the new size and truncates. A failure does not stop the run.
 
 ### Proof idea

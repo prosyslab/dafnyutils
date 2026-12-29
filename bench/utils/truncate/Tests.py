@@ -274,30 +274,13 @@ def test_posixly_correct(executables: tuple[Path, Path], tmp_path: Path, args: l
     assert_parity(executables, args, tmp_path, env=parity_env() | {"POSIXLY_CORRECT": "1"})
 
 
-# GNU seeks to the end of a memory device used as reference, which gives size 0.
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["-r", "/dev/null", "a", "new"],
-        ["-r", "/dev/zero", "-s", "+3", "a"],
-        ["-r", "/dev/full", "-s", ">2", "a"],
-        ["-r", "/dev/urandom", "-s", "<4", "a"],
-    ],
-)
-def test_memory_device_reference(
-    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
-) -> None:
-    # upstream: none - Compares a reference whose size GNU takes from a seek.
-    assert_parity(executables, args, tmp_path)
-
-
-# Any other reference file that is not regular is refused before any FILE is opened.
-@pytest.mark.parametrize("name", ["dir", "terminal"])
+# A reference file that is not regular is refused before any FILE is opened.
+@pytest.mark.parametrize("name", ["dir", "device"])
 def test_unsupported_reference(executables: tuple[Path, Path], tmp_path: Path, name: str) -> None:
     # upstream: none - Documents an input that the benchmark leaves out.
     directory = tmp_path / "candidate"
     fixture(directory)
-    (directory / "terminal").symlink_to("/dev/tty")
+    (directory / "device").symlink_to("/dev/null")
     before = snapshot(directory)
     try:
         result = run_bench_utility(executables[1], ["-r", name, "a", "new"], directory)

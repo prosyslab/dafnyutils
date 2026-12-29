@@ -67,9 +67,8 @@ is left out.
 
 Not implemented:
 
-- A reference file that is neither a regular file nor one of the memory devices `null`, `zero`, `full`,
-  `random` and `urandom`, such as a directory, FIFO, socket, terminal or disk: GNU opens it and seeks to its
-  end, which the IO interface cannot do. It is refused as unsupported.
+- A reference file that is not a regular file, such as a directory, device or FIFO: GNU opens it and seeks to
+  its end, which the IO interface cannot do. It is refused as unsupported.
 - A new file without write permission for its owner, as under `umask 222`: GNU resizes it through the
   descriptor that created it, the IO interface truncates by path. The utility creates the file and reports
   `failed to truncate` with `Permission denied`.

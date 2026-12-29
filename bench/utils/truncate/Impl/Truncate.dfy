@@ -38,7 +38,7 @@ module Truncate {
     }
 
     method RunCore(raw: S.TruncateCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.statusObservationsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
+      modifies io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
       ghost var report;
