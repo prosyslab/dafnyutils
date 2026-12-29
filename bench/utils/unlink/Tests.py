@@ -13,6 +13,7 @@ from tools.test_support import (
     build_coreutils_utility,
     coreutils_binary_path,
     evaluation_target_root,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -336,6 +337,21 @@ def test_option_like_path_matches_coreutils(executables: tuple[Path, Path], tmp_
     assert ref[2] == bench[2] == 0
     for dir in (ref_dir, bench_dir):
         assert not (dir / "--help").exists()
+
+
+# With POSIXLY_CORRECT the options end at the first operand, so a later --help is an operand.
+def test_posixly_correct_stops_at_first_operand(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    # upstream-reason: parity.
+    reference, candidate = executables
+    env = parity_env() | {"POSIXLY_CORRECT": "1"}
+    args = ["missing", "--help"]
+    expected = run_coreutils_utility(reference, UTILITY, args, tmp_path, env=env)
+    actual = run_bench_utility(candidate, args, tmp_path, env=env)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+    assert expected[2] == 1
 
 
 # A non-writable parent directory prevents deletion and preserves the file.
