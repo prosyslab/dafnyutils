@@ -931,6 +931,12 @@ proof says nothing about a run that breaks one.
     the file then has exactly the requested time, but the kernel can store another one and still report success.
     On ext4, `touch -d @99999999999 f` stores 15032385535, a time in the year 2446, and
     `touch -d @-100000000000 f` stores -2147483648, a time in 1901, both with exit status 0.
+12. Every value used as `Bytes`, or as a collection of `nat`, really is one. The pinned Dafny does not check this
+    everywhere: with strings `s` and `t` it can accept `a + s`, `s + t + "\n"` or `s[0..]` as `Bytes` without any
+    check, and a character above 255 then makes `false` provable. So build `Bytes` only from parts that are already
+    `Bytes` (`Utf8Semantics.Encode(text)`, a value declared `Bytes`) or ASCII literals, and never put a `string`
+    variable, field or function result next to them. A function with result type `Bytes` around such an expression
+    does not check it.
 
 Reads of devices, FIFOs and terminals, the clock and access times are not
 assumptions: each call is its own observation.
