@@ -4,7 +4,6 @@ include "../Proof/DdProof.dfy"
 module DdCore {
   import BenchIO
   import C = IOContract
-  import CliText
   import Errnos
   import Utf8 = Utf8Semantics
   import opened BenchWorld
@@ -156,7 +155,7 @@ module DdCore {
     }
     if k < |parts| {
       var quoted := io.QuoteArgument(Utf8.Encode(parts[k]));
-      fault := Spec.UsageText(Utf8.Encode(Spec.SymbolRefusal(name)) + ": " + quoted);
+      fault := Spec.SymbolRefusalText(name, quoted);
       assert parts[k] in parts;
     } else {
       fault := [];
@@ -266,17 +265,17 @@ module DdCore {
     var sized, _ := LastOf(operands, "cbs");
     if fullblock {
       var quoted := io.QuoteArgument(Utf8.Encode("fullblock"));
-      fault := Spec.UsageText("invalid output flag: " + quoted);
+      fault := Spec.SymbolRefusalText("oflag", quoted);
     } else if (ascii && ebcdic) || (ascii && ibm) || (ebcdic && ibm) {
-      fault := "dd: cannot combine any two of {ascii,ebcdic,ibm}\n";
+      fault := Spec.TwoCharsets;
     } else if sized && (block || ebcdic || ibm) && (unblock || ascii) {
-      fault := "dd: cannot combine block and unblock\n";
+      fault := Spec.BlockAndUnblock;
     } else if lcase && ucase {
-      fault := "dd: cannot combine lcase and ucase\n";
+      fault := Spec.BothCases;
     } else if excl && nocreat {
-      fault := "dd: cannot combine excl and nocreat\n";
+      fault := Spec.ExclAndNocreat;
     } else if (directIn && uncachedIn) || (directOut && uncachedOut) {
-      fault := "dd: cannot combine direct and nocache\n";
+      fault := Spec.DirectAndNocache;
     } else {
       fault := [];
     }
@@ -397,13 +396,13 @@ module DdCore {
       var out := IsLeftOut(operands[k]);
       if out {
         var quoted := io.QuoteafPath(operands[k]);
-        text := CliText.NotSupportedText("dd", "operand " + quoted);
+        text := Spec.LeftOutText(quoted);
         return;
       }
       k := k + 1;
     }
     var silent := IsSilent(operands);
-    text := if silent then [] else CliText.NotSupportedText("dd", "copying without 'status=none'");
+    text := if silent then [] else Spec.NoisyCopyText;
   }
 
   // Settings
@@ -810,14 +809,13 @@ module DdCore {
     var readText: Bytes := [];
     if readErr != 0 {
       var reason := io.GetCLocaleErrnoText(readErr);
-      readText := "dd: error reading 'standard input': " + Utf8.Encode(reason) + "\n";
+      readText := Spec.ReadFailureText(reason);
     }
     assert readText == Spec.ReadErrorText(readErr);
     var writeText: Bytes := [];
     if writeErr != 0 {
       var reason := io.GetCLocaleErrnoText(writeErr);
-      writeText := (if buffered then "dd: writing to 'standard output': " else "dd: error writing 'standard output': ") +
-      Utf8.Encode(reason) + "\n";
+      writeText := Spec.WriteFailureText(reason, buffered);
     }
     assert writeText == Spec.WriteErrorOf(writeErr, Spec.BufferedFailure(config, writes));
     var diagnostics := warnings + readText + writeText + closing;
@@ -897,25 +895,6 @@ module DdCore {
                        ordinal, done, preIn, preOut, records, ins, dc, writes, outs, oc);
   }
 
-  // What GNU prints when it closes a standard stream that was closed already.
-  method ClosingText(io: BenchIO.IO) returns (closing: Bytes)
-    ensures closing == Spec.ClosingText(
-                         C.ObservedStandardFileResultFields(
-                           io.stdin(), io.stdout(), io.stderr(), io.trustedStreams(), StandardInput),
-                         C.ObservedStandardFileResultFields(
-                           io.stdin(), io.stdout(), io.stderr(), io.trustedStreams(), StandardOutput))
-  {
-    var stdinFile := io.GetStandardFile(StandardInput);
-    var stdoutFile := io.GetStandardFile(StandardOutput);
-    var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
-    closing := [];
-    if stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF {
-      closing := "dd: closing input file 'standard input': " + Utf8.Encode(reason) + "\n";
-    } else if stdoutFile.Err? && C.IOErrorErrno(stdoutFile.e) == Errnos.EBADF {
-      closing := "dd: closing output file 'standard output': " + Utf8.Encode(reason) + "\n";
-    }
-  }
-
   // Prints a report of the runs that do not copy.
   method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
@@ -966,7 +945,10 @@ module DdCore {
       return;
     }
     var config := Configure(raw.operands, counts);
-    var closing := ClosingText(io);
+    var stdinFile := io.GetStandardFile(StandardInput);
+    var stdoutFile := io.GetStandardFile(StandardOutput);
+    var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+    var closing := Spec.ClosingText(stdinFile, stdoutFile, reason);
     exit := Copy(config, warnings, closing, io);
     assert Spec.Scanned(raw.operands, warnings, fault) && Spec.Refusal(raw.operands, refusal);
     assert Spec.Configured(raw.operands, config);

@@ -136,6 +136,13 @@ module DdSpec {
 
   const ZeroWarning: Bytes := "dd: warning: '0x' is a zero multiplier; use '00x' if that is intended\n"
 
+  // The conflicts between operands.
+  const TwoCharsets: Bytes := "dd: cannot combine any two of {ascii,ebcdic,ibm}\n"
+  const BlockAndUnblock: Bytes := "dd: cannot combine block and unblock\n"
+  const BothCases: Bytes := "dd: cannot combine lcase and ucase\n"
+  const ExclAndNocreat: Bytes := "dd: cannot combine excl and nocreat\n"
+  const DirectAndNocache: Bytes := "dd: cannot combine direct and nocache\n"
+
   ghost function ZeroWarnings(count: nat): Bytes
   {
     if count == 0 then [] else ZeroWarnings(count - 1) + ZeroWarning
@@ -327,12 +334,13 @@ module DdSpec {
     else []
   }
 
-  function SymbolRefusal(name: string): string
+  function SymbolRefusalText(name: string, quoted: Bytes): Bytes
   {
-    if name == "conv" then "invalid conversion"
-    else if name == "iflag" then "invalid input flag"
-    else if name == "oflag" then "invalid output flag"
-    else "invalid status level"
+    var refusal := if name == "conv" then "invalid conversion"
+                   else if name == "iflag" then "invalid input flag"
+                   else if name == "oflag" then "invalid output flag"
+                   else "invalid status level";
+    UsageText(Utf8.Encode(refusal) + ": " + quoted)
   }
 
   // The first symbol of the list that GNU does not know ends the run.
@@ -344,7 +352,7 @@ module DdSpec {
       else
         exists k: nat | k < |parts| ::
           parts[k] !in Symbols(name) && (forall j: nat | j < k :: parts[j] in Symbols(name)) &&
-          fault == UsageText(Utf8.Encode(SymbolRefusal(name)) + ": " + Quote(parts[k]))
+          fault == SymbolRefusalText(name, Quote(parts[k]))
   }
 
   // How GNU reads the operand `name`=`value`.
@@ -397,15 +405,15 @@ module DdSpec {
   {
     var conv := (symbol: string) => Listed(operands, "conv", symbol);
     var uncached := (name: string) => Listed(operands, name, "direct") && Listed(operands, name, "nocache");
-    if Listed(operands, "oflag", "fullblock") then UsageText("invalid output flag: " + Quote("fullblock"))
+    if Listed(operands, "oflag", "fullblock") then SymbolRefusalText("oflag", Quote("fullblock"))
     else if (conv("ascii") && conv("ebcdic")) || (conv("ascii") && conv("ibm")) || (conv("ebcdic") && conv("ibm")) then
-      "dd: cannot combine any two of {ascii,ebcdic,ibm}\n"
+      TwoCharsets
     else if Given(operands, "cbs") && (conv("block") || conv("ebcdic") || conv("ibm")) &&
             (conv("unblock") || conv("ascii")) then
-      "dd: cannot combine block and unblock\n"
-    else if conv("lcase") && conv("ucase") then "dd: cannot combine lcase and ucase\n"
-    else if conv("excl") && conv("nocreat") then "dd: cannot combine excl and nocreat\n"
-    else if uncached("iflag") || uncached("oflag") then "dd: cannot combine direct and nocache\n"
+      BlockAndUnblock
+    else if conv("lcase") && conv("ucase") then BothCases
+    else if conv("excl") && conv("nocreat") then ExclAndNocreat
+    else if uncached("iflag") || uncached("oflag") then DirectAndNocache
     else []
   }
 
@@ -459,14 +467,21 @@ module DdSpec {
       LastValue(operands, "status", value) && Parts(value, ',', parts) && parts[|parts| - 1] == "none"
   }
 
+  function LeftOutText(quoted: Bytes): Bytes
+  {
+    CliText.NotSupportedText("dd", "operand " + quoted)
+  }
+
+  const NoisyCopyText: Bytes := CliText.NotSupportedText("dd", "copying without 'status=none'")
+
   // The diagnostic for an accepted command line that the benchmark does not run.
   ghost predicate Refusal(operands: seq<string>, text: Bytes)
   {
     if exists k: nat | k < |operands| :: LeftOut(operands[k]) then
       exists k: nat | k < |operands| ::
         LeftOut(operands[k]) && (forall j: nat | j < k :: !LeftOut(operands[j])) &&
-        text == CliText.NotSupportedText("dd", "operand " + Quoteaf(operands[k]))
-    else if !Silent(operands) then text == CliText.NotSupportedText("dd", "copying without 'status=none'")
+        text == LeftOutText(Quoteaf(operands[k]))
+    else if !Silent(operands) then text == NoisyCopyText
     else text == []
   }
 
@@ -688,9 +703,14 @@ module DdSpec {
 
   // Diagnostics of the copy
 
+  function ReadFailureText(reason: string): Bytes
+  {
+    "dd: error reading 'standard input': " + Utf8.Encode(reason) + "\n"
+  }
+
   ghost function ReadErrorText(err: int): Bytes
   {
-    if err == 0 then [] else "dd: error reading 'standard input': " + Utf8.Encode(C.CLocaleErrnoTextResult(err)) + "\n"
+    if err == 0 then [] else ReadFailureText(C.CLocaleErrnoTextResult(err))
   }
 
   // A write of a full block and one of a direct or last block are reported differently.
@@ -700,12 +720,15 @@ module DdSpec {
     (!writes[|writes| - 1].final || writes[|writes| - 1].end % config.obs == 0)
   }
 
+  function WriteFailureText(reason: string, buffered: bool): Bytes
+  {
+    (if buffered then "dd: writing to 'standard output': " else "dd: error writing 'standard output': ") +
+    Utf8.Encode(reason) + "\n"
+  }
+
   ghost function WriteErrorOf(err: int, buffered: bool): Bytes
   {
-    if err == 0 then []
-    else
-      (if buffered then "dd: writing to 'standard output': " else "dd: error writing 'standard output': ") +
-      Utf8.Encode(C.CLocaleErrnoTextResult(err)) + "\n"
+    if err == 0 then [] else WriteFailureText(C.CLocaleErrnoTextResult(err), buffered)
   }
 
   predicate Closed(file: IOResult<StandardFile>)
@@ -714,11 +737,11 @@ module DdSpec {
   }
 
   // At the end of a copy GNU closes its input and then its output, and a stream that was closed already fails.
-  ghost function ClosingText(stdinFile: IOResult<StandardFile>, stdoutFile: IOResult<StandardFile>): Bytes
+  // `reason` is the text of EBADF.
+  function ClosingText(stdinFile: IOResult<StandardFile>, stdoutFile: IOResult<StandardFile>, reason: string): Bytes
   {
-    var reason := Utf8.Encode(C.CLocaleErrnoTextResult(Errnos.EBADF));
-    if Closed(stdinFile) then "dd: closing input file 'standard input': " + reason + "\n"
-    else if Closed(stdoutFile) then "dd: closing output file 'standard output': " + reason + "\n"
+    if Closed(stdinFile) then "dd: closing input file 'standard input': " + Utf8.Encode(reason) + "\n"
+    else if Closed(stdoutFile) then "dd: closing output file 'standard output': " + Utf8.Encode(reason) + "\n"
     else []
   }
 
@@ -764,7 +787,8 @@ module DdSpec {
                     C.ObservedStandardFileResultFields(
                       old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput),
                     C.ObservedStandardFileResultFields(
-                      old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardOutput)),
+                      old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardOutput),
+                    C.CLocaleErrnoTextResult(Errnos.EBADF)),
                   warnings, old(io.stdin()), io.stdin(), old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
                   exit)
   }
