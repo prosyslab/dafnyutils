@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/HeadSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "HeadCore.dfy"
-include "../Spec/HeadSpec.dfy"
 include "../Proof/HeadProof.dfy"
 
 module Head {
   import BenchIO
-  import CP = HeadProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import HeadSchema
-  import Exec = HeadCore
-  import CS = HeadSpec
+  import CliTypes
+  import S = HeadSchema
+  import Core = HeadCore
+  import Proof = HeadProof
+  import Spec = HeadSpec
 
-  class {:termination false} HeadBenchmarkItem extends BenchItem.BenchmarkItemTwostate<HeadSchema.HeadCmdRaw> {
-    constructor()
-    {
-    }
+  class HeadBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.HeadCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,44 +21,47 @@ module Head {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := HeadSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.HeadCmdRaw)
     {
-      cfg := HeadSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: HeadSchema.HeadCmdRaw)
+    method EndsEarly(raw: S.HeadCmdRaw) returns (ends: bool)
     {
-      raw := HeadSchema.Decode(parsed);
+      ends := Core.AnyRefused(raw.counts);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    // An old form such as -5q is taken out before getopt_long reads the rest. With a letter that GNU does not
+    // know, the run ends there.
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.HeadCmdRaw>)
+      decreases *
     {
-      msg := HeadSchema.FormatParseError(err);
+      if |argv| >= 2 && S.IsOldForm(argv[1]) {
+        var form := argv[1][1..];
+        var bad, letter, selection, headers, zero := Core.ReadOldForm(form);
+        if bad {
+          plan := CliTypes.CliRun(S.HeadCmdRaw(S.ModeRun, [], S.ByNumber, false, form, []));
+          return;
+        }
+        plan := PlanOptions([argv[0]] + argv[2..], posixlyCorrect);
+        if plan.CliRun? {
+          plan := CliTypes.CliRun(plan.raw.(oldForm := form));
+        }
+      } else {
+        plan := PlanOptions(argv, posixlyCorrect);
+      }
     }
 
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<HeadSchema.HeadCmdRaw>)
-    {
-      var failurePlan := HeadSchema.PlanParseFailure(err, argv);
-      match failurePlan
-      case HeadRun(raw) =>
-        plan := CliTypes.CliRun(raw);
-      case HeadParseError(error) =>
-        var msg := HeadSchema.FormatParseError(error);
-        plan := CliTypes.CliEarlyExit(1, [], msg);
-      case HeadLegacyError(option) =>
-        var msg := HeadSchema.FormatLegacyTrailingOption(option);
-        plan := CliTypes.CliEarlyExit(1, [], msg);
-    }
-
-    method RunCore(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.HeadCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures CS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Exec.RunCore(raw, io);
-      CP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

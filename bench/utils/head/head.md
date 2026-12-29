@@ -69,24 +69,18 @@ avoid `head`, e.g., by using `sed 5q` instead of
 
 ## Benchmark scope
 
-Implemented: line and byte selection (`-n`, `-c`, negative counts, the GNU count suffixes and
-the obsolete first-option syntax `-[NUM][bkmclqvz]...`), `-z`, `-q`, `-v`, `--help` and
-`--version`. Counts are unbounded mathematical numbers.
+Implemented: all options of GNU `head` but `---presume-input-pipe`, the old form `-NUM[bkmclqvz]...` as the first
+argument, the count forms of GNU (white space, `+`, multipliers, quiet overflow), file and standard-input operands,
+read diagnostics, a closed standard input, `--help`, `--version` and the diagnostics for a standard output that
+rejects writes or is closed, in the C locale.
 
-Not implemented. Paths below are under `coreutils/tests`:
+Not implemented:
 
-- Obsolete syntax beyond `-[NUM][bkmclqvz]...` (`head/head.pl`): unsupported trailing letters
-  produce a GNU-style diagnostic and are not modeled as selections.
-- Overflow diagnostics for very large counts (the disabled cases in `head/head.pl`): they depend
-  on GNU's `uintmax_t` overflow behavior.
-- Unbounded device input and write failures: `head -z -n-1 /dev/zero` in
-  `misc/write-errors.sh`, and `/dev/full`, closed pipes and injected EIO in
-  `head/head-write-error.sh` and `misc/io-errors.sh`. The current runner does not expose such
-  effects.
-- A stdin file offset shared across commands, memory limits for huge negative byte counts and
-  procfs/sysfs quasi-seekable files (`head/head-c.sh`); the input descriptor position after
-  `head` exits and large seekable-file positioning (`head/head-pos.sh`).
-- Internal buffering strategy and compile-time pipe assumptions (the expensive and
-  `---presume-input-pipe` variants of `head/head-elide-tail.pl`).
-- GNU's bounded reads and all ordered read, write and close phases: the whole-read API cannot
-  represent them. See [the API model limits](../../../docs/core-api.md#trust-limits-and-api-changes).
+- `---presume-input-pipe`, an internal option of GNU's tests: it is refused as unsupported.
+- Endless inputs: head reads each input completely before it prints. `head -c 5 /dev/zero` and `yes | head` print
+  in GNU; here they do not end or abort.
+- Reading in blocks: GNU reads only as far as it needs from standard input, so a second `-`, or a command that
+  shares the descriptor, continues there. head reads standard input to its end, and a later `-` finds it empty
+  (`head -c2 - -`). An error that GNU would not reach is reported.
+- A large output that cannot be written: GNU head then says `head: error writing 'standard output': REASON` at
+  once and stops; head reads all operands and says `head: write error` at the end.

@@ -1,507 +1,391 @@
 include "../Spec/HeadSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/HeadSchema.dfy"
-include "HeadRecordCore.dfy"
+include "../Proof/HeadProof.dfy"
 
 module HeadCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import HeadSchema
-  import HeadRecordCore
-  import HeadRecordSpec
-  import Spec = HeadSpec
+  import C = IOContract
+  import Errnos
+  import Result = Results
+  import StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened HeadProof
+  import opened HeadSchema
+  import opened HeadSpec
 
-  ghost function PrefixStdinCore(cmd: HeadSchema.HeadCmd, preStdin: BenchWorld.Bytes, i: nat, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-    requires i <= |cmd.inputs|
-    decreases i
+  // The digits at the start of `text` and their value. The count texts are read with loops, so that a long one
+  // cannot exhaust the stack.
+  method ReadDigits(text: string) returns (length: nat, value: nat)
+    ensures length == DigitCount(text) && value == Saturated(DigitsValue(text[..length]))
   {
-    if i == 0 then
-      preStdin
-    else
-      match cmd.inputs[i - 1]
-      case Stdin(_) => IOContract.ObservedReadStdinRemainingFields(PrefixStdinCore(cmd, preStdin, i - 1, preStreams), preStreams)
-      case File(_) => PrefixStdinCore(cmd, preStdin, i - 1, preStreams)
+    length, value := 0, 0;
+    while length < |text| && IsDigit(text[length])
+      invariant length <= |text| && forall i | 0 <= i < length :: IsDigit(text[i])
+      invariant value == Saturated(DigitsValue(text[..length]))
+    {
+      assert text[..length + 1][..length] == text[..length];
+      var next := value * 10 + (text[length] as int - '0' as int);
+      value := if next <= MaxCount then next else MaxCount + 1;
+      length := length + 1;
+    }
+    DigitCountIs(text, length);
   }
 
-  ghost function ReadResultCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
-    requires i < |cmd.inputs|
+  method ReadCount(text: string) returns (count: Count)
+    ensures count == CountValue(text)
   {
-    match cmd.inputs[i]
-    case Stdin(_) => IOContract.ObservedReadStdinResultFields(PrefixStdinCore(cmd, preStdin, i, preStreams), preStreams)
-    case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
-  }
-
-  function TakeFirstBytes(data: BenchWorld.Bytes, count: nat): BenchWorld.Bytes
-  {
-    if |data| <= count then data else data[..count]
-  } by method {
-    return if |data| <= count then data else data[..count];
-  }
-
-  function TakeAllButLastBytes(data: BenchWorld.Bytes, count: nat): BenchWorld.Bytes
-  {
-    if |data| <= count then [] else data[..|data| - count]
-  } by method {
-    return if |data| <= count then [] else data[..|data| - count];
-  }
-
-  function RenderData(cmd: HeadSchema.HeadCmd, data: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    if cmd.selection.unit == HeadSchema.CountBytes then
-      if cmd.selection.fromEnd then TakeAllButLastBytes(data, cmd.selection.amount) else TakeFirstBytes(data, cmd.selection.amount)
-    else
-      var delimiter := HeadRecordSpec.RecordDelimiter(cmd.zeroTerminated);
-      if cmd.selection.fromEnd then
-        HeadRecordCore.TakeAllButLastRecords(data, cmd.selection.amount, delimiter)
-      else
-        HeadRecordCore.TakeFirstRecords(data, cmd.selection.amount, delimiter)
-  } by method {
-    if cmd.selection.unit == HeadSchema.CountBytes {
-      if cmd.selection.fromEnd {
-        return TakeAllButLastBytes(data, cmd.selection.amount);
-      } else {
-        return TakeFirstBytes(data, cmd.selection.amount);
-      }
+    var start := 0;
+    while start < |text| && IsSpace(text[start])
+      invariant start <= |text| && SkipSpace(text) == SkipSpace(text[start..])
+    {
+      assert text[start..][1..] == text[start + 1..];
+      start := start + 1;
+    }
+    assert SkipSpace(text[start..]) == text[start..];
+    if start < |text| && text[start] == '+' {
+      assert text[start..][1..] == text[start + 1..];
+      start := start + 1;
+    }
+    var rest := text[start..];
+    assert rest == Unsigned(text);
+    var digits, value := ReadDigits(rest);
+    if digits > 0 && IsSuffix(rest[digits..]) {
+      var multiplier := Multiplier(rest[digits..]);
+      MultiplierPositive(rest[digits..]);
+      ClampSaturated(DigitsValue(rest[..digits]), multiplier);
+      count := Amount(Clamp(value * multiplier));
+    } else if digits == 0 && text != "" && IsSuffix(text) {
+      count := Amount(Clamp(Multiplier(text)));
     } else {
-      var delimiter := HeadRecordSpec.RecordDelimiter(cmd.zeroTerminated);
-      if cmd.selection.fromEnd {
-        return HeadRecordCore.TakeAllButLastRecords(
-            data, cmd.selection.amount, delimiter
-          );
-      } else {
-        return HeadRecordCore.TakeFirstRecords(
-            data, cmd.selection.amount, delimiter
-          );
-      }
+      count := NotANumber;
     }
   }
 
-  function IsSuccessfulRead(result: BenchWorld.IOResult<BenchWorld.Bytes>): bool
+  method AnyRefused(counts: seq<CountArg>) returns (refused: bool)
+    ensures refused == Refuses(counts)
   {
-    match result
-    case Ok(_) => true
-    case Err(error) => (error.StreamFailure? || (error.ReadFailure? && error.readStage == BenchWorld.CloseFailed))
-  } by method {
-    return
-      match result
-      case Ok(_) => true
-      case Err(error) => (error.StreamFailure? || (error.ReadFailure? && error.readStage == BenchWorld.CloseFailed));
+    for i := 0 to |counts|
+      invariant forall j: nat | j < i :: !Refused(counts[j])
+    {
+      var count := ReadCount(CountBody(counts[i].text));
+      if count.NotANumber? {
+        return true;
+      }
+    }
+    return false;
   }
 
-  function OutputPiece(
-    cmd: HeadSchema.HeadCmd,
-    input: HeadSchema.Input,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                printedHeaders: int
-  ): BenchWorld.Bytes
+  // Reads the old form: the first letter that GNU does not know, or what the form asks for.
+  method ReadOldForm(form: string)
+    returns (bad: bool, letter: char, selection: Selection, headers: Headers, zero: bool)
+    ensures bad == BadLetters(Letters(form))
+    ensures bad ==> exists i: nat :: FirstBadLetter(Letters(form), i) && letter == Letters(form)[i]
+    ensures !bad ==> selection == OldSelection(form) && headers == OldHeaders(form)
+    ensures !bad ==> (zero <==> 'z' in Letters(form))
   {
-    match result
-    case Ok(data) => Spec.HeaderForInput(cmd, input, printedHeaders) + RenderData(cmd, data)
-    case Err(error) => if (error.StreamFailure? || (error.ReadFailure? && error.readStage == BenchWorld.CloseFailed)) then Spec.HeaderForInput(cmd, input, printedHeaders) + RenderData(cmd, error.partial) else []
-  } by method {
-    match result
-    case Ok(data) =>
-      return Spec.HeaderForInput(cmd, input, printedHeaders) +
-        RenderData(cmd, data);
-    case Err(error) =>
-      return if (error.StreamFailure? || (error.ReadFailure? && error.readStage == BenchWorld.CloseFailed)) then Spec.HeaderForInput(cmd, input, printedHeaders) + RenderData(cmd, error.partial) else [];
+    bad, letter, selection, headers, zero := false, ' ', Selection(CountLines, false, 0), ByNumber, false;
+    var digits, value := ReadDigits(form);
+    var letters := form[digits..];
+    var unit, size, header := ' ', ' ', ' ';
+    for i := 0 to |letters|
+      invariant !bad && forall j: nat | j < i :: letters[j] in "cbkmlqvz"
+      invariant unit == LastOf(letters[..i], "cbkml") && size == LastOf(letters[..i], "cbkm")
+      invariant header == LastOf(letters[..i], "qv")
+      invariant zero <==> 'z' in letters[..i]
+    {
+      var ch := letters[i];
+      if ch !in "cbkmlqvz" {
+        assert FirstBadLetter(letters, i);
+        return true, ch, selection, headers, zero;
+      }
+      assert letters[..i + 1][..i] == letters[..i];
+      assert letters[..i + 1] == letters[..i] + [ch];
+      if ch in "cbkml" { unit := ch; }
+      if ch in "cbkm" { size := ch; }
+      if ch in "qv" { header := ch; }
+      if ch == 'z' { zero := true; }
+    }
+    assert letters[..|letters|] == letters;
+    var multiplier := if size == 'b' then 512 else if size == 'k' then 1024 else if size == 'm' then 1048576 else 1;
+    ClampSaturated(DigitsValue(form[..digits]), multiplier);
+    selection := Selection(if unit == 'l' || unit == ' ' then CountLines else CountBytes, false,
+                           Clamp(value * multiplier));
+    headers := if header == 'q' then Never else if header == 'v' then Always else ByNumber;
   }
 
-  function ErrorPiece(input: HeadSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): BenchWorld.Bytes
+  // ends[k] is the number of bytes in the first k + 1 records.
+  method RecordEnds(data: Bytes, delimiter: RawByte) returns (ends: seq<nat>, ghost records: seq<Bytes>)
+    ensures RecordsOf(data, delimiter, records) && |ends| == |records|
+    ensures forall k: nat | k < |records| :: ends[k] == |Concat(records[..k + 1])|
   {
-    match input
-    case Stdin(_) => if result.Err? then Spec.StdinReadErrorMessage(result.e) else []
-    case File(path) =>
-      match result
-      case Ok(_) => []
-      case Err(err) => Spec.ErrorMessage(path, err)
-  } by method {
-    match input
-    case Stdin(_) =>
-      return if result.Err? then Spec.StdinReadErrorMessage(result.e) else [];
-    case File(path) =>
-      match result
-      case Ok(_) =>
-        return [];
-      case Err(err) =>
-        return Spec.ErrorMessage(path, err);
+    ends, records := [], [];
+    var start := 0;
+    for p := 0 to |data|
+      invariant 0 <= start <= p && |ends| == |records|
+      invariant Concat(records) == data[..start]
+      invariant delimiter !in data[start..p]
+      invariant forall i | 0 <= i < |records| ::
+          records[i] != [] && delimiter !in records[i][..|records[i]| - 1] &&
+          records[i][|records[i]| - 1] == delimiter
+      invariant forall k: nat | k < |records| :: ends[k] == |Concat(records[..k + 1])|
+    {
+      if data[p] == delimiter {
+        ghost var record := data[start..p + 1];
+        ghost var next := records + [record];
+        assert record[..|record| - 1] == data[start..p];
+        assert next[..|records|] == records;
+        assert Concat(next) == data[..p + 1];
+        assert forall k: nat {:trigger records[..k + 1]} | k < |records| :: next[..k + 1] == records[..k + 1];
+        assert next[..|records| + 1] == next;
+        records := next;
+        ends := ends + [p + 1];
+        start := p + 1;
+      } else {
+        assert data[start..p + 1] == data[start..p] + [data[p]];
+      }
+    }
+    assert data[start..] == data[start..|data|];
+    if start < |data| {
+      ghost var record := data[start..];
+      ghost var next := records + [record];
+      assert record[..|record| - 1] == data[start..|data| - 1];
+      assert next[..|records|] == records;
+      assert Concat(next) == data[..|data|];
+      assert forall k: nat {:trigger records[..k + 1]} | k < |records| :: next[..k + 1] == records[..k + 1];
+      assert next[..|records| + 1] == next;
+      records := next;
+      ends := ends + [|data|];
+    }
+    assert Concat(records) == data;
   }
 
-  function HadErrorPiece(input: HeadSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): bool
+  method Select(selection: Selection, delimiter: RawByte, data: Bytes) returns (output: Bytes)
+    ensures Selected(selection, delimiter, data, output)
   {
-    match input
-    case Stdin(_) => result.Err?
-    case File(_) =>
-      match result
-      case Ok(_) => false
-      case Err(_) => true
-  } by method {
-    return
-      match input
-      case Stdin(_) => result.Err?
-      case File(_) =>
-        match result
-        case Ok(_) => false
-        case Err(_) => true;
+    match selection.unit {
+      case CountBytes =>
+        output := data[..Kept(selection, |data|)];
+      case CountLines =>
+        var ends, records := RecordEnds(data, delimiter);
+        var kept := Kept(selection, |ends|);
+        var cut := if kept == 0 then 0 else ends[kept - 1];
+        ConcatSplit(records, kept);
+        assert records[..0] == [];
+        assert Concat(records[..kept]) == data[..cut];
+        output := data[..cut];
+    }
   }
 
-  ghost function PrefixSuccessCountCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  ): nat
-    requires i <= |cmd.inputs|
-    decreases i
-  {
-    if i == 0 then
-      0
-    else
-      PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i - 1) +
-      (if IsSuccessfulRead(ReadResultCore(cmd, preFs, preStreams, preStdin, i - 1)) then 1 else 0)
-  }
-
-  ghost function PrefixOutputCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  ): BenchWorld.Bytes
-    requires i <= |cmd.inputs|
-    decreases i
-  {
-    if i == 0 then
-      []
-    else
-      PrefixOutputCore(cmd, preFs, preStreams, preStdin, i - 1) +
-      OutputPiece(
-        cmd,
-        cmd.inputs[i - 1],
-        ReadResultCore(cmd, preFs, preStreams, preStdin, i - 1),
-        PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i - 1)
-      )
-  }
-
-  ghost function PrefixErrorOutputCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  ): BenchWorld.Bytes
-    requires i <= |cmd.inputs|
-    decreases i
-  {
-    if i == 0 then
-      []
-    else
-      PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, i - 1) +
-      ErrorPiece(cmd.inputs[i - 1], ReadResultCore(cmd, preFs, preStreams, preStdin, i - 1))
-  }
-
-  ghost function PrefixHadErrorCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  ): bool
-    requires i <= |cmd.inputs|
-    decreases i
-  {
-    if i == 0 then
-      false
-    else
-      PrefixHadErrorCore(cmd, preFs, preStreams, preStdin, i - 1) ||
-      HadErrorPiece(cmd.inputs[i - 1], ReadResultCore(cmd, preFs, preStreams, preStdin, i - 1))
-  }
-
-  ghost function RunOutputCore(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes
-  ): BenchWorld.Bytes
-  {
-    PrefixOutputCore(cmd, preFs, preStreams, preStdin, |cmd.inputs|)
-  }
-
-  twostate predicate PreparedSummary(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    var cmd := Spec.Command(raw);
-    if cmd.mode == HeadSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + Spec.HelpText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == HeadSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + Spec.VersionText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == HeadSchema.ModeInvalidCount then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + Spec.InvalidCountMessage(cmd.invalidCountUnit, cmd.invalidCountValue) &&
-      exit == 1
-    else
-      io.stdin() == PrefixStdinCore(cmd, old(io.stdin()), |cmd.inputs|, old(io.trustedStreams())) &&
-      plannedStdout == old(io.stdout()) + RunOutputCore(cmd, old(io.fs()), old(io.trustedStreams()), old(io.stdin())) &&
-      plannedStderr == old(io.stderr()) + PrefixErrorOutputCore(cmd, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), |cmd.inputs|) &&
-      exit == (if PrefixHadErrorCore(cmd, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), |cmd.inputs|) then 1 else 0)
-  }
-
-  lemma PrefixStdinCoreStep(cmd: HeadSchema.HeadCmd, preStdin: BenchWorld.Bytes, i: nat, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult)
-    requires i < |cmd.inputs|
-    ensures PrefixStdinCore(cmd, preStdin, i + 1, preStreams) ==
-            match cmd.inputs[i]
-            case Stdin(_) => IOContract.ObservedReadStdinRemainingFields(PrefixStdinCore(cmd, preStdin, i, preStreams), preStreams)
-            case File(_) => PrefixStdinCore(cmd, preStdin, i, preStreams)
-  {
-  }
-
-  lemma PrefixSuccessCountCoreStep(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  )
-    requires i < |cmd.inputs|
-    ensures PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i + 1) ==
-            PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i) +
-            (if IsSuccessfulRead(ReadResultCore(cmd, preFs, preStreams, preStdin, i)) then 1 else 0)
-  {
-  }
-
-  lemma PrefixOutputCoreStep(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  )
-    requires i < |cmd.inputs|
-    ensures PrefixOutputCore(cmd, preFs, preStreams, preStdin, i + 1) ==
-            PrefixOutputCore(cmd, preFs, preStreams, preStdin, i) +
-            OutputPiece(
-              cmd,
-              cmd.inputs[i],
-              ReadResultCore(cmd, preFs, preStreams, preStdin, i),
-              PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i)
-            )
-  {
-  }
-
-  lemma PrefixErrorOutputCoreStep(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  )
-    requires i < |cmd.inputs|
-    ensures PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, i + 1) ==
-            PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, i) +
-            ErrorPiece(cmd.inputs[i], ReadResultCore(cmd, preFs, preStreams, preStdin, i))
-  {
-  }
-
-  lemma PrefixHadErrorCoreStep(
-    cmd: HeadSchema.HeadCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    i: nat
-  )
-    requires i < |cmd.inputs|
-    ensures PrefixHadErrorCore(cmd, preFs, preStreams, preStdin, i + 1) ==
-            (PrefixHadErrorCore(cmd, preFs, preStreams, preStdin, i) ||
-             HadErrorPiece(cmd.inputs[i], ReadResultCore(cmd, preFs, preStreams, preStdin, i)))
-  {
-  }
-
-  method {:isolate_assertions} Prepare(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
+  method ReadInput(selection: Selection, stdinFile: IOResult<StandardFile>, input: Input, io: BenchIO.IO)
+    returns (outcome: Outcome)
     modifies io.stdinRegion
-    ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
+    ensures InputTaken(selection, io.fs(), io.trustedStreams(), stdinFile, input, old(io.stdin()), io.stdin(), outcome)
+  {
+    var nothing := ReadsNothing(selection);
+    match input {
+      case Stdin =>
+        if nothing {
+          outcome := Taken(Result.Ok([]));
+        } else if selection.fromEnd && stdinFile.Err? {
+          outcome := NoStatus(stdinFile.e);
+        } else {
+          var result := io.ReadStdin();
+          outcome := Taken(result);
+        }
+      case File(path) =>
+        var result: IOResult<Bytes>;
+        if nothing {
+          result := io.ProbeReadFile(path);
+        } else {
+          result := io.ReadFile(path);
+        }
+        outcome := Taken(result);
+    }
+  }
+
+  method ReadInputs(selection: Selection, inputs: seq<Input>, stdinFile: IOResult<StandardFile>, io: BenchIO.IO)
+    returns (outcomes: seq<Outcome>)
+    modifies io.stdinRegion
+    ensures InputsTaken(selection, io.fs(), io.trustedStreams(), stdinFile, inputs, old(io.stdin()), io.stdin(),
+                        outcomes)
+    ensures |outcomes| == |inputs|
   {
     hide *;
-    reveal PreparedSummary(), PrefixStdinCore(), PrefixOutputCore(), PrefixErrorOutputCore();
-    reveal PrefixHadErrorCore(), PrefixSuccessCountCore(), RunOutputCore(), ReadResultCore();
-    plannedOut := [];
-    plannedErr := [];
-    ghost var initialStdout := io.stdout();
-    ghost var initialStderr := io.stderr();
-
-    ghost var preFs := io.fs();
-    ghost var preStreams := io.trustedStreams();
-    ghost var preStdin := io.stdin();
-    ghost var preStdout := (initialStdout + plannedOut);
-    ghost var preStderr := (initialStderr + plannedErr);
-    var cmd := Spec.Command(raw);
-
-    if cmd.mode == HeadSchema.ModeHelp {
-      var help := Spec.HelpText();
-      plannedOut := plannedOut + help;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert (initialStderr + plannedErr) == preStderr;
-      assert (initialStdout + plannedOut) == preStdout + Spec.HelpText();
-      return;
-    }
-
-    if cmd.mode == HeadSchema.ModeVersion {
-      var version := Spec.VersionText();
-      plannedOut := plannedOut + version;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert (initialStderr + plannedErr) == preStderr;
-      assert (initialStdout + plannedOut) == preStdout + Spec.VersionText();
-      return;
-    }
-
-    if cmd.mode == HeadSchema.ModeInvalidCount {
-      var invalid :=
-        Spec.InvalidCountMessage(cmd.invalidCountUnit, cmd.invalidCountValue);
-      plannedErr := plannedErr + invalid;
-      exit := 1;
-      assert io.stdin() == preStdin;
-      assert (initialStdout + plannedOut) == preStdout;
-      assert (initialStderr + plannedErr) == preStderr + Spec.InvalidCountMessage(cmd.invalidCountUnit, cmd.invalidCountValue);
-      return;
-    }
-
-    var out: BenchWorld.Bytes := [];
-    var err: BenchWorld.Bytes := [];
-    var hadError := false;
-    var successes := 0;
-
-    var i := 0;
-    while i < |cmd.inputs|
-      invariant 0 <= i <= |cmd.inputs|
-      invariant io.stdin() == PrefixStdinCore(cmd, preStdin, i, preStreams)
-      invariant (initialStdout + plannedOut) == preStdout
-      invariant (initialStderr + plannedErr) == preStderr
-      invariant out == PrefixOutputCore(cmd, preFs, preStreams, preStdin, i)
-      invariant err == PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, i)
-      invariant hadError == PrefixHadErrorCore(cmd, preFs, preStreams, preStdin, i)
-      invariant successes == PrefixSuccessCountCore(cmd, preFs, preStreams, preStdin, i)
-      decreases |cmd.inputs| - i
+    outcomes := [];
+    ghost var states := [io.stdin()];
+    for i := 0 to |inputs|
+      invariant |outcomes| == i && |states| == i + 1
+      invariant states[0] == old(io.stdin()) && states[i] == io.stdin()
+      invariant forall j: nat | j < i ::
+          InputTaken(selection, io.fs(), io.trustedStreams(), stdinFile, inputs[j], states[j], states[j + 1],
+                     outcomes[j])
     {
-      var input := cmd.inputs[i];
-      var readResult: BenchWorld.IOResult<BenchWorld.Bytes>;
-      match input {
-        case Stdin(_) =>
-          ghost var beforeStdin := io.stdin();
-          readResult := io.ReadStdin();
-          PrefixStdinCoreStep(cmd, preStdin, i, preStreams);
-          PrefixSuccessCountCoreStep(cmd, preFs, preStreams, preStdin, i);
-          PrefixOutputCoreStep(cmd, preFs, preStreams, preStdin, i);
-          PrefixErrorOutputCoreStep(cmd, preFs, preStreams, preStdin, i);
-          PrefixHadErrorCoreStep(cmd, preFs, preStreams, preStdin, i);
-          assert beforeStdin == PrefixStdinCore(cmd, preStdin, i, preStreams);
-          assert readResult == IOContract.ObservedReadStdinResultFields(beforeStdin, preStreams);
-        case File(path) =>
-          readResult := io.ReadFile(path);
-      }
-      if input.File? {
-        PrefixStdinCoreStep(cmd, preStdin, i, preStreams);
-        PrefixSuccessCountCoreStep(cmd, preFs, preStreams, preStdin, i);
-        PrefixOutputCoreStep(cmd, preFs, preStreams, preStdin, i);
-        PrefixErrorOutputCoreStep(cmd, preFs, preStreams, preStdin, i);
-        PrefixHadErrorCoreStep(cmd, preFs, preStreams, preStdin, i);
-      }
-      assert readResult == ReadResultCore(cmd, preFs, preStreams, preStdin, i);
-
-      var piece := OutputPiece(cmd, input, readResult, successes);
-      var errorPiece := ErrorPiece(input, readResult);
-      var inputHadError := HadErrorPiece(input, readResult);
-      var ok := IsSuccessfulRead(readResult);
-
-      out := out + piece;
-      err := err + errorPiece;
-      hadError := hadError || inputHadError;
-      successes := successes + (if ok then 1 else 0);
-      i := i + 1;
+      var outcome := ReadInput(selection, stdinFile, inputs[i], io);
+      outcomes := outcomes + [outcome];
+      states := states + [io.stdin()];
     }
-
-    if |out| > 0 {
-      plannedOut := plannedOut + out;
-    } else {
-      assert out == [];
-      assert (initialStdout + plannedOut) == preStdout + out;
-    }
-    if |err| > 0 {
-      plannedErr := plannedErr + err;
-    } else {
-      assert err == [];
-      assert (initialStderr + plannedErr) == preStderr + err;
-    }
-    exit := if hadError then 1 else 0;
-
-    assert out == RunOutputCore(cmd, preFs, preStreams, preStdin);
-    assert err == PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, |cmd.inputs|);
-    assert hadError == PrefixHadErrorCore(cmd, preFs, preStreams, preStdin, |cmd.inputs|);
-    assert io.stdin() == PrefixStdinCore(cmd, preStdin, |cmd.inputs|, preStreams);
-    assert (initialStdout + plannedOut) == preStdout + RunOutputCore(cmd, preFs, preStreams, preStdin);
-    assert (initialStderr + plannedErr) == preStderr + PrefixErrorOutputCore(cmd, preFs, preStreams, preStdin, |cmd.inputs|);
+    reveal InputsTaken;
   }
 
-  twostate predicate CoreSummary(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+  method DiagnosticOf(input: Input, outcome: Outcome, io: BenchIO.IO) returns (diagnostic: Bytes)
+    ensures diagnostic == Diagnostic(input, outcome)
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
+    hide *;
+    reveal Diagnostic, ErrorReason;
+    match outcome {
+      case NoStatus(error) =>
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(error));
+        diagnostic := "head: cannot fstat 'standard input': " + Utf8.Encode(reason) + "\n";
+      case Taken(result) =>
+        if result.Ok? {
+          return [];
+        }
+        var text := io.GetCLocaleErrnoText(C.IOErrorErrno(result.e));
+        var name := if input.Stdin? then "'standard input'"
+        else StringEscaping.SpecQuoteAfBytes(Utf8.Encode(input.path));
+        var reason := Utf8.Encode(text) + "\n";
+        if input.File? && C.ReadResultStage(result) == CloseFailed {
+          diagnostic := "head: failed to close " + name + ": " + reason;
+        } else if input.Stdin? || C.IOErrorIsReadFailure(result.e) {
+          diagnostic := "head: error reading " + name + ": " + reason;
+        } else {
+          diagnostic := "head: cannot open " + name + " for reading: " + reason;
+        }
+    }
   }
 
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
+  method Render(
+    selection: Selection, delimiter: RawByte, headers: bool, inputs: seq<Input>, outcomes: seq<Outcome>,
+    closing: seq<Part>, io: BenchIO.IO
+  ) returns (report: Report)
+    requires |outcomes| == |inputs|
+    ensures RunReport(selection, delimiter, headers, inputs, outcomes, closing, report)
+  {
+    hide *;
+    var writes: seq<seq<Part>> := [];
+    var shownAny, failed := false, false;
+    for i := 0 to |inputs|
+      invariant |writes| == i
+      invariant shownAny <==> exists j: nat | j < i :: Opened(outcomes[j])
+      invariant failed <==> exists j: nat | j < i :: Failed(outcomes[j])
+      invariant forall j: nat | j < i ::
+          InputWrite(selection, delimiter, headers, inputs, outcomes, j, writes[j])
+    {
+      var selected := Select(selection, delimiter, DataOf(outcomes[i]));
+      var header: Bytes := [];
+      if headers && Opened(outcomes[i]) {
+        header := HeaderText(inputs[i], !shownAny);
+      }
+      var diagnostic := DiagnosticOf(inputs[i], outcomes[i], io);
+      var write := [Out(header + selected), Diag(diagnostic)];
+      assert !shownAny <==> forall j: nat | j < i :: !Opened(outcomes[j]);
+      assert InputWrite(selection, delimiter, headers, inputs, outcomes, i, write) by {
+        reveal InputWrite;
+      }
+      writes := writes + [write];
+      shownAny := shownAny || Opened(outcomes[i]);
+      failed := failed || Failed(outcomes[i]);
+    }
+    report := Report(Concat(writes) + closing, if closing != [] || failed then 1 else 0);
+    assert RunReport(selection, delimiter, headers, inputs, outcomes, closing, report) by {
+      reveal RunReport;
+    }
+  }
+
+  // Reads the inputs and builds everything that the run prints.
+  method Prepare(raw: HeadCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide *;
+    reveal PreparedSpec;
+    var bad, letter, oldSelection, oldHeaders, oldZero := ReadOldForm(raw.oldForm);
+    if bad {
+      return Rejected(TrailingOptionText(letter), 1);
+    }
+    var selection := Selection(CountLines, false, 10);
+    if raw.oldForm != "" {
+      selection := oldSelection;
+    }
+    for i := 0 to |raw.counts|
+      modifies {}
+      invariant forall j: nat | j < i :: !Refused(raw.counts[j])
+      invariant i == 0 ==>
+          selection == if raw.oldForm != "" then OldSelection(raw.oldForm) else Selection(CountLines, false, 10)
+      invariant i > 0 ==>
+          CountValue(CountBody(raw.counts[i - 1].text)).Amount? &&
+          selection == Selection(raw.counts[i - 1].unit, FromEnd(raw.counts[i - 1].text),
+                                 CountValue(CountBody(raw.counts[i - 1].text)).value)
+    {
+      var text := raw.counts[i].text;
+      var count := ReadCount(CountBody(text));
+      if count.NotANumber? {
+        assert FirstRefused(raw.counts, i) by { reveal FirstRefused, Refused; }
+        assert Refuses(raw.counts) by { reveal Refuses, FirstRefused, Refused; }
+        return Rejected(BadCountText(raw.counts[i]), 1);
+      }
+      assert !Refused(raw.counts[i]) by { reveal Refused; }
+      selection := Selection(raw.counts[i].unit, FromEnd(text), count.value);
+    }
+    assert !Refuses(raw.counts) by { reveal Refuses; }
+    assert selection == SelectionOf(raw) by { reveal SelectionOf; }
+    match raw.mode {
+      case ModeDigit(digit) => return Rejected(TrailingOptionText(digit), 1);
+      case ModeHelp => return Printed(HelpText(), 0);
+      case ModeVersion => return Printed(VersionText(), 0);
+      case ModeRun =>
+    }
+    var shown := if raw.headers.ByNumber? then oldHeaders else raw.headers;
+    assert shown == HeadersOf(raw) by { reveal HeadersOf; }
+    var delimiter: RawByte := if raw.zeroTerminated || oldZero then '\0' else '\n';
+    assert delimiter == Delimiter(raw) by { reveal Delimiter; }
+    var inputs := InputsOf(raw.operands);
+    var headers := shown.Always? || (shown.ByNumber? && |inputs| > 1);
+    var stdinFile := io.GetStandardFile(StandardInput);
+    var closing: seq<Part> := [];
+    if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF {
+      var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+      closing := [Diag("head: -: " + Utf8.Encode(reason) + "\n")];
+    }
+    assert closing == ClosingWrites(inputs, stdinFile) by { reveal ClosingWrites; }
+    var outcomes := ReadInputs(selection, inputs, stdinFile, io);
+    report := Render(selection, delimiter, headers, inputs, outcomes, closing, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: HeadSchema.HeadCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: HeadCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
-    } else {
-      exit := normalExit;
-    }
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

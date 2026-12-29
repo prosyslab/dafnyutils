@@ -1,12 +1,19 @@
 """Check head line and byte selection parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -316,24 +324,15 @@ def test_help_and_version_exit_successfully() -> None:
 
 
 def test_deferred_head_regressions_inventory() -> None:
-    # Not ported: obsolete first-argument syntax with unsupported trailing
-    # letters outside `b`, `k`, `m`, `c`, `l`, `q`, `v`, and `z`.
-    # Not ported: overflow diagnostics for very large counts are outside the
-    # unbounded mathematical count parser used by this slice.
-    # Not ported: write-errors entry `head -z -n-1 /dev/zero`.
-    # Not ported: /dev/zero write-error behavior requires unbounded device
-    # input and write-failure surfaces not modeled by the runner.
-    # Not ported: head-c shell sequencing and buffering regressions.
-    # Not ported: shell sequencing that observes shared stdin file offsets,
-    # memory-limit behavior for huge negative byte counts, and procfs/sysfs
-    # quasi-seekable files are outside the current subprocess/World model.
-    # Not ported: it observes the input descriptor position after `head`
-    # exits and includes large seekable-file positioning stress cases.
-    # RUN_EXPENSIVE_TESTS and `---presume-input-pipe` variants.
-    # Not ported: these are compile-time/internal buffering strategy tests.
-    # Not ported: /dev/full, closed-pipe, and injected EIO behavior require
-    # write-failure/fault-injection surfaces not modeled by the runner.
-    # upstream: coreutils/tests/head/head.pl
+    # Not ported: `head -z -n-1 /dev/zero` in write-errors.sh. head reads every
+    # input completely before it prints, so an endless input does not end.
+    # Not ported: head-c shell sequencing, stdin file offsets shared between
+    # commands, memory limits for huge negative byte counts, procfs/sysfs
+    # quasi-seekable files and the descriptor position after `head` exits.
+    # Not ported: large seekable-file positioning and `---presume-input-pipe`,
+    # which is refused as unsupported.
+    # Not ported: closed pipes and injected EIO in io-errors.sh and
+    # head-write-error.sh.
     # upstream: coreutils/tests/head/head-c.sh
     # upstream: coreutils/tests/head/head-elide-tail.pl
     # upstream: coreutils/tests/head/head-pos.sh
@@ -368,3 +367,212 @@ def test_escape_audit_missing_file(path: str) -> None:
         ref = run_system_head([path], cwd)
         bench = run_bench_head([path], cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+def assert_exact_parity(args: list[str], cwd: Path, *, input_data: bytes = b"") -> None:
+    ref = run_system_head(args, cwd, input_data=input_data)
+    bench = run_bench_head(args, cwd, input_data=input_data)
+    assert bench == ref
+
+
+def write_count_fixture(cwd: Path) -> None:
+    (cwd / "a").write_bytes(b"a1\na2\na3\n")
+    (cwd / "b").write_bytes(b"b1\nb2")
+    (cwd / "big").write_bytes(b"0123456789\n" * 300)
+    (cwd / "d").mkdir()
+
+
+# Counts follow gnulib: white space and "+" before the digits, the multipliers and quiet overflow.
+@pytest.mark.parametrize(
+    "count",
+    [
+        " 2",
+        "+2",
+        "-+2",
+        "- 1",
+        "010",
+        "1mB",
+        "1kiB",
+        "1KD",
+        "1KiB",
+        "b",
+        "K",
+        "-K",
+        "0Q",
+        "18446744073709551616",
+        "99999999999999999999Q",
+        "",
+        "1c",
+        "1w",
+        "0x1",
+        " -1",
+        "--",
+    ],
+)
+def test_count_forms_match_coreutils(tmp_path: Path, count: str) -> None:
+    # upstream: coreutils/tests/head/head.pl
+    write_count_fixture(tmp_path)
+    assert_exact_parity(["-n", count, "a"], tmp_path)
+    assert_exact_parity(["-c", count, "big"], tmp_path)
+
+
+# A count of zero, or "all but" the largest count, reads nothing, so a directory is no error.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n0", "d"],
+        ["-c0", "d"],
+        ["-n", "-18446744073709551615", "a", "d"],
+        ["-c", "-18446744073709551615", "d"],
+        ["-n", "-18446744073709551614", "d"],
+        ["-n0", "-v", "d"],
+        ["-n", "0", "a", "d", "b"],
+        ["-n", "0", "nofile"],
+    ],
+)
+def test_zero_counts_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/head/head.pl
+    write_count_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# Every input that can be opened gets its header, also if reading it fails.
+@pytest.mark.parametrize(
+    "args", [["-v", "d"], ["a", "d", "a"], ["d", "a"], ["nofile", "a", "nofile"]]
+)
+def test_headers_of_unreadable_inputs_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    write_count_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# The old form -NUM[bkmclqvz] counts only as the first argument.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-2", "a"],
+        ["-1c", "a"],
+        ["-1k", "big"],
+        ["-2v", "a"],
+        ["-2q", "a", "b"],
+        ["-2qv", "a"],
+        ["-2q", "-v", "a"],
+        ["-2v", "-q", "a"],
+        ["-5bl", "a"],
+        ["-2bl", "big"],
+        ["-3ck", "big"],
+        ["-1zq", "a"],
+        ["-1", "-n", "2", "a"],
+        ["-1c", "-n", "1", "a"],
+        ["-0", "-v", "a"],
+        ["-99999999999999999999", "a"],
+        ["-1x", "--help"],
+        ["--help", "-5"],
+        ["-q", "-5", "a"],
+        ["-5", "-n", "1", "a"],
+        ["-n", "5", "-1", "a"],
+        ["-n1", "-5", "--help"],
+    ],
+)
+def test_old_count_forms_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/head/head.pl
+    write_count_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# A bad count ends the run at once; --help before it wins.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n", "x", "--help"],
+        ["--help", "-n", "x"],
+        ["--version", "-n", "x"],
+        ["--quiet=3"],
+        ["--he"],
+        ["--v"],
+        ["--ver"],
+        ["---presume-input-pipe", "--help"],
+    ],
+)
+def test_early_exits_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_exact_parity(args, tmp_path)
+
+
+def test_presume_input_pipe_is_unsupported(tmp_path: Path) -> None:
+    # upstream: none - The option is declared and refused, as the scope says.
+    stdout, stderr, exit_code = run_bench_head(["---presume-input-pipe"], tmp_path)
+    assert (stdout, exit_code) == (b"", 1)
+    assert stderr == b"head: option '---presume-input-pipe' is not supported by this benchmark\n"
+
+
+# Long count texts and many operands do not exhaust the stack.
+def test_long_count_texts_match_coreutils(tmp_path: Path) -> None:
+    # upstream: none - Guards the loops that read counts and operands.
+    write_count_fixture(tmp_path)
+    assert_exact_parity(["-n", "1" * 30000, "a"], tmp_path)
+    assert_exact_parity(["-n", " " * 30000 + "1", "a"], tmp_path)
+    assert_exact_parity(["-" + "1" * 30000, "a"], tmp_path)
+    assert_exact_parity(["-1" + "q" * 30000, "a", "b"], tmp_path)
+    assert_exact_parity(["a"] * 3000, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a"],
+        ["-v", "-"],
+        ["-n0", "-"],
+        ["-c0", "-"],
+        ["-n", "-1"],
+        ["-c", "-1", "-", "a"],
+        ["-v", "-", "a"],
+        ["a", "-", "b"],
+        ["-n", "-99999999999999999999"],
+    ],
+)
+def test_closed_standard_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/close-stdout.sh
+    write_count_fixture(tmp_path)
+    options: dict = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        "preexec_fn": partial(os.close, 0),
+    }
+    ref = subprocess.run(["head", *args], executable=str(COREUTILS_HEAD), **options)
+    bench = run_candidate(BENCH_HEAD_DLL, args, **options)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
+
+
+# A rejected write is reported at the end of the run, without its reason if a read failed before it.
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a"],
+        ["a", "d"],
+        ["nofile", "a", "nofile"],
+        ["-n0", "-v", "a"],
+        ["-n0", "a"],
+        ["--help"],
+        ["--version"],
+        ["-n", "x"],
+        ["-1x"],
+    ],
+)
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    write_count_fixture(tmp_path)
+    assert_failing_stdout_matches_reference(
+        COREUTILS_HEAD, BENCH_HEAD_DLL, "head", args, tmp_path, failure
+    )

@@ -200,24 +200,19 @@ lines.
 
 ### Implementation
 
-[`RenderData`](../bench/utils/head/Impl/HeadCore.dfy) selects a byte prefix or a record
-prefix, either keeping the requested count or removing that many units from the
-end. `Prepare` processes operands in order, adds headers according to the command
-and earlier header-producing reads, and collects diagnostics while continuing to
-later operands. `OutputPiece` preserves selectable data from stream failures and
-file close failures; an ordinary failed file read contributes no output.
+[`Prepare`](../bench/utils/head/Impl/HeadCore.dfy) reads the old first argument and the counts with loops, then
+reads all operands in order (`ReadInputs`) and makes two writes for each one (`Render`): its header with the
+selected data, and its diagnostic. A count of zero, or "all but" the largest count, only opens a file. For "all
+but the last" GNU first asks for the status of standard input, so a closed one is reported by that call.
+`Select` takes a byte prefix, or cuts the data after the end of a record that `RecordEnds` found in one pass.
 
 ### Proof idea
 
-[`RecordCountRelation` and `RecordSelectionRelation`](../bench/utils/head/Spec/HeadRecordSpec.dfy)
-count delimiters plus a possible unterminated final record, then choose a cut
-whose prefix has exactly the required number of records. Byte selection is a
-direct length-bounded prefix relation in
-[`HeadSpec`](../bench/utils/head/Spec/HeadSpec.dfy). The input trace specifies read
-outcomes, headers, stdout/error fragments, and failure status in operand order.
-[`RecordSelectionRelation` and `CoreInputTraceWitnessRelation`](../bench/utils/head/Proof/HeadProof.dfy)
-connect the recursive record selection and accumulated operand results to those
-cut and trace witnesses.
+[`HeadSpec`](../bench/utils/head/Spec/HeadSpec.dfy) says what is printed as one relation: `CountValue` gives the
+number that a count text stands for, `Selected` cuts the data of an input after the wanted number of records
+(`RecordsOf`) or bytes, and `RunReport` puts the headers, data and diagnostics of the operands together. The
+loops establish these relations directly. [`HeadProof`](../bench/utils/head/Proof/HeadProof.dfy) only adds the
+arithmetic of clamping a count and the split of a concatenation at a record.
 
 ## join
 
