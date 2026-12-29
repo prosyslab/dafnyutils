@@ -352,6 +352,9 @@ def test_long_expressions_match_coreutils(reference_expr: Path) -> None:
         ["("] * 1000 + ["1"] + [")"] * 1000,
         ["length", "y" * 100000],
         ["9" * 5000, "*", "9" * 5000],
+        # 3500 open keywords, parentheses and operators, the depth that expr.md promises.
+        ["substr"] * 3500 + ["x"] + ["1", "1"] * 3500,
+        "0 | 1 & 1 = 1 + 1 * length (".split() * 500 + ["1"] + [")"] * 500,
     ):
         assert_expr_matches_with_diagnostics(args, reference_expr)
 
