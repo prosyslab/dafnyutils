@@ -155,7 +155,7 @@ module ChmodProof {
     var context := s.context.(ordinal := ordinal);
     var resolved: W.IOResult<W.CwdTarget>;
     match place {
-      case Operand(path) =>
+      case AtCwd(path) =>
         assert C.GetFileStatusAtCwdStructureContractFields(s.fs, context, path, follow, true, status.v, C.ResultErrno(status)) by {
           reveal C.GetFileStatusAtCwdSpec;
         }

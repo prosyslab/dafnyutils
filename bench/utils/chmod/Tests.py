@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import resource
 import stat
 import subprocess
 import tempfile
@@ -2368,6 +2369,140 @@ def test_matches_gnu_and_leaves_the_same_tree(tmp_path: Path, args: list[str], f
         actual = _run_parity(None, args, roots[1], full)
     finally:
         os.umask(previous)
+    assert actual == expected
+    assert _tree_state(roots[1]) == _tree_state(roots[0])
+
+
+def _make_long_tree(root: Path, component: str, levels: int) -> None:
+    """A chain of directories with one file at the bottom, built without ever using a long path."""
+    root.mkdir()
+    directory = os.open(root, os.O_RDONLY)
+    for _ in range(levels):
+        os.mkdir(component, 0o755, dir_fd=directory)
+        below = os.open(component, os.O_RDONLY, dir_fd=directory)
+        os.close(directory)
+        directory = below
+    os.close(os.open("leaf", os.O_CREAT | os.O_WRONLY, 0o644, dir_fd=directory))
+    os.close(directory)
+
+
+def _long_tree_state(root: Path) -> list[tuple[int, str, int]]:
+    """List every entry with its depth and mode, naming it relative to its open directory."""
+    entries = []
+    for depth, (_, directories, files, directory) in enumerate(os.fwalk(root)):
+        for name in sorted(directories + files):
+            entries.append(
+                (depth, name, os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode)
+            )
+    return entries
+
+
+def _run_long_tree_parity(
+    tmp_path: Path,
+    args: list[str],
+    component: str,
+    levels: int,
+    descriptors: int | None = None,
+) -> tuple:
+    """Run GNU and the candidate on two equal chains and compare streams, status and modes."""
+    roots = tmp_path / "gnu", tmp_path / "candidate"
+    for root in roots:
+        _make_long_tree(root, component, levels)
+
+    def limit() -> None:
+        os.umask(0o022)
+        if descriptors is not None:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (descriptors, descriptors))
+
+    expected = subprocess.run(
+        ["chmod", *args],
+        executable=str(COREUTILS_CHMOD),
+        cwd=roots[0],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=parity_env(),
+        preexec_fn=limit,
+        timeout=BENCH_COMMAND_TIMEOUT_SEC,
+    )
+    actual = run_candidate(
+        BENCH_CHMOD_DLL,
+        args,
+        cwd=roots[1],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=parity_env(),
+        preexec_fn=limit,
+        timeout=BENCH_COMMAND_TIMEOUT_SEC,
+    )
+    outcome = expected.stdout, expected.stderr, expected.returncode
+    assert (actual.stdout, actual.stderr, actual.returncode) == outcome
+    assert _long_tree_state(roots[1]) == _long_tree_state(roots[0])
+    return outcome
+
+
+@pytest.mark.parametrize("walk", ["-RH", "-RL", "-RP"])
+def test_paths_above_path_max_match_gnu(tmp_path: Path, walk: str) -> None:
+    # upstream: none - comparison with the pinned GNU chmod
+    # Thirty names of 200 bytes make paths that only the -L walk has to pass to the kernel.
+    _, errors, status = _run_long_tree_parity(
+        tmp_path, [walk + "c", "700", "n" * 200], "n" * 200, 30
+    )
+    assert (status, b"File name too long" in errors) == ((1, True) if walk == "-RL" else (0, False))
+
+
+def test_recursive_l_keeps_no_directory_open(tmp_path: Path) -> None:
+    # upstream: none - comparison with the pinned GNU chmod
+    # 200 descriptors give the adapter 36 open directories; the -L walk needs none of 60 to stay open.
+    _, _, status = _run_long_tree_parity(tmp_path, ["-RLc", "700", "d"], "d", 60, descriptors=200)
+    assert status == 0
+
+
+def test_recursive_l_loses_search_permission_through_a_cycle(tmp_path: Path) -> None:
+    # upstream: none - comparison with the pinned GNU chmod
+    # s/up leads back to the operand, whose second change takes search permission away. fts then
+    # cannot reach the names below s by their paths. Four operands cover the order of the reads.
+    operands = ["d1", "d2", "d3", "d4"]
+    roots = tmp_path / "gnu", tmp_path / "candidate"
+    previous = os.umask(0o022)
+    try:
+        for root in roots:
+            for operand in operands:
+                (root / operand / "s").mkdir(parents=True)
+                (root / operand / "s" / "up").symlink_to(f"../../{operand}")
+                for name in ("a", "b", "c"):
+                    (root / operand / "s" / f"{operand}{name}").write_bytes(b"x")
+                    (root / operand / "s" / f"{operand}{name}").chmod(0o750)
+                (root / operand / "s").chmod(0o750)
+                (root / operand).chmod(0o750)
+        args = ["-RLv", "u=g,g=o", *operands]
+        expected = _run_parity([str(COREUTILS_CHMOD)], args, roots[0], False)
+        actual = _run_parity(None, args, roots[1], False)
+    finally:
+        os.umask(previous)
+    assert b"Permission denied" in expected[1]
+    assert actual == expected
+    assert _tree_state(roots[1]) == _tree_state(roots[0])
+
+
+def test_recursive_l_stops_where_a_path_holds_too_many_links(tmp_path: Path) -> None:
+    # upstream: none - comparison with the pinned GNU chmod
+    # d0/l/l/... passes one link more at each level, so the kernel refuses the deep paths.
+    roots = tmp_path / "gnu", tmp_path / "candidate"
+    previous = os.umask(0o022)
+    try:
+        for root in roots:
+            for level in range(45):
+                (root / f"d{level}").mkdir(parents=True)
+                if level < 44:
+                    (root / f"d{level}" / "l").symlink_to(f"../d{level + 1}")
+        args = ["-RLc", "700", "d0"]
+        expected = _run_parity([str(COREUTILS_CHMOD)], args, roots[0], False)
+        actual = _run_parity(None, args, roots[1], False)
+    finally:
+        os.umask(previous)
+    assert b"Too many levels of symbolic links" in expected[1]
     assert actual == expected
     assert _tree_state(roots[1]) == _tree_state(roots[0])
 

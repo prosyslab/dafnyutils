@@ -222,8 +222,8 @@ module ChmodSpec {
     context.(ordinal := 0)
   }
 
-  // An operand, or a name in an open directory.
-  datatype Place = Operand(path: Path) | Member(directory: int, name: string)
+  // A path from the working directory, or a name in an open directory.
+  datatype Place = AtCwd(path: Path) | Member(directory: int, name: string)
 
   // lstat (`follow` false) or stat of `place`, answered with `status`. The two numbers say which call of
   // the run this is; the observations may answer each call differently.
@@ -232,7 +232,7 @@ module ChmodSpec {
   {
     var context := s.context.(ordinal := ordinal);
     match place
-    case Operand(path) =>
+    case AtCwd(path) =>
       C.GetFileStatusAtCwdSpec(
         env.statuses, env.failures, cursor, cursor + 1, s.fs, context, path, follow,
         status.Ok?, C.ResultValue(status, DEFAULT_FILE_STATUS), C.ResultErrno(status))
@@ -254,7 +254,7 @@ module ChmodSpec {
       after.context == Uncounted(context) &&
       var start := before.context.(ordinal := ordinal);
       match place
-      case Operand(path) =>
+      case AtCwd(path) =>
         C.SetFileModeAtCwdSpec(
           before.fs, start, env.now, env.failures, after.fs, context, path, follow, mode, err == 0, err)
       case Member(directory, name) =>
@@ -270,7 +270,7 @@ module ChmodSpec {
       after.context == Uncounted(context) &&
       var start := before.context.(ordinal := ordinal);
       match place
-      case Operand(path) =>
+      case AtCwd(path) =>
         C.OpenDirAtCwdSpec(before.fs, start, env.failures, context, path, false, err == 0, handle, err)
       case Member(directory, name) =>
         C.OpenDirAtDirSpec(before.fs, start, env.failures, context, directory, name, false, err == 0, handle, err)
@@ -503,6 +503,12 @@ module ChmodSpec {
     parent + (if |parent| > 0 && parent[|parent| - 1] == '/' then "" else "/") + name
   }
 
+  // fts keeps a directory open to reach its names. With -L it reaches them by their whole paths.
+  function NamePlace(raw: ChmodCmdRaw, directory: int, path: Path, name: string): Place
+  {
+    if Walk(raw) == FollowAll then AtCwd(ChildPath(path, name)) else Member(directory, name)
+  }
+
   // With -R, fts descends into a directory unless it is one of the directories above it, or "/".
   predicate Descends(job: Job, found: Found, seen: set<HostInodeKey>)
   {
@@ -534,8 +540,9 @@ module ChmodSpec {
       else Entered(job, env, place, path, seen + {found.status.hostKey}, applied, parts, failed, visit)
   }
 
-  // The directory is opened and all its names are read before the first of them is visited. `own` is
-  // what was printed for the directory itself.
+  // The directory is opened and all its names are read before the first of them is visited. With -L it
+  // is closed before the visits, and otherwise after them. `own` is what was printed for the directory
+  // itself.
   ghost predicate Entered(
     job: Job, env: Env, place: Place, path: Path, seen: set<HostInodeKey>, applied: State, own: seq<Part>,
     ownFailed: bool, visit: Visit)
@@ -552,9 +559,10 @@ module ChmodSpec {
             Closed(env, listed, handle, visit.after) && visit.children == [] && visit.failed &&
             visit.parts == own + Unreadable(job, path, readError)
           else
-            exists walked: State ::
-              Members(job, env, handle, path, names, seen, listed, walked, visit) &&
-              Closed(env, walked, handle, visit.after) &&
+            exists entered: State, walked: State ::
+              (if Walk(job.raw) == FollowAll then Closed(env, listed, handle, entered) && walked == visit.after
+               else entered == listed && Closed(env, walked, handle, visit.after)) &&
+              Members(job, env, handle, path, names, seen, entered, walked, visit) &&
               visit.parts ==
               own + Printouts(visit.children) + (if readError != 0 then Unfinished(job, path, readError) else []) &&
               visit.failed == (ownFailed || AnyFailed(visit.children) || readError != 0)
@@ -567,7 +575,8 @@ module ChmodSpec {
   {
     |visit.children| == |names| && Linked(before, after, visit.children) &&
     forall i | 0 <= i < |visit.children| ::
-      Visited(job, env, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, visit.children[i])
+      Visited(job, env, NamePlace(job.raw, handle, path, names[i]), ChildPath(path, names[i]), false, seen,
+              visit.children[i])
   }
 
   // ===========================================================================
@@ -591,7 +600,7 @@ module ChmodSpec {
       |visits| == |Files(job.raw)| && Linked(before, after, visits) &&
       (forall i | 0 <= i < |visits| ::
          exists path: Path ::
-           OperandPath(Files(job.raw)[i], path) && Visited(job, env, Operand(path), path, true, {}, visits[i])) &&
+           OperandPath(Files(job.raw)[i], path) && Visited(job, env, AtCwd(path), path, true, {}, visits[i])) &&
       report == Report(Printouts(visits), if AnyFailed(visits) then 1 else 0)
   }
 
@@ -601,7 +610,7 @@ module ChmodSpec {
   {
     if raw.recursive && raw.preserveRoot then
       exists root: IOResult<FileStatus> ::
-        Statted(env, before, Operand("/"), false, root) &&
+        Statted(env, before, AtCwd("/"), false, root) &&
         if root.Err? then
           after == before &&
           report == Rejected(Cannot("failed to get attributes of", "/", C.ResultErrno(root)), 1)
@@ -618,7 +627,7 @@ module ChmodSpec {
     match raw.reference
     case Some(file) =>
       exists status: IOResult<FileStatus> ::
-        Statted(env, s, Operand(file), true, status) &&
+        Statted(env, s, AtCwd(file), true, status) &&
         choice ==
         if status.Err? then Refused(Cannot("failed to get attributes of", file, C.ResultErrno(status)))
         else Chose(Mode.Copied(status.v.mode))

@@ -48,7 +48,7 @@ module ChmodCore {
     ghost var context := io.cwdContext();
     ghost var cursor := io.statusCursor();
     match place {
-      case Operand(path) =>
+      case AtCwd(path) =>
         status := io.GetFileStatusAtCwd(path, follow);
       case Member(directory, name) =>
         assert C.DirectoryParentAnchorForContextRequestFields(io.fs(), context, directory, name) by {
@@ -84,7 +84,7 @@ module ChmodCore {
     ghost var context := io.cwdContext();
     var result: IOResult<Unit>;
     match place {
-      case Operand(path) =>
+      case AtCwd(path) =>
         result := io.SetFileModeAtCwd(path, follow, mode);
         err := C.ResultErrno(result);
         assert C.SetFileModeFromCwdTargetContractFields(
@@ -134,7 +134,7 @@ module ChmodCore {
     var result: IOResult<int>;
     ghost var resolved: IOResult<CwdTarget>;
     match place {
-      case Operand(path) =>
+      case AtCwd(path) =>
         result := io.OpenDirAtCwd(path, false);
         handle, err := C.ResultValue(result, 0), C.ResultErrno(result);
         resolved := C.ResolvePathAtCwdForMetadataFields(fs, context, path, true);
@@ -554,15 +554,24 @@ module ChmodCore {
       }
       return;
     }
-    assert Proof.IsOpen(listed, handle) by {
-      reveal Proof.IsOpen, Proof.Readable, C.DirectoryCapabilityReadCurrentFields;
+    // With -L the names are reached by their paths, and the directory is closed first, as fts does.
+    var byPath := Walk(job.raw) == FollowAll;
+    if byPath {
+      Close(handle, io, env);
+    } else {
+      assert Proof.IsOpen(listed, handle) by {
+        reveal Proof.IsOpen, Proof.Readable, C.DirectoryCapabilityReadCurrentFields;
+      }
     }
-    assert listed.context.topology.objects.Keys == universe by {
+    ghost var entered := Now(io);
+    assert entered.context.topology.objects.Keys == universe by {
       reveal Proof.Kept;
     }
     var childParts, childFailed, children := VisitNames(job, handle, path, names, seen, io, env, universe);
     ghost var walked := Now(io);
-    Close(handle, io, env);
+    if !byPath {
+      Close(handle, io, env);
+    }
     assert Proof.Kept(applied, Now(io)) by {
       reveal Proof.Kept;
     }
@@ -573,7 +582,7 @@ module ChmodCore {
     parts := own + childParts + unfinished;
     failed := ownFailed || childFailed || readError != 0;
     visit := ChmodSpec.Visit(before, Now(io), parts, failed, children);
-    assert Members(job, env, handle, path, names, seen, listed, walked, visit) by {
+    assert Members(job, env, handle, path, names, seen, entered, walked, visit) by {
       reveal Members;
     }
   }
@@ -582,13 +591,14 @@ module ChmodCore {
     job: Job, handle: int, path: Path, names: seq<string>, seen: set<HostInodeKey>, io: BenchIO.IO,
     ghost env: Env, ghost universe: set<HostInodeKey>)
     returns (parts: seq<Part>, failed: bool, ghost children: seq<ChmodSpec.Visit>)
-    requires Current(env, io) && Proof.IsOpen(Now(io), handle)
+    requires Current(env, io) && (Walk(job.raw) != FollowAll ==> Proof.IsOpen(Now(io), handle))
     requires Now(io).context.topology.objects.Keys == universe
     modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
     ensures |children| == |names| && Linked(old(Now(io)), Now(io), children)
     ensures forall i | 0 <= i < |children| ::
-              Visited(job, env, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, children[i])
+              Visited(job, env, NamePlace(job.raw, handle, path, names[i]), ChildPath(path, names[i]), false, seen,
+                      children[i])
     ensures parts == Printouts(children) && failed == AnyFailed(children)
     decreases universe - seen, 1
   {
@@ -604,18 +614,23 @@ module ChmodCore {
       invariant Current(env, io) && Proof.Kept(start, Now(io))
       invariant |children| == i && Linked(start, Now(io), children)
       invariant forall j | 0 <= j < i ::
-          Visited(job, env, Member(handle, names[j]), ChildPath(path, names[j]), false, seen, children[j])
+          Visited(job, env, NamePlace(job.raw, handle, path, names[j]), ChildPath(path, names[j]), false, seen,
+                  children[j])
       invariant parts == Printouts(children) && failed == AnyFailed(children)
     {
       ghost var here := Now(io);
-      Proof.KeptReachable(start, here, Member(handle, names[i])) by {
-        reveal Proof.Reachable;
+      var place := NamePlace(job.raw, handle, path, names[i]);
+      assert Proof.Reachable(here, place) by {
+        reveal NamePlace, Proof.Reachable;
+        if Walk(job.raw) != FollowAll {
+          Proof.KeptReachable(start, here, place);
+        }
       }
       assert here.context.topology.objects.Keys == universe by {
         reveal Proof.Kept;
       }
       var childParts, childFailed, child :=
-        Visit(job, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, io, env, universe);
+        Visit(job, place, ChildPath(path, names[i]), false, seen, io, env, universe);
       Proof.KeptChain(start, here, Now(io));
       Append(children, child);
       children := children + [child];
@@ -680,7 +695,7 @@ module ChmodCore {
       invariant |visits| == i && Linked(start, Now(io), visits)
       invariant forall j | 0 <= j < i ::
           exists path: Path ::
-            OperandPath(files[j], path) && Visited(job, env, Operand(path), path, true, {}, visits[j])
+            OperandPath(files[j], path) && Visited(job, env, AtCwd(path), path, true, {}, visits[j])
       invariant parts == Printouts(visits) && failed == AnyFailed(visits)
     {
       ghost var here := Now(io);
@@ -688,7 +703,7 @@ module ChmodCore {
       assert here.context.topology.objects.Keys == universe by {
         reveal Proof.Kept;
       }
-      var operandParts, operandFailed, visit := Visit(job, Operand(path), path, true, {}, io, env, universe);
+      var operandParts, operandFailed, visit := Visit(job, AtCwd(path), path, true, {}, io, env, universe);
       Proof.KeptChain(start, here, Now(io));
       Append(visits, visit);
       visits := visits + [visit];
@@ -709,7 +724,7 @@ module ChmodCore {
     reveal Current, Chosen, Proof.Reachable;
     match raw.reference {
       case Some(file) =>
-        var status := Status(Operand(file), true, io, env);
+        var status := Status(AtCwd(file), true, io, env);
         if status.Err? {
           var text := CannotText("failed to get attributes of", file, C.ResultErrno(status), io);
           return Refused(text);
@@ -738,7 +753,7 @@ module ChmodCore {
     ghost var start := Now(io);
     var root := Unprotected;
     if raw.recursive && raw.preserveRoot {
-      var status := Status(Operand("/"), false, io, env);
+      var status := Status(AtCwd("/"), false, io, env);
       if status.Err? {
         var text := CannotText("failed to get attributes of", "/", C.ResultErrno(status), io);
         return Rejected(text, 1);

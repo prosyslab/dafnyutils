@@ -131,8 +131,9 @@ chmod -R a=,+rwX dir
 Implemented: every option of GNU chmod, `-c`/`--changes`, `-f`/`--silent`/`--quiet`, `-v`/`--verbose`,
 `-R`/`--recursive`, `-H`, `-L`, `-P`, `-h`/`--no-dereference`, `--dereference`, `--preserve-root`,
 `--no-preserve-root`, `--reference=RFILE`, `--help` and `--version`, and MODE as an operand or as an option
-such as `-w`. Names below an operand are reached through directory handles, so long trees and a removed
-working directory work as in GNU.
+such as `-w`. Names below an operand are reached as in GNU: through the handle of their directory, so that
+paths of 4096 bytes or more work, and with `-L` by their whole path, so that such a path is reported with
+`File name too long`. A removed working directory works as in GNU.
 
 Differences from GNU:
 
