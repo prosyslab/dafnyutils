@@ -1,7 +1,9 @@
 """Check ln symbolic-link parity against GNU coreutils and verify its proof surface."""
 
 import fcntl
+import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -268,7 +270,26 @@ def test_help_and_version_exit_successfully() -> None:
             assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-@pytest.mark.parametrize("args", [["--bogus"], ["-Q"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bogus"],
+        ["-Q"],
+        ["-sz", "a", "b"],
+        ["-é", "a", "b"],
+        ["--=x", "a", "b"],
+        ["--s", "a", "b"],
+        ["--no", "a", "b"],
+        ["--symbolic=x", "a", "b"],
+        ["-S"],
+        ["--target-directory"],
+        ["--bad", "--help"],
+        ["--help", "--bad"],
+        ["--version", "-z"],
+        ["--version", "--help"],
+        ["-f", "--help"],
+    ],
+)
 def test_parse_errors_match_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/misc/invalid-opt.pl
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -315,6 +336,105 @@ def test_multi_source_target_must_be_directory_matches_coreutils() -> None:
         (cwd / "target").write_bytes(b"not a directory")
         args = ["-s", "a", "b", "target"]
         assert_same_result(run_system_ln(args, cwd), run_bench_ln(args, cwd))
+
+
+# Entry names, file types, link targets and hard-link groups below the case directory.
+def tree(cwd: Path) -> list[tuple[str, str, str, int]]:
+    names: dict[int, str] = {}
+    entries = []
+    for path in sorted(cwd.rglob("*")):
+        info = path.lstat()
+        name = str(path.relative_to(cwd))
+        target = os.readlink(path) if path.is_symlink() else names.setdefault(info.st_ino, name)
+        entries.append((name, stat.filemode(info.st_mode), target, info.st_nlink))
+    return entries
+
+
+def operand_setup(cwd: Path) -> None:
+    (cwd / "d").mkdir()
+    (cwd / "d/a").write_bytes(b"y\n")
+    (cwd / "f").write_bytes(b"x\n")
+    (cwd / "g").write_bytes(b"g\n")
+    (cwd / "ld").symlink_to("d")
+    (cwd / "lf").symlink_to("f")
+
+
+LONG = "n" * 300
+
+
+# How GNU names the link, when it links into a directory and which line a refused link gets.
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["-s", "a", "d//"], id="one-slash-after-the-directory"),
+        pytest.param(["f", "g", "d//"], id="batch-directory-with-slashes"),
+        pytest.param(["-s", "f", "d//"], id="symbolic-directory-with-slashes"),
+        pytest.param(["-s", "", "x", "y", "d"], id="empty-source-in-a-batch"),
+        pytest.param(["-s", "", "d"], id="empty-target-is-not-redirected"),
+        pytest.param(["-s", "a" * 4096, "d"], id="long-target-is-not-redirected"),
+        pytest.param(["-s", LONG, "d"], id="long-name-inside-the-directory"),
+        pytest.param(["-s", "a", LONG], id="long-name-shows-the-source"),
+        pytest.param(["f", LONG], id="long-hard-link-name"),
+        pytest.param(["-s", "a", "lf"], id="link-to-a-file-is-kept"),
+        pytest.param(["-s", "a", "ld"], id="link-to-a-directory-takes-the-link"),
+        pytest.param(["ld", "new"], id="hard-link-to-a-symlink-itself"),
+        pytest.param(["-s", "a", "f/"], id="file-with-a-slash"),
+        pytest.param(["-s", "a", "new/"], id="missing-name-with-a-slash"),
+        pytest.param(["d", "new"], id="directory-source"),
+        pytest.param(["ld/", "new"], id="directory-source-through-a-link"),
+        pytest.param(["d", "f"], id="directory-source-onto-a-file"),
+        pytest.param(["f", "f"], id="existing-name"),
+        pytest.param(["f", "f", "d"], id="same-source-twice"),
+        pytest.param(["missing", "d"], id="missing-source-into-a-directory"),
+        pytest.param(["f/x", "new"], id="source-through-a-file"),
+        pytest.param(["-s", "x/"], id="one-operand-with-a-slash"),
+        pytest.param(["-s", ""], id="one-empty-operand"),
+        pytest.param(["-s", "a", "b", ""], id="empty-target-directory"),
+        pytest.param(["-s", "a", "b", "lf"], id="target-link-to-a-file"),
+    ],
+)
+def test_link_names_and_diagnostics_match_coreutils(args: list[str]) -> None:
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        ref_cwd = Path(ref_tmp)
+        bench_cwd = Path(bench_tmp)
+        for cwd in (ref_cwd, bench_cwd):
+            operand_setup(cwd)
+        assert_same_result(run_system_ln(args, ref_cwd), run_bench_ln(args, bench_cwd))
+        assert tree(bench_cwd) == tree(ref_cwd)
+
+
+# A left-out option is named as not supported, also when an operand is missing, and nothing is created.
+@pytest.mark.parametrize(
+    ("args", "option"),
+    [
+        (["-f", "f", "new"], "-f"),
+        (["-sf", "a", "new"], "-f"),
+        (["--force", "f"], "--force"),
+        (["-b", "f", "new"], "-b"),
+        (["--back=simple", "f", "new"], "--backup"),
+        (["-d", "f", "new"], "-d"),
+        (["--dir", "f", "new"], "--directory"),
+        (["-n", "f", "new"], "-n"),
+        (["-T", "f", "new"], "-T"),
+        (["-i", "f", "new"], "-i"),
+        (["-S", ".bak", "f"], "-S"),
+        (["--target-directory", "d", "f"], "--target-directory"),
+        (["-L", "lf", "new"], "-L"),
+        (["-P", "lf", "new"], "-P"),
+        (["-r", "a", "new"], "-r"),
+        (["-v", "f", "new"], "-v"),
+        (["-f"], "-f"),
+    ],
+)
+def test_unsupported_option(args: list[str], option: str) -> None:
+    # upstream: none - Documents the options that the benchmark leaves out.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        operand_setup(cwd)
+        before = tree(cwd)
+        message = f"ln: option '{option}' is not supported by this benchmark\n".encode()
+        assert run_bench_ln(args, cwd) == (b"", message, 1)
+        assert tree(cwd) == before
 
 
 def test_deferred_ln_upstream_inventory() -> None:

@@ -1,693 +1,264 @@
 include "../Spec/LnSpec.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/LnSchema.dfy"
 
 module LnCore {
-  import Path = LnSpec
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import Schema = LnSchema
-  import Spec = LnSpec
+  import C = IOContract
+  import Errno = Errnos
+  import Utf8 = Utf8Semantics
+  import PathNames
+  import Quote = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened LnSchema
+  import opened LnSpec
 
-  lemma DirectoryProbeMatchesCore(
-    fs: BenchWorld.FileSystem, observations: Spec.ObservationContext, path: BenchWorld.Path,
-    ok: bool, isDir: bool, err: int
-  )
-    requires Spec.DirectoryObservation(fs, observations, path, true, ok, isDir, err)
-    ensures (ok && isDir) == Spec.ObservedDirectory(fs, observations, path, true)
+  // The length of `text` without the slashes at its end.
+  method TrimmedLength(text: string) returns (end: nat)
+    ensures end <= |text|
+    ensures PathNames.SlashesOnly(text[end..])
+    ensures end == 0 || text[end - 1] != '/'
   {
-  }
-
-  lemma StatusImpliesDirectory(
-    fs: BenchWorld.FileSystem, observations: Spec.ObservationContext, path: string,
-    follow: bool, ok: bool, status: BenchWorld.FileStatus, err: int, cursor: nat
-  )
-    requires IOContract.GetFileStatusSpec(observations.times, observations.failures,
-                                          observations.cursor, cursor, fs, path, follow, ok, status, err)
-    ensures Spec.DirectoryObservation(fs, observations, path, follow,
-                                      ok, ok && status.kind == BenchWorld.DirectoryKind, err)
-    ensures cursor == observations.cursor + 1
-  {
-    hide *;
-    reveal IOContract.GetFileStatusSpec(), IOContract.ObservedNativeFileStatusContractFields();
-    reveal Spec.DirectoryObservation(), Spec.ObservedDirectory(), IOContract.ResultErrno();
-    match IOContract.ObservedNativeStatusResultFields(
-        observations.times, observations.failures, observations.cursor, fs, path, follow)
-    case Ok(_) =>
-    case Err(_) =>
-  }
-
-  opaque ghost predicate CoreStepSummary(
-    beforeFs: BenchWorld.FileSystem,
-    afterFs: BenchWorld.FileSystem,
-    now: int,
-    trustedFilesystem: Spec.ObservationContext,
-    source: BenchWorld.Path,
-    destination: BenchWorld.Path,
-    symbolic: bool,
-    diagnostic: BenchWorld.Bytes,
-    success: bool
-  )
-  {
-    if symbolic then
-      exists ok: bool, err: int ::
-        IOContract.CreateSymlinkSpec(
-          beforeFs, now, trustedFilesystem.credentials, trustedFilesystem.failures, afterFs, destination, source, ok, err) &&
-        diagnostic == (if ok then [] else
-                       Spec.CreateSymlinkErrorMessageSpec(destination, source, err)) &&
-        success == ok
-    else
-      exists sourceOk: bool, sourceIsDir: bool, sourceErr: int ::
-        Spec.DirectoryObservation(
-          beforeFs, trustedFilesystem, source, false, sourceOk, sourceIsDir, sourceErr) &&
-        (if !sourceOk then
-           afterFs == beforeFs &&
-           diagnostic == Spec.FailedAccessMessageSpec(source, sourceErr) &&
-           !success
-         else if sourceIsDir then
-           afterFs == beforeFs &&
-           diagnostic == Spec.HardDirectoryMessageSpec(source) &&
-           !success
-         else
-           exists ok: bool, err: int ::
-             IOContract.CreateHardLinkSpec(
-               beforeFs, now, trustedFilesystem.filesystem, afterFs,
-               source, destination, ok, err) &&
-             diagnostic == (if ok then [] else
-                            Spec.CreateHardLinkErrorMessageSpec(source, destination, err)) &&
-             success == ok)
-  }
-
-  opaque ghost predicate CoreBatchSummary(
-    beforeFs: BenchWorld.FileSystem,
-    afterFs: BenchWorld.FileSystem,
-    now: int,
-    trustedFilesystem: Spec.ObservationContext,
-    sources: seq<BenchWorld.Path>,
-    directory: BenchWorld.Path,
-    symbolic: bool,
-    diagnostic: BenchWorld.Bytes,
-    success: bool
-  )
-  {
-    exists states: seq<BenchWorld.FileSystem>,
-      diagnostics: seq<BenchWorld.Bytes>,
-      results: seq<bool>,
-      pieces: seq<BenchWorld.Bytes>,
-      stepResults: seq<bool> ::
-      |states| == |sources| + 1 &&
-      |diagnostics| == |sources| + 1 &&
-      |results| == |sources| + 1 &&
-      |pieces| == |sources| &&
-      |stepResults| == |sources| &&
-      states[0] == beforeFs &&
-      states[|sources|] == afterFs &&
-      diagnostics[0] == [] &&
-      diagnostics[|sources|] == diagnostic &&
-      results[0] &&
-      results[|sources|] == success &&
-      (forall i: nat :: i < |sources| ==>
-                          CoreStepSummary(
-                            states[i], states[i + 1], now, Spec.AtCursor(trustedFilesystem, trustedFilesystem.cursor + (if symbolic then 0 else i)),
-                            sources[i], Spec.InDirectory(directory, sources[i]), symbolic,
-                            pieces[i], stepResults[i]) &&
-                          diagnostics[i + 1] == diagnostics[i] + pieces[i] &&
-                          results[i + 1] == (results[i] && stepResults[i]))
-  }
-
-  lemma AppendAssociative<T>(left: seq<T>, middle: seq<T>, right: seq<T>)
-    ensures (left + middle) + right == left + (middle + right)
-  {
-  }
-
-  opaque twostate predicate PreparedSummary(raw: Schema.LnCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion, io.credentialsRegion
-  {
-    var cmd := Schema.Command(raw);
-    io.statusCursor() == old(io.statusCursor()) + Spec.StatusReadCount(cmd, old(io.fs()), old(Spec.Context(io))) &&
-    (if cmd.mode == Schema.ModeHelp then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] + Spec.HelpTextSpec() &&
-       plannedStderr == [] && exit == 0
-     else if cmd.mode == Schema.ModeVersion then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] + Spec.VersionTextSpec() &&
-       plannedStderr == [] && exit == 0
-     else if |cmd.operands| == 0 then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] &&
-       plannedStderr == [] + Spec.MissingOperandMessageSpec() && exit == 1
-     else if |cmd.operands| > 2 then
-       var target := cmd.operands[|cmd.operands| - 1];
-       plannedStdout == [] &&
-       (exists targetOk: bool, targetIsDir: bool, targetErr: int ::
-          Spec.DirectoryObservation(
-            old(io.fs()), old(Spec.Context(io)), target, true, targetOk, targetIsDir, targetErr) &&
-          (if !(targetOk && targetIsDir) then
-             io.fs() == old(io.fs()) &&
-             plannedStderr == [] +
-             Spec.TargetDirectoryErrorMessageSpec(target, if targetOk then 20 else targetErr) &&
-             exit == 1
-           else
-             exists diagnostic: BenchWorld.Bytes, success: bool
-               {:trigger CoreBatchSummary(old(io.fs()), io.fs(), old(io.now()), Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + 1), cmd.operands[..|cmd.operands| - 1],
-                                          target, cmd.symbolic, diagnostic, success)} ::
-               CoreBatchSummary(
-                 old(io.fs()), io.fs(), old(io.now()), Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + 1),
-                 cmd.operands[..|cmd.operands| - 1], target, cmd.symbolic,
-                 diagnostic, success) &&
-               plannedStderr == [] + diagnostic &&
-               exit == (if success then 0 else 1)))
-     else
-       var source := cmd.operands[0];
-       var destination := Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), cmd.operands);
-       plannedStdout == [] &&
-       (exists diagnostic: BenchWorld.Bytes, success: bool
-          {:trigger CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                                    Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands)), source, destination, cmd.symbolic,
-                                    diagnostic, success)} ::
-          CoreStepSummary(
-            old(io.fs()), io.fs(), old(io.now()), Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands)),
-            source, destination, cmd.symbolic, diagnostic, success) &&
-          plannedStderr == [] + diagnostic &&
-          exit == (if success then 0 else 1)))
-  }
-
-  opaque twostate predicate CoreSummary(raw: Schema.LnCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion, io.credentialsRegion, io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit, output, diagnostics) &&
-      Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                          io.trustedStreams(), output, diagnostics, normalExit, exit)
-  }
-
-  twostate lemma SinglePreparedWitness(raw: Schema.LnCmdRaw, io: BenchIO.IO,
-                                       exit: int, output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                                       success: bool)
-    requires Schema.Command(raw).mode == Schema.ModeRun
-    requires 1 <= |Schema.Command(raw).operands| <= 2
-    requires io.statusCursor() == old(io.statusCursor()) +
-                                  Spec.StatusReadCount(Schema.Command(raw), old(io.fs()), old(Spec.Context(io)))
-    requires output == []
-    requires exit == (if success then 0 else 1)
-    requires CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                             Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) +
-                                           Spec.DestinationReadCount(Schema.Command(raw).operands)),
-                             Schema.Command(raw).operands[0],
-                             Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), Schema.Command(raw).operands),
-                             Schema.Command(raw).symbolic, diagnostics, success)
-    ensures PreparedSummary(raw, io, exit, output, diagnostics)
-  {
-    hide *;
-    reveal PreparedSummary();
-    var cmd := Schema.Command(raw);
-    var source := cmd.operands[0];
-    var destination := Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), cmd.operands);
-    var context := Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) +
-                                 Spec.DestinationReadCount(cmd.operands));
-    assert CoreStepSummary(old(io.fs()), io.fs(), old(io.now()), context,
-                           source, destination, cmd.symbolic, diagnostics, success);
-    assert exists diagnostic: BenchWorld.Bytes, result: bool ::
-        diagnostic == diagnostics && result == success &&
-        CoreStepSummary(old(io.fs()), io.fs(), old(io.now()), context,
-                        source, destination, cmd.symbolic, diagnostic, result) &&
-        diagnostics == [] + diagnostic && exit == (if result then 0 else 1);
-    assert exists diagnostic: BenchWorld.Bytes, result: bool
-        {:trigger CoreStepSummary(old(io.fs()), io.fs(), old(io.now()), context,
-                                  source, destination, cmd.symbolic, diagnostic, result)} ::
-        CoreStepSummary(old(io.fs()), io.fs(), old(io.now()), context,
-                        source, destination, cmd.symbolic, diagnostic, result) &&
-        diagnostics == [] + diagnostic && exit == (if result then 0 else 1);
-  }
-
-  lemma CoreBatchWitness(
-    beforeFs: BenchWorld.FileSystem, afterFs: BenchWorld.FileSystem, now: int,
-    provider: Spec.ObservationContext,
-    sources: seq<string>, target: string, symbolic: bool, diagnostic: BenchWorld.Bytes, success: bool,
-    states: seq<BenchWorld.FileSystem>, diagnostics: seq<BenchWorld.Bytes>, results: seq<bool>,
-    pieces: seq<BenchWorld.Bytes>, stepResults: seq<bool>
-  )
-    requires |states| == |sources| + 1 && |diagnostics| == |sources| + 1 && |results| == |sources| + 1
-    requires |pieces| == |sources| && |stepResults| == |sources|
-    requires states[0] == beforeFs && states[|sources|] == afterFs
-    requires diagnostics[0] == [] && diagnostics[|sources|] == diagnostic
-    requires results[0] && results[|sources|] == success
-    requires forall j: nat | j < |sources| ::
-               CoreStepSummary(states[j], states[j + 1], now, Spec.AtCursor(provider, provider.cursor + (if symbolic then 0 else j)), sources[j],
-                               Spec.InDirectory(target, sources[j]), symbolic, pieces[j], stepResults[j]) &&
-               diagnostics[j + 1] == diagnostics[j] + pieces[j] &&
-               results[j + 1] == (results[j] && stepResults[j])
-    ensures CoreBatchSummary(beforeFs, afterFs, now, provider, sources, target, symbolic, diagnostic, success)
-  {
-    hide *;
-    reveal CoreBatchSummary();
-  }
-
-  method FailedAccessMessageCore(source: BenchWorld.Path, err: int, io: BenchIO.IO) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.FailedAccessMessageSpec(source, err)
-  {
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Path.FailedAccessMessageText(source, err, reason);
-  }
-
-  method CreateHardLinkErrorMessageCore(source: BenchWorld.Path, linkName: BenchWorld.Path, err: int, io: BenchIO.IO) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.CreateHardLinkErrorMessageSpec(source, linkName, err)
-  {
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Path.CreateHardLinkErrorMessageText(source, linkName, err, reason);
-  }
-
-  method CreateSymlinkErrorMessageCore(linkName: BenchWorld.Path, source: BenchWorld.Path, err: int, io: BenchIO.IO) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.CreateSymlinkErrorMessageSpec(linkName, source, err)
-  {
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Path.CreateSymlinkErrorMessageText(linkName, source, err, reason);
-  }
-
-  method TargetDirectoryErrorMessageCore(target: BenchWorld.Path, err: int, io: BenchIO.IO) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.TargetDirectoryErrorMessageSpec(target, err)
-  {
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Path.TargetDirectoryErrorMessageText(target, err, reason);
-  }
-
-  method {:isolate_assertions} RunBatch(
-    sources: seq<string>, target: string, symbolic: bool, io: BenchIO.IO
-  ) returns (diagnostic: BenchWorld.Bytes, allOk: bool)
-    modifies io.fsRegion, io.statusObservationsRegion
-    ensures CoreBatchSummary(
-              old(io.fs()), io.fs(), old(io.now()), old(Spec.Context(io)),
-              sources, target, symbolic, diagnostic, allOk)
-    ensures io.statusCursor() == old(io.statusCursor()) + (if symbolic then 0 else |sources|)
-  {
-    hide *;
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    ghost var preTrusted := Spec.Context(io);
-    ghost var states := [io.fs()];
-    ghost var diagnostics: seq<BenchWorld.Bytes> := [[]];
-    ghost var results := [true];
-    ghost var pieces: seq<BenchWorld.Bytes> := [];
-    ghost var stepResults: seq<bool> := [];
-    diagnostic := [];
-    allOk := true;
-    var i := 0;
-    while i < |sources|
-      invariant 0 <= i <= |sources|
-      invariant io.statusCursor() == preTrusted.cursor + (if symbolic then 0 else i)
-      invariant |states| == i + 1 && states[0] == preFs && states[i] == io.fs()
-      invariant |diagnostics| == i + 1 && diagnostics[0] == []
-      invariant diagnostics[i] == diagnostic
-      invariant |results| == i + 1 && results[0] && results[i] == allOk
-      invariant |pieces| == i && |stepResults| == i
-      invariant forall j: nat :: j < i ==>
-                                   CoreStepSummary(
-                                     states[j], states[j + 1], preNow, Spec.AtCursor(preTrusted, preTrusted.cursor + (if symbolic then 0 else j)),
-                                     sources[j], Spec.InDirectory(target, sources[j]), symbolic,
-                                     pieces[j], stepResults[j]) &&
-                                   diagnostics[j + 1] == diagnostics[j] + pieces[j] &&
-                                   results[j + 1] == (results[j] && stepResults[j])
-      decreases |sources| - i
+    end := |text|;
+    while end > 0 && text[end - 1] == '/'
+      invariant end <= |text|
+      invariant PathNames.SlashesOnly(text[end..])
     {
-      var source := sources[i];
-      var destination := Path.InDirectory(target, source);
-      assert destination == Spec.InDirectory(target, source) by {
-        reveal Path.InDirectory();
-      }
-      ghost var beforeStepFs := io.fs();
-      ghost var beforeStepContext := Spec.Context(io);
-      assert beforeStepContext == Spec.AtCursor(preTrusted, preTrusted.cursor + (if symbolic then 0 else i));
-      var piece: BenchWorld.Bytes := [];
-      var stepOk := false;
-      if symbolic {
-        var createSymlinkResult := io.CreateSymlink(destination, source);
-        var ok := createSymlinkResult.Ok?;
-        var err := IOContract.ResultErrno(createSymlinkResult);
-        stepOk := ok;
-        if !ok {
-          piece := CreateSymlinkErrorMessageCore(destination, source, err, io);
-        }
-        assert CoreStepSummary(
-            beforeStepFs, io.fs(), preNow, beforeStepContext,
-            source, destination, symbolic, piece, stepOk) by {
-          hide *;
-          reveal CoreStepSummary();
-        }
-      } else {
-        var getFileStatusResult := io.GetFileStatus(source, false);
-        var sourceOk := getFileStatusResult.Ok?;
-        var sourceStatus := IOContract.ResultValue(getFileStatusResult, BenchWorld.DEFAULT_FILE_STATUS);
-        var sourceErr := IOContract.ResultErrno(getFileStatusResult);
-        var sourceIsDir := sourceOk && sourceStatus.kind == BenchWorld.DirectoryKind;
-        StatusImpliesDirectory(beforeStepFs, beforeStepContext, source, false,
-                               sourceOk, sourceStatus, sourceErr, io.statusCursor());
-        if !sourceOk {
-          piece := FailedAccessMessageCore(source, sourceErr, io);
-        } else if sourceIsDir {
-          piece := Path.HardDirectoryMessageSpec(source);
-        } else {
-          var createHardLinkResult := io.CreateHardLink(source, destination);
-          var ok := createHardLinkResult.Ok?;
-          var err := IOContract.ResultErrno(createHardLinkResult);
-          stepOk := ok;
-          if !ok {
-            piece := CreateHardLinkErrorMessageCore(source, destination, err, io);
-          }
-          assert IOContract.CreateHardLinkSpec(
-              beforeStepFs, preNow, preTrusted.filesystem,
-              io.fs(), source, destination, ok, err) by {
-            hide *;
-            reveal IOContract.ResultErrno();
-          }
-        }
-        assert Spec.DirectoryObservation(
-            beforeStepFs, beforeStepContext, source, false, sourceOk, sourceIsDir, sourceErr);
-        assert CoreStepSummary(
-            beforeStepFs, io.fs(), preNow, beforeStepContext,
-            source, destination, symbolic, piece, stepOk) by {
-          hide *;
-          reveal CoreStepSummary();
-        }
-      }
-      ghost var previousStates := states;
-      ghost var previousDiagnostics := diagnostics;
-      ghost var previousResults := results;
-      ghost var previousPieces := pieces;
-      ghost var previousSteps := stepResults;
-      states := states + [io.fs()];
-      diagnostics := diagnostics + [diagnostics[i] + piece];
-      results := results + [results[i] && stepOk];
-      pieces := pieces + [piece];
-      stepResults := stepResults + [stepOk];
-      diagnostic := diagnostic + piece;
-      allOk := allOk && stepOk;
-      assert forall j: nat :: j < i + 1 ==>
-                                CoreStepSummary(
-                                  states[j], states[j + 1], preNow, Spec.AtCursor(preTrusted, preTrusted.cursor + (if symbolic then 0 else j)),
-                                  sources[j], Spec.InDirectory(target, sources[j]), symbolic,
-                                  pieces[j], stepResults[j]) &&
-                                diagnostics[j + 1] == diagnostics[j] + pieces[j] &&
-                                results[j + 1] == (results[j] && stepResults[j]) by {
-        hide *;
-        forall j: nat | j < i + 1
-          ensures
-            CoreStepSummary(
-              states[j], states[j + 1], preNow, Spec.AtCursor(preTrusted, preTrusted.cursor + (if symbolic then 0 else j)),
-              sources[j], Spec.InDirectory(target, sources[j]), symbolic,
-              pieces[j], stepResults[j]) &&
-            diagnostics[j + 1] == diagnostics[j] + pieces[j] &&
-            results[j + 1] == (results[j] && stepResults[j])
-        {
-          if j < i {
-            assert states[j] == previousStates[j] && states[j + 1] == previousStates[j + 1];
-            assert diagnostics[j] == previousDiagnostics[j] && diagnostics[j + 1] == previousDiagnostics[j + 1];
-            assert results[j] == previousResults[j] && results[j + 1] == previousResults[j + 1];
-            assert pieces[j] == previousPieces[j] && stepResults[j] == previousSteps[j];
-          } else {
-            assert j == i;
-            assert states[j] == beforeStepFs && states[j + 1] == io.fs();
-          }
-        }
-      }
-      i := i + 1;
+      end := end - 1;
     }
-    CoreBatchWitness(preFs, io.fs(), preNow, preTrusted, sources, target, symbolic,
-                     diagnostic, allOk, states, diagnostics, results, pieces, stepResults);
   }
 
-  method {:isolate_assertions} Prepare(raw: Schema.LnCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    modifies io.fsRegion, io.statusObservationsRegion
-    ensures PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
+  method BaseOf(source: string) returns (base: string)
+    ensures LinkBase(source, base)
   {
-    label PrepareStart:
+    var end := TrimmedLength(source);
+    if end == 0 {
+      assert source[end..] == source;
+      return "";
+    }
+    var start: nat := end - 1;
+    while start > 0 && source[start - 1] != '/'
+      invariant start < end
+      invariant '/' !in source[start..end]
+    {
+      start := start - 1;
+    }
+    base := source[start..end];
+    assert !PathNames.SlashesOnly(source);
+    assert source == source[..start] + base + source[end..];
+    assert PathNames.LastComponentSplit(source, source[..start], base, source[end..]);
+  }
+
+  method PrefixOf(directory: string) returns (prefix: string)
+    ensures DirectoryPrefix(directory, prefix)
+  {
+    var end := TrimmedLength(directory);
+    if end == 0 {
+      assert directory[end..] == directory;
+      return directory;
+    }
+    assert !PathNames.SlashesOnly(directory);
+    assert PathNames.WithoutTrailingSlashes(directory, directory[..end]);
+    prefix := directory[..end] + "/";
+  }
+
+  method SystemCall(symbolic: bool, source: Path, name: Path, io: BenchIO.IO) returns (err: int, ghost call: Creation)
+    modifies io.fsRegion
+    ensures call == Creation(old(io.fs()), io.fs(), err, [])
+    ensures SystemLink(symbolic, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                       old(io.trustedNativeFailures()), source, name, call)
+  {
+    ghost var before := io.fs();
+    var result: IOResult<Unit>;
+    if symbolic {
+      result := io.CreateSymlink(name, source);
+    } else {
+      result := io.CreateHardLink(source, name, false);
+    }
+    err := C.ResultErrno(result);
+    assert result.Ok? <==> err == 0;
+    call := Creation(before, io.fs(), err, []);
+  }
+
+  method Diagnose(symbolic: bool, source: Path, name: Path, err: int, ghost call: Creation, io: BenchIO.IO)
+    returns (note: Bytes)
+    requires call.after == io.fs() && call.err == err
+    ensures Diagnosed(symbolic, io.trustedNativeFailures(), source, name, call.(note := note))
+  {
+    if err == 0 {
+      return [];
+    }
+    var reason := io.GetCLocaleErrnoText(err);
+    if symbolic {
+      return SymlinkText(name, source, err, reason);
+    }
+    var status := io.IsDirectory(source, false);
+    if status.Err? {
+      var statReason := io.GetCLocaleErrnoText(C.ResultErrno(status));
+      note := AccessText(Quote.SpecQuoteAfBytes(Utf8.Encode(source)), statReason);
+    } else if status.v {
+      note := DirectoryLinkText(Quote.SpecQuoteFBytes(Utf8.Encode(source)));
+    } else {
+      note := HardLinkText(name, source, err, reason);
+    }
+    assert C.IsDirectorySpec(call.after, io.trustedNativeFailures(), source, false, status.Ok?,
+                             C.ResultValue(status, false), C.ResultErrno(status));
+  }
+
+  method LinkInsideCore(symbolic: bool, directory: Path, source: Path, io: BenchIO.IO)
+    returns (note: Bytes, ghost call: Creation)
+    modifies io.fsRegion
+    ensures call.before == old(io.fs()) && call.after == io.fs() && call.note == note
+    ensures LinkInside(symbolic, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                       old(io.trustedNativeFailures()), directory, source, call)
+  {
+    var base := BaseOf(source);
+    var prefix := PrefixOf(directory);
+    var name := prefix + base;
+    var err := Errno.ENOENT;
+    if base == "" {
+      call := Creation(io.fs(), io.fs(), err, []);
+    } else {
+      err, call := SystemCall(symbolic, source, name, io);
+    }
+    note := Diagnose(symbolic, source, name, err, call, io);
+    call := call.(note := note);
+  }
+
+  method LinkAsCore(symbolic: bool, source: Path, name: Path, io: BenchIO.IO)
+    returns (note: Bytes, ghost call: Creation)
+    modifies io.fsRegion
+    ensures call.after == io.fs() && call.note == note
+    ensures LinkAs(symbolic, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                   old(io.trustedNativeFailures()), old(io.fs()), source, name, call)
+  {
+    var err, first := SystemCall(symbolic, source, name, io);
+    var inside := false;
+    if err == Errno.EEXIST || err == Errno.ENOTDIR || err == Errno.EINVAL {
+      var status := io.IsDirectory(name, true);
+      inside := status.Ok? && status.v;
+      assert C.IsDirectorySpec(first.after, io.trustedNativeFailures(), name, true, status.Ok?,
+                               C.ResultValue(status, false), C.ResultErrno(status));
+    }
+    assert LinksInto(first.after, io.trustedNativeFailures(), name, err, inside);
+    if inside {
+      note, call := LinkInsideCore(symbolic, name, source, io);
+    } else {
+      note := Diagnose(symbolic, source, name, err, first, io);
+      call := first.(note := note);
+    }
+  }
+
+  method LinkAll(symbolic: bool, directory: Path, sources: seq<Path>, io: BenchIO.IO)
+    returns (report: Report, ghost calls: seq<Creation>)
+    requires sources != []
+    modifies io.fsRegion
+    ensures |calls| == |sources| && calls[0].before == old(io.fs()) && calls[|calls| - 1].after == io.fs()
+    ensures forall k | 0 < k < |calls| :: calls[k].before == calls[k - 1].after
+    ensures forall k | 0 <= k < |calls| ::
+              LinkInside(symbolic, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                         old(io.trustedNativeFailures()), directory, sources[k], calls[k])
+    ensures report == RunReport(calls)
+  {
     hide *;
-    reveal PreparedSummary();
-    plannedStdout := [];
-    plannedStderr := [];
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    ghost var preTrusted := Spec.Context(io);
-    ghost var preStdout := (plannedStdout);
-    ghost var preStderr := (plannedStderr);
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp {
-      plannedStdout := plannedStdout + (Spec.HelpTextSpec());
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-        hide *;
-        reveal PreparedSummary(), Spec.StatusReadCount(), Spec.DirectoryObservation(), Spec.ObservedDirectory();
+    var parts: seq<Part> := [];
+    var status := 0;
+    calls := [];
+    for i := 0 to |sources|
+      invariant |calls| == i && |parts| == i
+      invariant i == 0 ==> io.fs() == old(io.fs())
+      invariant i > 0 ==> calls[0].before == old(io.fs()) && calls[i - 1].after == io.fs()
+      invariant forall k | 0 < k < i :: calls[k].before == calls[k - 1].after
+      invariant forall k | 0 <= k < i ::
+          LinkInside(symbolic, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                     old(io.trustedNativeFailures()), directory, sources[k], calls[k])
+      invariant forall k | 0 <= k < i :: parts[k] == Diag(calls[k].note)
+      invariant status == if forall k | 0 <= k < i :: calls[k].note == [] then 0 else 1
+    {
+      var note, call := LinkInsideCore(symbolic, directory, sources[i], io);
+      ghost var previous := calls;
+      calls := calls + [call];
+      assert forall k | 0 <= k < i :: calls[k] == previous[k];
+      parts := parts + [Diag(note)];
+      if note != [] {
+        status := 1;
       }
-      return;
     }
-    if cmd.mode == Schema.ModeVersion {
-      plannedStdout := plannedStdout + (Spec.VersionTextSpec());
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-        hide *;
-        reveal PreparedSummary(), Spec.StatusReadCount();
+    report := Report(parts, status);
+    reveal RunReport();
+  }
+
+  method Prepare(raw: LnCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide HelpText, VersionText;
+    match raw.mode
+    case ModeHelp => return Printed(HelpText(), 0);
+    case ModeVersion => return Printed(VersionText(), 0);
+    case ModeRun =>
+      var operands := raw.operands;
+      if operands == [] {
+        return Rejected(MissingOperandText(), 1);
       }
-      return;
-    }
-    if |cmd.operands| == 0 {
-      plannedStderr := plannedStderr + (Spec.MissingOperandMessageSpec());
-      exit := 1;
-      assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-        hide *;
-        reveal PreparedSummary(), Spec.StatusReadCount();
-      }
-      return;
-    }
-    if |cmd.operands| > 2 {
-      var target := cmd.operands[|cmd.operands| - 1];
-      var getFileStatusResult2 := io.GetFileStatus(target, true);
-      var targetOk := getFileStatusResult2.Ok?;
-      var targetStatus := IOContract.ResultValue(getFileStatusResult2, BenchWorld.DEFAULT_FILE_STATUS);
-      var targetErr := IOContract.ResultErrno(getFileStatusResult2);
-      var targetIsDir := targetOk && targetStatus.kind == BenchWorld.DirectoryKind;
-      StatusImpliesDirectory(preFs, preTrusted, target, true,
-                             targetOk, targetStatus, targetErr, io.statusCursor());
-      if !(targetOk && targetIsDir) {
-        var message := TargetDirectoryErrorMessageCore(target, if targetOk then 20 else targetErr, io);
-        plannedStderr := plannedStderr + message;
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-          hide *;
-          reveal PreparedSummary(), Spec.StatusReadCount(), Spec.DirectoryObservation(), Spec.ObservedDirectory();
-        }
+      if |operands| == 2 {
+        var note, call := LinkAsCore(raw.symbolic, operands[0], operands[1], io);
+        report := Report([Diag(note)], if note == [] then 0 else 1);
+        assert [call][0] == call;
+        assert RunReport([call]).parts == [Diag(note)];
+        assert Links(raw, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                     old(io.trustedNativeFailures()), old(io.fs()), io.fs(), [call]);
         return;
       }
-      var sources := cmd.operands[..|cmd.operands| - 1];
-      ghost var batchContext := Spec.Context(io);
-      assert batchContext == Spec.AtCursor(preTrusted, preTrusted.cursor + 1);
-      var diagnostic, allOk := RunBatch(sources, target, cmd.symbolic, io);
-      plannedStderr := plannedStderr + diagnostic;
-      exit := if allOk then 0 else 1;
-      assert (plannedStdout) == preStdout;
-      assert preTrusted == old(Spec.Context(io));
-      assert batchContext == Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + 1);
-      assert io.statusCursor() == old(io.statusCursor()) + Spec.StatusReadCount(cmd, preFs, preTrusted) by {
-        hide *;
-        reveal Spec.StatusReadCount(), Spec.DirectoryObservation(), Spec.ObservedDirectory();
+      var directory := ".";
+      var sources := operands;
+      if |operands| >= 3 {
+        directory := operands[|operands| - 1];
+        var status := io.IsDirectory(directory, true);
+        assert C.IsDirectorySpec(old(io.fs()), old(io.trustedNativeFailures()), directory, true, status.Ok?,
+                                 C.ResultValue(status, false), C.ResultErrno(status));
+        if status.Err? || !status.v {
+          var reason := io.GetCLocaleErrnoText(if status.Ok? then Errno.ENOTDIR else C.ResultErrno(status));
+          return Rejected(TargetText(Quote.SpecQuoteAfBytes(Utf8.Encode(directory)), reason), 1);
+        }
+        sources := operands[..|operands| - 1];
       }
-      assert PreparedSummary(raw, io, exit, plannedStdout, plannedStderr) by {
-        hide *;
-        reveal PreparedSummary(), Spec.StatusReadCount(), Spec.DirectoryObservation(), Spec.ObservedDirectory();
-      }
-      return;
-    }
-
-    var source := cmd.operands[0];
-    var destination: string;
-    var dirOk := false;
-    var dirIsDir := false;
-    var dirErr := 0;
-    if |cmd.operands| == 1 {
-      destination := Path.InDirectory(".", source);
-    } else if source == "" {
-      destination := cmd.operands[1];
-    } else {
-      var status: BenchWorld.FileStatus;
-      var getFileStatusResult3 := io.GetFileStatus(cmd.operands[1], true);
-      dirOk := getFileStatusResult3.Ok?;
-      status := IOContract.ResultValue(getFileStatusResult3, BenchWorld.DEFAULT_FILE_STATUS);
-      dirErr := IOContract.ResultErrno(getFileStatusResult3);
-      dirIsDir := dirOk && status.kind == BenchWorld.DirectoryKind;
-      StatusImpliesDirectory(preFs, preTrusted, cmd.operands[1], true,
-                             dirOk, status, dirErr, io.statusCursor());
-      DirectoryProbeMatchesCore(preFs, preTrusted, cmd.operands[1], dirOk, dirIsDir, dirErr);
-      destination := if dirOk && dirIsDir then
-        Path.InDirectory(cmd.operands[1], source) else cmd.operands[1];
-    }
-    assert destination == Spec.LinkDestination(preFs, preTrusted, cmd.operands) by {
-      reveal Spec.LinkDestination(), Path.InDirectory();
-    }
-
-    ghost var stepContext := Spec.Context(io);
-    assert stepContext == Spec.AtCursor(preTrusted, preTrusted.cursor + Spec.DestinationReadCount(cmd.operands)) by {
-      reveal Spec.DestinationReadCount();
-    }
-    if cmd.symbolic {
-      var createSymlinkResult2 := io.CreateSymlink(destination, source);
-      var ok := createSymlinkResult2.Ok?;
-      var err := IOContract.ResultErrno(createSymlinkResult2);
-      var diagnostic: BenchWorld.Bytes := [];
-      if ok {
-        exit := 0;
-      } else {
-        diagnostic := CreateSymlinkErrorMessageCore(destination, source, err, io);
-        plannedStderr := plannedStderr + (diagnostic);
-        exit := 1;
-      }
-      assert IOContract.CreateSymlinkSpec(
-          preFs, preNow, stepContext.credentials, stepContext.failures, io.fs(), destination, source, ok, err) by {
-        hide *;
-        reveal IOContract.CreateSymlinkSpec();
-      }
-      assert (plannedStdout) == preStdout;
-      assert CoreStepSummary(
-          preFs, io.fs(), preNow, stepContext, source, destination,
-          cmd.symbolic, diagnostic, ok) by {
-        hide *;
-        reveal CoreStepSummary();
-      }
-      assert (plannedStderr) == preStderr + diagnostic;
-      assert preTrusted == old(Spec.Context(io));
-      assert stepContext == Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands));
-      assert destination == Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), cmd.operands);
-      assert CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                             Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands)),
-                             source, destination, cmd.symbolic, diagnostic, ok);
-      assert io.statusCursor() == old(io.statusCursor()) + Spec.StatusReadCount(cmd, preFs, preTrusted) by {
-        hide *;
-        reveal Spec.StatusReadCount(), Spec.DestinationReadCount();
-      }
-      assert plannedStderr == diagnostic;
-      assert cmd == Schema.Command(raw);
-      assert source == Schema.Command(raw).operands[0];
-      assert destination == Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), Schema.Command(raw).operands);
-      assert CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                             Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(Schema.Command(raw).operands)),
-                             Schema.Command(raw).operands[0],
-                             Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), Schema.Command(raw).operands),
-                             Schema.Command(raw).symbolic, plannedStderr, ok);
-      SinglePreparedWitness@PrepareStart(raw, io, exit, plannedStdout, plannedStderr, ok);
-      return;
-    }
-
-    var diagnostic: BenchWorld.Bytes := [];
-    var success := false;
-    var getFileStatusResult4 := io.GetFileStatus(source, false);
-    var sourceOk := getFileStatusResult4.Ok?;
-    var sourceStatus := IOContract.ResultValue(getFileStatusResult4, BenchWorld.DEFAULT_FILE_STATUS);
-    var sourceErr := IOContract.ResultErrno(getFileStatusResult4);
-    var sourceIsDir := sourceOk && sourceStatus.kind == BenchWorld.DirectoryKind;
-    StatusImpliesDirectory(preFs, stepContext, source, false,
-                           sourceOk, sourceStatus, sourceErr, io.statusCursor());
-    if !sourceOk {
-      diagnostic := FailedAccessMessageCore(source, sourceErr, io);
-      plannedStderr := plannedStderr + (diagnostic);
-      exit := 1;
-    } else if sourceIsDir {
-      diagnostic := Path.HardDirectoryMessageSpec(source);
-      plannedStderr := plannedStderr + (diagnostic);
-      exit := 1;
-    } else {
-      var createHardLinkResult2 := io.CreateHardLink(source, destination);
-      var ok := createHardLinkResult2.Ok?;
-      var err := IOContract.ResultErrno(createHardLinkResult2);
-      assert IOContract.CreateHardLinkSpec(
-          preFs, preNow, preTrusted.filesystem, io.fs(), source, destination, ok, err) by {
-        hide *;
-        reveal IOContract.ResultErrno();
-      }
-      success := ok;
-      if ok {
-        exit := 0;
-      } else {
-        diagnostic := CreateHardLinkErrorMessageCore(source, destination, err, io);
-        plannedStderr := plannedStderr + (diagnostic);
-        exit := 1;
-      }
-    }
-    assert Spec.DirectoryObservation(
-        preFs, stepContext, source, false, sourceOk, sourceIsDir, sourceErr);
-    assert (plannedStdout) == preStdout;
-    assert CoreStepSummary(
-        preFs, io.fs(), preNow, stepContext, source, destination,
-        cmd.symbolic, diagnostic, success) by {
-      hide *;
-      reveal CoreStepSummary();
-    }
-    assert (plannedStderr) == preStderr + diagnostic;
-    assert preTrusted == old(Spec.Context(io));
-    assert stepContext == Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands));
-    assert destination == Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), cmd.operands);
-    assert plannedStderr == diagnostic;
-    assert cmd == Schema.Command(raw);
-    assert source == Schema.Command(raw).operands[0];
-    assert destination == Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), Schema.Command(raw).operands);
-    assert CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                           Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(cmd.operands)),
-                           source, destination, cmd.symbolic, diagnostic, success);
-    assert io.statusCursor() == old(io.statusCursor()) + Spec.StatusReadCount(cmd, preFs, preTrusted) by {
-      hide *;
-      reveal Spec.StatusReadCount(), Spec.DestinationReadCount();
-    }
-    assert CoreStepSummary(old(io.fs()), io.fs(), old(io.now()),
-                           Spec.AtCursor(old(Spec.Context(io)), old(io.statusCursor()) + Spec.DestinationReadCount(Schema.Command(raw).operands)),
-                           Schema.Command(raw).operands[0],
-                           Spec.LinkDestination(old(io.fs()), old(Spec.Context(io)), Schema.Command(raw).operands),
-                           Schema.Command(raw).symbolic, plannedStderr, success);
-    SinglePreparedWitness@PrepareStart(raw, io, exit, plannedStdout, plannedStderr, success);
+      ghost var calls;
+      report, calls := LinkAll(raw.symbolic, directory, sources, io);
+      assert Links(raw, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()),
+                   old(io.trustedNativeFailures()), old(io.fs()), io.fs(), calls);
   }
 
-
-  method Flush(output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-               normalExit: int, io: BenchIO.IO) returns (exit: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var committed: nat := 0;
-    var outErr := 0;
-    if |output| != 0 {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
       var result := io.WriteStdout(output);
-      committed := StreamContract.WriteResultCommitted(result);
-      outErr := StreamContract.ResultErrno(result);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var finalDiagnostics := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostics := diagnostics + Path.WriteErrorText(reason);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert finalDiagnostics == diagnostics + (if outErr == 0 then []
-                                              else Spec.WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errCommitted: nat := 0;
-    var errErr := 0;
-    if |finalDiagnostics| != 0 {
-      var result := io.WriteStderr(finalDiagnostics);
-      errCommitted := StreamContract.WriteResultCommitted(result);
-      errErr := StreamContract.ResultErrno(result);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            finalDiagnostics, errCommitted, errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-    assert Spec.EmissionOutcomeFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                      io.trustedStreams(), output, diagnostics, normalExit, exit, committed, outErr, errCommitted, errErr);
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.LnCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
-    ensures CoreSummary(raw, io, exit)
+  method RunCore(raw: LnCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    reveal CoreSummary();
-    var normalExit, output, diagnostics := Prepare(raw, io);
-    exit := Flush(output, diagnostics, normalExit, io);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

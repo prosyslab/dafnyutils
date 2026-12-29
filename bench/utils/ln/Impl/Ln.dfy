@@ -1,62 +1,43 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/LnSchema.dfy"
+include "../../../core/CliSupport.dfy"
+include "../Spec/LnSpec.dfy"
 include "LnCore.dfy"
 include "../Proof/LnProof.dfy"
-include "../Spec/LnSpec.dfy"
 
 module Ln {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, LnBenchmarkItem._ctor, LnBenchmarkItem.Name, LnBenchmarkItem.Schema, LnBenchmarkItem.Decode, LnBenchmarkItem.RunCore
+    reveals LnBenchmarkItem
+
   import BenchIO
-  import LP = LnProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import LnSchema
+  import CliTypes
+  import S = LnSchema
   import Core = LnCore
-  import LS = LnSpec
+  import Spec = LnSpec
+  import Proof = LnProof
 
-  class {:termination false} LnBenchmarkItem extends BenchItem.BenchmarkItemTwostate<LnSchema.LnCmdRaw> {
-    constructor()
-    {
-    }
+  class LnBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.LnCmdRaw> {
+    constructor() {}
 
-    method Name() returns (name: string)
-    {
+    method Name() returns (name: string) {
       name := "ln";
     }
 
-    method Schema() returns (schema: CliTypes.CliSchema)
-    {
-      schema := LnSchema.Schema();
+    method Schema() returns (schema: CliTypes.CliSchema) {
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := LnSchema.ParserConfig();
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.LnCmdRaw) {
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: LnSchema.LnCmdRaw)
+    method RunCore(raw: S.LnCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.fsRegion, io.stdoutRegion, io.stderrRegion
+      ensures Spec.Spec(raw, io, exit)
     {
-      raw := LnSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := LnSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<LnSchema.LnCmdRaw>)
-    {
-      plan := LnSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: LnSchema.LnCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
-      ensures LS.Spec(raw, io, exit)
-    {
-      exit := Core.RunCore(raw, io);
-      LP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

@@ -237,14 +237,29 @@ ln -s ../adir/afile yetanotherfile
 
 ## Benchmark scope
 
-Implemented: hard links and symbolic links (`-s`/`--symbolic`) with one source and an implicit
-link name, two operands with a directory destination, or several sources and a final target
-directory operand; `--help` and `--version`. A symbolic link stores the raw `SOURCE` string.
+Implemented: `ln TARGET LINK_NAME`, `ln TARGET` and `ln TARGET... DIRECTORY`, making hard links (to a symbolic link
+itself, as with `-P`) or symbolic links (`-s`/`--symbolic`, which store `TARGET` as typed), with GNU's operand order,
+link names and diagnostics, `--help`, `--version` and `POSIXLY_CORRECT`.
 
-Not implemented:
+Not implemented. A command line that uses one of these options, has no `--help` or `--version` and has no error that
+GNU reports while it reads the options links nothing and ends with status 1 and
+`ln: option '-f' is not supported by this benchmark`, naming the first such option. This holds also without an operand.
 
-- Every other option, including `-f`/`--force`, `-i`/`--interactive`, `-b`/`--backup`,
-  `-S`/`--suffix`, `-L`/`--logical`, `-P`/`--physical`, `-n`/`--no-dereference`,
-  `-r`/`--relative`, `-t`/`--target-directory`, `-T`/`--no-target-directory` and
-  `-v`/`--verbose`. The option parser declares only `-s`, `--symbolic`, `--help` and
-  `--version`.
+- `-f`/`--force`, `-i`/`--interactive`, `-b`, `--backup` and `-S`/`--suffix`: replacing or renaming an existing
+  destination needs GNU's same-file and just-created checks, its replacement through a temporary name, backup names
+  and, for `-i`, a reply read from standard input. The candidate implements none of these.
+- `-d`/`-F`/`--directory`: hard links to directories are not part of this slice; Linux refuses them.
+- `-n`/`--no-dereference` and `-T`/`--no-target-directory`: they change when the last operand is a directory. The
+  candidate has one rule for that operand.
+- `-t`/`--target-directory`: the target-directory form is left out. GNU checks the directory, and a second `-t`,
+  while it reads the options; the benchmark does not, so with a later `--help`, `--version` or option error that one
+  is reported instead of GNU's diagnostic for `-t`.
+- `-L`/`--logical` and `-P`/`--physical`: the choice between linking a symbolic link and its referent is left out.
+  Links are made as with `-P`, GNU's default.
+- `-r`/`--relative`: it needs canonical names of the target and of the link's directory.
+- `-v`/`--verbose`: printing a line for each link is left out.
+
+Other differences:
+
+- A link into a directory is made under the path `DIRECTORY/NAME`. GNU opens the directory first and names only
+  `NAME`, so where that path is 4096 bytes or longer, GNU succeeds and `ln` reports `File name too long`.

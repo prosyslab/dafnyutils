@@ -111,26 +111,22 @@ diagnostic and the exit status. The operation's inode and link-count effects com
 
 ### Implementation
 
-[LnCore.Prepare](../bench/utils/ln/Impl/LnCore.dfy#L424) chooses a link destination:
-the source basename in the current directory for one operand, a direct or
-directory-relative destination for two, and a target directory for a batch.
-Symbolic links store the source text. Hard links first inspect the source without
-following its final symlink and reject directories before creation.
-[RunBatch](../bench/utils/ln/Impl/LnCore.dfy#L280) attempts each source in order and
-accumulates diagnostics and success. The option schema exposes the symbolic-link
-switch and information requests.
+[`Prepare`](../bench/utils/ln/Impl/LnCore.dfy) handles help, version and a missing operand. With two operands,
+`LinkAsCore` first makes the link at the second operand, as GNU does, and links into that operand only if the call
+fails because the name exists, is no directory or is invalid, and the name is a directory or a link to one. With one
+operand, or three or more, `LinkAll` links each source into the directory in order; three or more operands need the
+last one to be a directory. `LinkInsideCore` names a link after the last component of its source (`BaseOf`,
+`PrefixOf`), and `Diagnose` picks the line for a refused call. For a hard link it looks at the source after the
+failure. Symbolic links store the source text.
 
 ### Proof idea
 
-[LnSpec.LinkStepRelation](../bench/utils/ln/Spec/LnSpec.dfy#L342) separates symbolic
-creation from source inspection and hard-link creation.
-[LinkBatchRelation](../bench/utils/ln/Spec/LnSpec.dfy#L382) requires connected filesystem
-states, the basename-derived destination for each source, ordered diagnostic
-pieces, and conjunction of step successes. Status observations also advance at
-the required ordinals, so repeated operands are tied to the right native query.
-[LnProof.BatchStepTraceImpliesSpec](../bench/utils/ln/Proof/LnProof.dfy#L82) translates
-the implementation's step witnesses into this relation. Earlier successful links
-remain part of the final state when a later source fails.
+[`PreparedSpec`](../bench/utils/ln/Spec/LnSpec.dfy) states the run as a sequence of `Creation` values, one for each
+link, with the file system before and after, the errno and the diagnostic. `Links` chooses the form by the number of
+operands, `LinkInside` and `LinkAs` bind each creation to the link contract, and `Diagnosed` to its line. The run
+report has one diagnostic part for each creation and status 1 if any of them is not empty. Core proves these
+relations directly, and [`ReportImpliesSpec`](../bench/utils/ln/Proof/LnProof.dfy) only joins the report with the
+shared [`Emitted`](../bench/core/Emission.dfy).
 
 ## ls
 

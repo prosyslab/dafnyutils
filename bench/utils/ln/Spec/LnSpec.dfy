@@ -1,102 +1,22 @@
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "LnSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/PathNames.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module LnSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
   import BenchIO
-  import IOContract
-  import BenchWorld
-  import Schema = LnSchema
-  import SE = StringEscaping
+  import C = IOContract
+  import Errno = Errnos
+  import CliText
   import Utf8 = Utf8Semantics
+  import PathNames
+  import Quote = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened LnSchema
 
-  datatype ObservationContext = ObservationContext(
-    filesystem: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    failures: (BenchWorld.NativeFailureRequest) -> int,
-    times: BenchWorld.StatusTimeObservations,
-    cursor: nat,
-    credentials: BenchWorld.ProcessCredentials)
-
-  ghost function Context(io: BenchIO.IO): (context: ObservationContext)
-    reads io.trustedFilesystemRegion, io.trustedNativeFailuresRegion,
-          io.credentialsRegion, io.statusObservationsRegion
-    ensures context == ObservationContext(io.trustedFilesystem(), io.trustedNativeFailures(),
-                                          io.statusObservations(), io.statusCursor(), io.credentials())
-  {
-    ObservationContext(io.trustedFilesystem(), io.trustedNativeFailures(),
-                       io.statusObservations(), io.statusCursor(), io.credentials())
-  }
-
-  ghost function AtCursor(observations: ObservationContext, cursor: nat): (context: ObservationContext)
-    ensures context == ObservationContext(observations.filesystem, observations.failures,
-                                          observations.times, cursor, observations.credentials)
-  {
-    observations.(cursor := cursor)
-  }
-
-  ghost function ObservedDirectory(fs: BenchWorld.FileSystem, observations: ObservationContext,
-                                   path: string, follow: bool): bool
-  {
-    var result := IOContract.ObservedNativeStatusResultFields(
-                    observations.times, observations.failures, observations.cursor, fs, path, follow);
-    result.Ok? && result.v.kind == BenchWorld.DirectoryKind
-  }
-
-  ghost predicate DirectoryObservation(fs: BenchWorld.FileSystem, observations: ObservationContext,
-                                       path: string, follow: bool, ok: bool, isDir: bool, err: int)
-  {
-    var result := IOContract.ObservedNativeStatusResultFields(
-                    observations.times, observations.failures, observations.cursor, fs, path, follow);
-    ok == result.Ok? && isDir == ObservedDirectory(fs, observations, path, follow) &&
-    err == IOContract.ResultErrno(result)
-  }
-
-  function DestinationReadCount(operands: seq<string>): nat
-    requires 1 <= |operands| <= 2
-  {
-    if |operands| == 2 && operands[0] != "" then 1 else 0
-  }
-
-  ghost function StatusReadCount(cmd: Schema.LnCmd, fs: BenchWorld.FileSystem,
-                                 observations: ObservationContext): nat
-  {
-    if cmd.mode != Schema.ModeRun || |cmd.operands| == 0 then 0
-    else if |cmd.operands| > 2 then
-      1 + (if ObservedDirectory(fs, observations, cmd.operands[|cmd.operands| - 1], true)
-           then (if cmd.symbolic then 0 else |cmd.operands| - 1) else 0)
-    else DestinationReadCount(cmd.operands) + (if cmd.symbolic then 0 else 1)
-  }
-
-  function ErrnoTextSpec(err: int): string
-  {
-    if err == Errno.ENOENT then
-      "No such file or directory"
-    else if err == Errno.EACCES then
-      "Permission denied"
-    else if err == Errno.EEXIST then
-      "File exists"
-    else if err == Errno.ENOTDIR then
-      "Not a directory"
-    else if err == Errno.EISDIR then
-      "Is a directory"
-    else if err == Errno.EINVAL then
-      "Invalid argument"
-    else if err == Errno.ENAMETOOLONG then
-      "File name too long"
-    else if err == Errno.ELOOP then
-      "Too many levels of symbolic links"
-    else
-      "unknown error"
-  }
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: ln [OPTION]... [-T] TARGET LINK_NAME\n"
     + "  or:  ln [OPTION]... TARGET\n"
@@ -167,7 +87,7 @@ module LnSpec {
     + "or available locally via: info '(coreutils) ln invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "ln (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -178,412 +98,200 @@ module LnSpec {
     + "Written by Mike Parker and David MacKenzie.\n"
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  function MissingOperandText(): Bytes
   {
-    "ln: missing file operand\nTry 'ln --help' for more information.\n"
+    "ln: missing file operand\n" + CliText.TryHelpText("ln")
   }
 
-  function UnsupportedHardLinkMessageSpec(): BenchWorld.Bytes
+  // The last operand of three or more has to be a directory.
+  function TargetText(quoted: Bytes, reason: string): Bytes
   {
-    "ln: hard links are outside this benchmark; use -s/--symbolic\n"
+    "ln: target " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function FailedAccessMessageTextPart1(): StreamWorld.Bytes
+  function AccessText(quotedSource: Bytes, reason: string): Bytes
   {
-    "ln: failed to access "
+    "ln: failed to access " + quotedSource + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function FailedAccessMessageTextPart2(): StreamWorld.Bytes
+  // `quotedSource` is quoted only where the shell needs it (GNU quotef).
+  function DirectoryLinkText(quotedSource: Bytes): Bytes
   {
-    ": "
+    "ln: " + quotedSource + ": hard link not allowed for directory\n"
   }
 
-  function FailedAccessMessageTextPart3(): StreamWorld.Bytes
+  // The line for a symbolic link `name` to `source` that the system refused with `err`.
+  function SymlinkText(name: string, source: string, err: int, reason: string): Bytes
   {
-    "\n"
+    "ln: failed to create symbolic link " + Quote.SpecQuoteAfBytes(Utf8.Encode(name))
+    + (if err != Errno.ENAMETOOLONG && source != "" then []
+       else " -> " + Quote.SpecQuoteAfBytes(Utf8.Encode(source)))
+    + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function FailedAccessMessageText(source: BenchWorld.Path, err: int, reason: string): BenchWorld.Bytes
+  // The line for a hard link `name` to `source` that the system refused with `err`.
+  function HardLinkText(name: string, source: string, err: int, reason: string): Bytes
   {
-    FailedAccessMessageTextPart1() + SE.SpecQuoteAfBytes(Utf8.Encode(source)) +
-    FailedAccessMessageTextPart2() + Utf8.Encode(reason) + FailedAccessMessageTextPart3()
+    "ln: failed to create hard link "
+    + (if err == Errno.EMLINK then "to " + Quote.SpecQuoteAfBytes(Utf8.Encode(source))
+       else if err == Errno.EEXIST || err == Errno.ENOSPC || err == Errno.EDQUOT || err == Errno.EROFS then
+         Quote.SpecQuoteAfBytes(Utf8.Encode(name))
+       else Quote.SpecQuoteAfBytes(Utf8.Encode(name)) + " => " + Quote.SpecQuoteAfBytes(Utf8.Encode(source)))
+    + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  ghost function FailedAccessMessageSpec(source: BenchWorld.Path, err: int): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("ln: write error", 1, AtExit)
+
+  // The last component of `source` without the slashes that end it; empty if `source` is empty or all slashes.
+  ghost predicate LinkBase(source: string, base: string)
   {
-    FailedAccessMessageText(source, err, IOContract.CLocaleErrnoTextResult(err))
+    if PathNames.SlashesOnly(source) then base == ""
+    else exists parent: string, trailing: string :: PathNames.LastComponentSplit(source, parent, base, trailing)
   }
 
-  function HardDirectoryMessageSpecPart1(): StreamWorld.Bytes
+  // What a link in `directory` is called before its last component: the directory with one slash after it. A
+  // directory that is all slashes is kept as it is.
+  ghost predicate DirectoryPrefix(directory: string, prefix: string)
   {
-    "ln: "
+    if PathNames.SlashesOnly(directory) then prefix == directory
+    else exists trimmed: string :: PathNames.WithoutTrailingSlashes(directory, trimmed) && prefix == trimmed + "/"
   }
 
-  function HardDirectoryMessageSpecPart2(): StreamWorld.Bytes
-  {
-    ": hard link not allowed for directory\n"
-  }
+  // One link that a run tries to make: the file system before and after, the errno (0 for success) and the
+  // diagnostic, which is empty for a success.
+  datatype Creation = Creation(before: FileSystem, after: FileSystem, err: int, note: Bytes)
 
-  function HardDirectoryMessageSpec(source: BenchWorld.Path): BenchWorld.Bytes
-  {
-    HardDirectoryMessageSpecPart1() + SE.SpecQuoteFBytes(Utf8.Encode(source)) +
-    HardDirectoryMessageSpecPart2()
-  }
-
-  function CreateHardLinkErrorMessageTextPart1(): StreamWorld.Bytes
-  {
-    "ln: "
-  }
-
-  function CreateHardLinkErrorMessageTextPart2(): StreamWorld.Bytes
-  {
-    "failed to create hard link to "
-  }
-
-  function CreateHardLinkErrorMessageTextPart3(): StreamWorld.Bytes
-  {
-    "failed to create hard link "
-  }
-
-  function CreateHardLinkErrorMessageTextPart4(): StreamWorld.Bytes
-  {
-    " => "
-  }
-
-  function CreateHardLinkErrorMessageTextPart5(): StreamWorld.Bytes
-  {
-    ": "
-  }
-
-  function CreateHardLinkErrorMessageTextPart6(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function CreateHardLinkErrorMessageText(source: BenchWorld.Path, linkName: BenchWorld.Path, err: int, reason: string): BenchWorld.Bytes
-  {
-    CreateHardLinkErrorMessageTextPart1() +
-    (if err == Errno.EMLINK then
-       CreateHardLinkErrorMessageTextPart2() + SE.SpecQuoteAfBytes(Utf8.Encode(source))
-     else if err == Errno.EEXIST || err == Errno.ENOSPC || err == Errno.EDQUOT || err == Errno.EROFS then
-       CreateHardLinkErrorMessageTextPart3() + SE.SpecQuoteAfBytes(Utf8.Encode(linkName))
-     else
-       CreateHardLinkErrorMessageTextPart3() + SE.SpecQuoteAfBytes(Utf8.Encode(linkName)) +
-       CreateHardLinkErrorMessageTextPart4() + SE.SpecQuoteAfBytes(Utf8.Encode(source))) +
-    CreateHardLinkErrorMessageTextPart5() + Utf8.Encode(reason) + CreateHardLinkErrorMessageTextPart6()
-  }
-
-  ghost function CreateHardLinkErrorMessageSpec(source: BenchWorld.Path, linkName: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    CreateHardLinkErrorMessageText(source, linkName, err, IOContract.CLocaleErrnoTextResult(err))
-  }
-
-  function TrimTrailingSlashes(path: string): string
-    decreases |path|
-  {
-    if |path| > 0 && path[|path| - 1] == '/' then
-      TrimTrailingSlashes(path[..|path| - 1])
-    else
-      path
-  }
-
-  function LastSlash(path: string): int
-    ensures -1 <= LastSlash(path) < |path|
-    decreases |path|
-  {
-    if |path| == 0 then -1
-    else if path[|path| - 1] == '/' then |path| - 1
-    else LastSlash(path[..|path| - 1])
-  }
-
-  function BaseName(path: string): string
-  {
-    var trimmed := TrimTrailingSlashes(path);
-    if |trimmed| == 0 then (if |path| == 0 then "" else "/")
-    else trimmed[LastSlash(trimmed) + 1..]
-  }
-
-  function InDirectory(directory: string, source: string): string
-  {
-    directory + (if |directory| > 0 && directory[|directory| - 1] == '/' then "" else "/") +
-    BaseName(source)
-  }
-
-  ghost function LinkDestination(
-    fs: BenchWorld.FileSystem, observations: ObservationContext, operands: seq<string>
-  ): string
-    requires 1 <= |operands| <= 2
-  {
-    if |operands| == 1 then InDirectory(".", operands[0])
-    else if operands[0] == "" then operands[1]
-    else if ObservedDirectory(fs, observations, operands[1], true) then InDirectory(operands[1], operands[0])
-    else operands[1]
-  }
-
-  function UnsupportedTargetDirectoryMessageSpec(): BenchWorld.Bytes
-  {
-    "ln: target-directory link modes are outside this benchmark; use explicit SOURCE LINK_NAME\n"
-  }
-
-  function CreateSymlinkErrorMessageTextPart1(): StreamWorld.Bytes
-  {
-    "ln: failed to create symbolic link "
-  }
-
-  function CreateSymlinkErrorMessageTextPart2(): StreamWorld.Bytes
-  {
-    ""
-  }
-
-  function CreateSymlinkErrorMessageTextPart3(): StreamWorld.Bytes
-  {
-    " -> "
-  }
-
-  function CreateSymlinkErrorMessageTextPart4(): StreamWorld.Bytes
-  {
-    ": "
-  }
-
-  function CreateSymlinkErrorMessageTextPart5(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function CreateSymlinkErrorMessageText(linkName: BenchWorld.Path, source: BenchWorld.Path, err: int, reason: string): BenchWorld.Bytes
-  {
-    CreateSymlinkErrorMessageTextPart1() + SE.SpecQuoteAfBytes(Utf8.Encode(linkName)) +
-    (if source == CreateSymlinkErrorMessageTextPart2() then CreateSymlinkErrorMessageTextPart3() + SE.SpecQuoteAfBytes(Utf8.Encode(source)) else CreateSymlinkErrorMessageTextPart2()) +
-    CreateSymlinkErrorMessageTextPart4() + Utf8.Encode(reason) + CreateSymlinkErrorMessageTextPart5()
-  }
-
-  ghost function CreateSymlinkErrorMessageSpec(linkName: BenchWorld.Path, source: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    CreateSymlinkErrorMessageText(linkName, source, err, IOContract.CLocaleErrnoTextResult(err))
-  }
-
-  function TargetDirectoryErrorMessageTextPart1(): StreamWorld.Bytes
-  {
-    "ln: target "
-  }
-
-  function TargetDirectoryErrorMessageTextPart2(): StreamWorld.Bytes
-  {
-    ": "
-  }
-
-  function TargetDirectoryErrorMessageTextPart3(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function TargetDirectoryErrorMessageText(target: BenchWorld.Path, err: int, reason: string): BenchWorld.Bytes
-  {
-    TargetDirectoryErrorMessageTextPart1() + SE.SpecQuoteAfBytes(Utf8.Encode(target)) +
-    TargetDirectoryErrorMessageTextPart2() + Utf8.Encode(reason) + TargetDirectoryErrorMessageTextPart3()
-  }
-
-  ghost function TargetDirectoryErrorMessageSpec(target: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    TargetDirectoryErrorMessageText(target, err, IOContract.CLocaleErrnoTextResult(err))
-  }
-
-  opaque ghost predicate LinkStepRelation(
-    beforeFs: BenchWorld.FileSystem,
-    afterFs: BenchWorld.FileSystem,
-    now: int,
-    trustedFilesystem: ObservationContext,
-    source: BenchWorld.Path,
-    destination: BenchWorld.Path,
-    symbolic: bool,
-    diagnostic: BenchWorld.Bytes,
-    success: bool
-  )
+  // The system call that makes `name` a link to `source`. A symbolic link holds `source` as it was typed. A hard
+  // link to a symbolic link is a link to the symbolic link itself (-P, the default).
+  ghost predicate SystemLink(
+    symbolic: bool, now: int, credentials: ProcessCredentials,
+    trusted: TrustedFilesystemRequest -> TrustedFilesystemResult, failures: NativeFailureRequest -> int,
+    source: Path, name: Path, call: Creation)
   {
     if symbolic then
-      exists ok: bool, err: int ::
-        IOContract.CreateSymlinkSpec(
-          beforeFs, now, trustedFilesystem.credentials, trustedFilesystem.failures, afterFs, destination, source, ok, err) &&
-        diagnostic == (if ok then [] else CreateSymlinkErrorMessageSpec(destination, source, err)) &&
-        success == ok
+      C.CreateSymlinkSpec(call.before, now, credentials, failures, call.after, name, source, call.err == 0, call.err)
+    else C.CreateHardLinkSpec(call.before, now, trusted, call.after, source, name, call.err == 0, call.err, false)
+  }
+
+  // The diagnostic for the result of a link. After a refused hard link GNU looks at the source, without following
+  // a final symbolic link: a missing source and a directory have their own lines.
+  ghost predicate Diagnosed(
+    symbolic: bool, failures: NativeFailureRequest -> int, source: Path, name: Path, call: Creation)
+  {
+    var reason := C.CLocaleErrnoTextResult(call.err);
+    if call.err == 0 then call.note == []
+    else if symbolic then call.note == SymlinkText(name, source, call.err, reason)
+    else exists ok: bool, isDir: bool, statErr: int ::
+           C.IsDirectorySpec(call.after, failures, source, false, ok, isDir, statErr) &&
+           call.note ==
+           if !ok then
+             AccessText(Quote.SpecQuoteAfBytes(Utf8.Encode(source)), C.CLocaleErrnoTextResult(statErr))
+           else if isDir then DirectoryLinkText(Quote.SpecQuoteFBytes(Utf8.Encode(source)))
+           else HardLinkText(name, source, call.err, reason)
+  }
+
+  // A link to `source` inside `directory`, named after the last component of `source`. GNU passes that component
+  // to the system, so a source without one fails like a link with an empty name.
+  ghost predicate LinkInside(
+    symbolic: bool, now: int, credentials: ProcessCredentials,
+    trusted: TrustedFilesystemRequest -> TrustedFilesystemResult, failures: NativeFailureRequest -> int,
+    directory: Path, source: Path, call: Creation)
+  {
+    exists base: string, prefix: string ::
+      LinkBase(source, base) && DirectoryPrefix(directory, prefix) &&
+      (if base == "" then call.after == call.before && call.err == Errno.ENOENT
+       else SystemLink(symbolic, now, credentials, trusted, failures, source, prefix + base, call)) &&
+      Diagnosed(symbolic, failures, source, prefix + base, call)
+  }
+
+  // Whether the link `name` goes inside `name` after the direct link failed with `err`: `name` exists, is no
+  // directory or is invalid, and names a directory or a symbolic link to one.
+  ghost predicate LinksInto(
+    fs: FileSystem, failures: NativeFailureRequest -> int, name: Path, err: int, inside: bool)
+  {
+    if err in {Errno.EEXIST, Errno.ENOTDIR, Errno.EINVAL} then
+      exists ok: bool, isDir: bool, statErr: int ::
+        C.IsDirectorySpec(fs, failures, name, true, ok, isDir, statErr) && inside == (ok && isDir)
+    else !inside
+  }
+
+  // `ln TARGET LINK_NAME`. GNU first tries LINK_NAME itself, and links into it only if that fails as above.
+  ghost predicate LinkAs(
+    symbolic: bool, now: int, credentials: ProcessCredentials,
+    trusted: TrustedFilesystemRequest -> TrustedFilesystemResult, failures: NativeFailureRequest -> int,
+    before: FileSystem, source: Path, name: Path, call: Creation)
+  {
+    exists first: Creation, inside: bool ::
+      first.before == before && SystemLink(symbolic, now, credentials, trusted, failures, source, name, first) &&
+      LinksInto(first.after, failures, name, first.err, inside) &&
+      if inside then
+        call.before == first.after && LinkInside(symbolic, now, credentials, trusted, failures, name, source, call)
+      else call == first.(note := call.note) && Diagnosed(symbolic, failures, source, name, call)
+  }
+
+  // Every diagnostic is one line, and any of them makes the run fail.
+  ghost function RunReport(calls: seq<Creation>): Report
+  {
+    Report(seq(|calls|, k requires 0 <= k < |calls| => Diag(calls[k].note)),
+           if forall k | 0 <= k < |calls| :: calls[k].note == [] then 0 else 1)
+  }
+
+  // The links of a run with operands: one for each source in order, each on the file system that the one before
+  // left. A single operand is linked into the current directory.
+  ghost predicate Links(
+    raw: LnCmdRaw, now: int, credentials: ProcessCredentials,
+    trusted: TrustedFilesystemRequest -> TrustedFilesystemResult, failures: NativeFailureRequest -> int,
+    before: FileSystem, after: FileSystem, calls: seq<Creation>)
+  {
+    var operands := raw.operands;
+    if |operands| == 2 then
+      |calls| == 1 && calls[0].after == after &&
+      LinkAs(raw.symbolic, now, credentials, trusted, failures, before, operands[0], operands[1], calls[0])
     else
-      exists sourceOk: bool, sourceIsDir: bool, sourceErr: int ::
-        DirectoryObservation(
-          beforeFs, trustedFilesystem, source, false, sourceOk, sourceIsDir, sourceErr) &&
-        (if !sourceOk then
-           afterFs == beforeFs &&
-           diagnostic == FailedAccessMessageSpec(source, sourceErr) &&
-           !success
-         else if sourceIsDir then
-           afterFs == beforeFs &&
-           diagnostic == HardDirectoryMessageSpec(source) &&
-           !success
-         else
-           exists ok: bool, err: int ::
-             IOContract.CreateHardLinkSpec(
-               beforeFs, now, trustedFilesystem.filesystem, afterFs,
-               source, destination, ok, err) &&
-             diagnostic == (if ok then [] else
-                            CreateHardLinkErrorMessageSpec(source, destination, err)) &&
-             success == ok)
+      operands != [] &&
+      var directory := if |operands| == 1 then "." else operands[|operands| - 1];
+      var sources := if |operands| == 1 then operands else operands[..|operands| - 1];
+      |calls| == |sources| && calls[0].before == before && calls[|calls| - 1].after == after &&
+      (forall k {:trigger calls[k]} | 0 < k < |calls| :: calls[k].before == calls[k - 1].after) &&
+      forall k {:trigger calls[k]} | 0 <= k < |calls| ::
+        LinkInside(raw.symbolic, now, credentials, trusted, failures, directory, sources[k], calls[k])
   }
 
-  opaque ghost predicate LinkBatchRelation(
-    beforeFs: BenchWorld.FileSystem,
-    afterFs: BenchWorld.FileSystem,
-    now: int,
-    trustedFilesystem: ObservationContext,
-    sources: seq<BenchWorld.Path>,
-    directory: BenchWorld.Path,
-    symbolic: bool,
-    diagnostic: BenchWorld.Bytes,
-    success: bool
-  )
+  // The links that a run with operands makes and what it prints.
+  twostate predicate Linked(raw: LnCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion
   {
-    exists states: seq<BenchWorld.FileSystem>,
-      diagnostics: seq<BenchWorld.Bytes>,
-      results: seq<bool>,
-      pieces: seq<BenchWorld.Bytes>,
-      stepResults: seq<bool> ::
-      |states| == |sources| + 1 &&
-      |diagnostics| == |sources| + 1 &&
-      |results| == |sources| + 1 &&
-      |pieces| == |sources| &&
-      |stepResults| == |sources| &&
-      states[0] == beforeFs &&
-      states[|sources|] == afterFs &&
-      diagnostics[0] == [] &&
-      diagnostics[|sources|] == diagnostic &&
-      results[0] &&
-      results[|sources|] == success &&
-      (forall i: nat :: i < |sources| ==>
-                          LinkStepRelation(
-                            states[i], states[i + 1], now, AtCursor(trustedFilesystem, trustedFilesystem.cursor + (if symbolic then 0 else i)),
-                            sources[i], InDirectory(directory, sources[i]), symbolic,
-                            pieces[i], stepResults[i]) &&
-                          diagnostics[i + 1] == diagnostics[i] + pieces[i] &&
-                          results[i + 1] == (results[i] && stepResults[i]))
+    exists calls: seq<Creation> ::
+      Links(raw, old(io.now()), old(io.credentials()), old(io.trustedFilesystem()), old(io.trustedNativeFailures()),
+            old(io.fs()), io.fs(), calls) &&
+      report == RunReport(calls)
   }
 
-  ghost function LinkNameIsDirectoryFs(fs: BenchWorld.FileSystem, linkName: BenchWorld.Path): bool
+  // The file system effect of the run and what it prints.
+  twostate predicate PreparedSpec(raw: LnCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion
   {
-    match IOContract.ResolvePathForMetadataFields(fs, linkName, true)
-    case Ok(resolved) =>
-      BenchWorld.FsContainsPath(fs, resolved) &&
-      (match BenchWorld.FsNodeAt(fs, resolved)
-       case Directory(_, _, _) => true
-       case _ => false)
-    case Err(_) => false
+    if raw.mode.ModeRun? && |raw.operands| >= 3 then
+      var directory := raw.operands[|raw.operands| - 1];
+      exists ok: bool, isDir: bool, err: int ::
+        C.IsDirectorySpec(old(io.fs()), old(io.trustedNativeFailures()), directory, true, ok, isDir, err) &&
+        if ok && isDir then Linked(raw, io, report)
+        else
+          io.fs() == old(io.fs()) &&
+          report == Rejected(TargetText(Quote.SpecQuoteAfBytes(Utf8.Encode(directory)),
+                                        C.CLocaleErrnoTextResult(if ok then Errno.ENOTDIR else err)), 1)
+    else if raw.mode.ModeRun? && raw.operands != [] then Linked(raw, io, report)
+    else
+      io.fs() == old(io.fs()) &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun => Rejected(MissingOperandText(), 1)
   }
 
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
+  twostate predicate Spec(raw: LnCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.stdoutRegion, io.stderrRegion
   {
-    "ln: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: Schema.LnCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion, io.credentialsRegion
-  {
-    var cmd := Schema.Command(raw);
-    io.statusCursor() == old(io.statusCursor()) + StatusReadCount(cmd, old(io.fs()), old(Context(io))) &&
-    (if cmd.mode == Schema.ModeHelp then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] + HelpTextSpec() &&
-       plannedStderr == [] &&
-       exit == 0
-     else if cmd.mode == Schema.ModeVersion then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] + VersionTextSpec() &&
-       plannedStderr == [] &&
-       exit == 0
-     else if |cmd.operands| == 0 then
-       io.fs() == old(io.fs()) &&
-       plannedStdout == [] &&
-       plannedStderr == [] + MissingOperandMessageSpec() &&
-       exit == 1
-     else if |cmd.operands| > 2 then
-       var target := cmd.operands[|cmd.operands| - 1];
-       plannedStdout == [] &&
-       (exists targetOk: bool, targetIsDir: bool, targetErr: int ::
-          DirectoryObservation(
-            old(io.fs()), old(Context(io)), target, true, targetOk, targetIsDir, targetErr) &&
-          (if !(targetOk && targetIsDir) then
-             io.fs() == old(io.fs()) &&
-             plannedStderr == [] +
-             TargetDirectoryErrorMessageSpec(target, if targetOk then 20 else targetErr) &&
-             exit == 1
-           else
-             exists diagnostic: BenchWorld.Bytes, success: bool
-               {:trigger LinkBatchRelation(old(io.fs()), io.fs(), old(io.now()), AtCursor(old(Context(io)), old(io.statusCursor()) + 1), cmd.operands[..|cmd.operands| - 1],
-                                           target, cmd.symbolic, diagnostic, success)} ::
-               LinkBatchRelation(
-                 old(io.fs()), io.fs(), old(io.now()), AtCursor(old(Context(io)), old(io.statusCursor()) + 1),
-                 cmd.operands[..|cmd.operands| - 1], target, cmd.symbolic,
-                 diagnostic, success) &&
-               plannedStderr == [] + diagnostic &&
-               exit == (if success then 0 else 1)))
-     else
-       var source := cmd.operands[0];
-       var destination := LinkDestination(old(io.fs()), old(Context(io)), cmd.operands);
-       plannedStdout == [] &&
-       (exists diagnostic: BenchWorld.Bytes, success: bool
-          {:trigger LinkStepRelation(old(io.fs()), io.fs(), old(io.now()),
-                                     AtCursor(old(Context(io)), old(io.statusCursor()) + DestinationReadCount(cmd.operands)),
-                                     source, destination, cmd.symbolic, diagnostic, success)} ::
-          LinkStepRelation(old(io.fs()), io.fs(), old(io.now()),
-                           AtCursor(old(Context(io)), old(io.statusCursor()) + DestinationReadCount(cmd.operands)),
-                           source, destination, cmd.symbolic, diagnostic, success) &&
-          plannedStderr == diagnostic && exit == (if success then 0 else 1)))
-  }
-
-  twostate predicate Spec(raw: Schema.LnCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.nowRegion, io.trustedFilesystemRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion, io.credentialsRegion, io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, output, diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
