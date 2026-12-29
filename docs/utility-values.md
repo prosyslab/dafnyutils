@@ -253,7 +253,8 @@ writes the report. The canonicalize modes are reported as unsupported by the sha
 name, which moves the working directory context by one native read, and one `NamePart` for its result.
 The loop of `Prepare` keeps both statements for the names done so far.
 [`ReportImpliesSpec`](../bench/utils/readlink/Proof/ReadlinkProof.dfy) closes `Spec`. The result is
-tied to the native readlink contract, not merely to an arbitrary target text.
+tied to the native readlink contract, not merely to an arbitrary target text. The model answers a read by
+its place in the context, so the relation also fixes which reads are made, not only what is printed.
 
 ## realpath
 
@@ -274,11 +275,13 @@ then `Operands` makes one report part for each name, and `Print` writes the repo
 [`Meaning`, `PhysicalMeaning`, and `RelativePath`](../bench/utils/realpath/Spec/RealpathSpec.dfy)
 give inductive path meanings and a longest-common-prefix relation. They bind each link reading and each
 status query of a parent in order, without a trusted canonicalization answer. `OperandPart` states what
-one name prints, and `Operands` chains the status cursor from name to name. Termination uses a finite
-measure: every new cycle key keeps a record of 24 bytes in a 64-bit address space, so a full table ends
-with GNU's `memory exhausted`. `RunCore` returns the report, and
-[`ReportImpliesSpec`](../bench/utils/realpath/Proof/RealpathProof.dfy) closes `Spec`, with no new
-trusted primitive or host allocation assumption.
+one name prints, and `Operands` chains the status cursor from name to name. The relation follows GNU's
+traversal and its history of links, because with `-m` the place where a cycle is found decides the printed
+path. The model answers a status query by its ordinal, so the relation also fixes the queries: a program
+that makes one more or one fewer does not meet it. Termination uses a finite measure: every new cycle key
+keeps a record of 24 bytes in a 64-bit address space, so a full table ends with GNU's `memory exhausted`.
+`RunCore` returns the report, and [`ReportImpliesSpec`](../bench/utils/realpath/Proof/RealpathProof.dfy)
+closes `Spec`, with no new trusted primitive or host allocation assumption.
 
 ## seq
 
