@@ -1487,22 +1487,23 @@ module CpSpec {
   }
 
   // The copy of a directory: the destination directory, the entries, and then the attributes.
+  // `before` is what cp remembered when it met this source. It remembers that again if the directory cannot be
+  // copied: GNU forgets an entry only if this visit made it.
   ghost predicate DirectoryCopied(
-    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory, before: Memory,
     source: FileStatus, destination: Destination, ready: Readiness, parts: seq<Part>, visit: Visit)
     requires ready.Ready?
     decreases visit, 2
   {
     hide *;
     if source.hostKey in job.ancestors then
-      Undone(context, raw, job, ready.after, WithoutCopy(memory, source.hostKey), ready.backup,
+      Undone(context, raw, job, ready.after, before, ready.backup,
              parts + [Diag("cp: cannot copy cyclic symbolic link " + Quoted(job.src) + "\n")], false, visit)
     else
       exists directory: DirectoryReady ::
         DirectoryPrepared(context, settings, raw, job, memory, source, destination, ready, directory) &&
         if directory.NoDirectory? then
-          Undone(context, raw, job, directory.after, WithoutCopy(memory, source.hostKey), ready.backup,
-                 parts + directory.parts, false, visit)
+          Undone(context, raw, job, directory.after, before, ready.backup, parts + directory.parts, false, visit)
         else
           exists gathered: Gathered ::
             Entries(context, settings, raw, job, source, directory.made, directory.covered, directory.after,
@@ -1556,8 +1557,8 @@ module CpSpec {
                                parts + [Diag("cp: warning: source directory " + Quoted(job.topSrc) +
                                              " specified more than once\n")], true, false, [])
               else if Follows(settings, job) then
-                DirectoryCopied(context, settings, raw, job, ready.after, memory, source, destination, ready, parts,
-                                visit)
+                DirectoryCopied(context, settings, raw, job, ready.after, memory, memory, source, destination, ready,
+                                parts, visit)
               else
                 Undone(context, raw, job, ready.after, memory, ready.backup,
                        parts + [Diag("cp: will not create hard link " + Quoted(job.dst) + " to directory " +
@@ -1570,7 +1571,8 @@ module CpSpec {
     else
       var table := if remembers then WithCopy(memory, source.hostKey, job.dst) else memory;
       if IsDirectory(source) then
-        DirectoryCopied(context, settings, raw, job, ready.after, table, source, destination, ready, parts, visit)
+        DirectoryCopied(context, settings, raw, job, ready.after, table, memory, source, destination, ready, parts,
+                        visit)
       else
         FileCopied(context, settings, raw, job, ready.after, table, source, destination, ready, parts, visit)
   }

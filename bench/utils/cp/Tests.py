@@ -409,6 +409,39 @@ def test_parents_verbose_names(
     assert_tree_parity(executables, ["--parents", "-v", source, target], tmp_path, prepare)
 
 
+def linked_directories(tree: Path) -> None:
+    """Directories in which a symbolic link leads back into the directory that is being copied."""
+    for name in ("a", "d", "e", "T", "T/d", "T/e", "into"):
+        (tree / name).mkdir()
+    os.symlink(".", tree / "a/l")
+    (tree / "a/f").write_bytes(b"1\n")
+    (tree / "a/x").mkdir()
+    os.symlink("..", tree / "a/x/up")
+    (tree / "d/x").write_bytes(b"new\n")
+    os.symlink(".", tree / "d/a")
+    os.symlink("../d", tree / "e/l")
+    (tree / "T/d/x").write_bytes(b"old\n")
+    (tree / "T/e").chmod(0o555)
+
+
+# A directory that cannot be copied a second time stays remembered from the first time.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-RL", "a", "a", "into"],
+        ["-rL", "a", "a/x", "a", "into"],
+        ["-rLb", "d", "d", "T"],
+        ["-rL", "-S", ".orig", "d", "./d", "T"],
+        ["-rLvb", "d", "e", "d", "T"],
+    ],
+)
+def test_failed_directory_keeps_earlier_copy(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: src/copy.c un_backup forgets the entry only if earlier_file is null.
+    assert_tree_parity(executables, args, tmp_path, linked_directories)
+
+
 # Preserve aliases across separate source operands without linking to the source.
 @pytest.mark.parametrize("option", ["-d", "--preserve=links", "--preserve=l,mode,timestamps"])
 def test_preserve_links(executables: tuple[Path, Path], tmp_path: Path, option: str) -> None:

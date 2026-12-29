@@ -1417,13 +1417,13 @@ module CpCore {
   }
 
   method CopyDirectory(
-    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, earlier: S.Memory, source: FileStatus,
     destination: S.Destination, prep: Prep, parts: seq<Part>, io: BenchIO.IO, ghost context: S.Observed)
     returns (done: Done, ghost children: seq<S.Visit>)
     requires Current(context, io) && prep.Go? && |job.ancestors| < S.DepthLimit
     modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
     ensures Current(context, io)
-    ensures S.DirectoryCopied(context, settings, raw, job, old(io.fs()), memory, source, destination,
+    ensures S.DirectoryCopied(context, settings, raw, job, old(io.fs()), memory, earlier, source, destination,
                               Readied(prep, old(io.fs())), parts, Visited(done, io.fs(), children))
     decreases S.DepthLimit - |job.ancestors|, 2
   {
@@ -1431,7 +1431,7 @@ module CpCore {
     reveal S.DirectoryCopied, Readied, Visited, Directed;
     children := [];
     if source.hostKey in job.ancestors {
-      done := Undo(raw, job, S.WithoutCopy(memory, source.hostKey), prep.backup,
+      done := Undo(raw, job, earlier, prep.backup,
                    parts + [Diag("cp: cannot copy cyclic symbolic link " + S.Quoted(job.src) + "\n")], false, io,
                    context);
       return;
@@ -1440,8 +1440,7 @@ module CpCore {
     var dir := PrepareDirectory(settings, raw, job, memory, source, destination, prep, io, context);
     ghost var directory := Directed(dir, io.fs());
     if dir.NoDir? {
-      done := Undo(raw, job, S.WithoutCopy(memory, source.hostKey), prep.backup, parts + dir.parts, false, io,
-                   context);
+      done := Undo(raw, job, earlier, prep.backup, parts + dir.parts, false, io, context);
       return;
     }
     var gathered, entries := CopyEntries(settings, raw, job, source, dir.made, dir.covered, dir.memory, io, context);
@@ -1460,7 +1459,7 @@ module CpCore {
     }
     Proof.SameEntries(context, settings, raw, job, source, dir.made, dir.covered, directory.after,
                       directory.memory, entries, visit, summary);
-    assert S.DirectoryCopied(context, settings, raw, job, before, memory, source, destination,
+    assert S.DirectoryCopied(context, settings, raw, job, before, memory, earlier, source, destination,
                              Readied(prep, before), parts, visit) by {
       reveal S.DirectoryCopied;
       assert S.DirectoryPrepared(context, settings, raw, job, memory, source, destination, Readied(prep, before),
@@ -1510,7 +1509,8 @@ module CpCore {
           return;
         }
         if S.Follows(settings, job) {
-          done, children := CopyDirectory(settings, raw, job, memory, source, destination, prep, parts, io, context);
+          done, children := CopyDirectory(settings, raw, job, memory, memory, source, destination, prep, parts, io,
+                                          context);
           return;
         }
         done := Undo(raw, job, memory, prep.backup,
@@ -1528,7 +1528,8 @@ module CpCore {
     }
     var table := if remembers then S.WithCopy(memory, source.hostKey, job.dst) else memory;
     if S.IsDirectory(source) {
-      done, children := CopyDirectory(settings, raw, job, table, source, destination, prep, parts, io, context);
+      done, children := CopyDirectory(settings, raw, job, table, memory, source, destination, prep, parts, io,
+                                      context);
     } else {
       done := CopyFile(settings, raw, job, table, source, destination, prep, parts, io, context);
     }
