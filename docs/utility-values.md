@@ -180,28 +180,21 @@ pieces as witnesses, so no lemma about the environment is needed.
 
 ### Implementation
 
-[`ClassifyFragment` and `RenderPass`](../bench/utils/printf/Impl/PrintfCore.dfy)
-process the format a fragment at a time. The current conversion subset is
-`%s` and `%%`, together with literal text and format escapes; other conversions
-produce an unsupported-format diagnostic. Missing `%s` arguments are empty.
-`RenderRepeatedFrom` repeats the format while arguments are consumed, warning
-about excess arguments if a pass consumes none. `\c` stops successfully;
-malformed supported escapes fail while retaining prior output. Unicode escapes
-use the representation defined by `UnicodeBytes`, which emits ASCII directly
-and textual universal-character escapes for larger values. Missing format,
-format errors and stream failures return 1.
+GNU `printf` does not use `getopt_long`: `PlanArgv` passes the arguments on, and only a lone `--help` or
+`--version` is an option. [`ReadFormat`](../bench/utils/printf/Impl/PrintfCore.dfy) reads the format once into
+pieces: fixed bytes, or the next argument for `%s`. It stops at `\c`, at a wrong escape and at a directive other
+than `%%` and `%s`. Every such stop is in the first pass, so `RunPasses` only prints the pieces again while
+arguments are left. A format without `%s` prints once and warns about unused arguments. A directive that GNU
+accepts and the benchmark leaves out gets its own diagnostic; one that GNU rejects gets GNU's.
+`UniversalBytes` gives what `\u` and `\U` print in the C locale.
 
 ### Proof idea
 
-[`FormatFragmentRelation` and `FormatDerivationRelation`](../bench/utils/printf/Spec/PrintfSpec.dfy)
-describe legal fragments and a finite derivation of a completed or stopped pass.
-`RepeatedPassesFromRelation` accounts for format reuse, argument consumption,
-output concatenation and excess-argument warnings.
-[`BuildFormatDerivation` and `BuildRepeatedDerivation`](../bench/utils/printf/Proof/PrintfProof.dfy)
-construct those witnesses from the renderer. `EvaluateRefines` then relates
-the result to command-level output and status, distinguishing successful
-early stopping from a format error. The proof covers these defined conversions
-and escape representations, not the full conversion list in GNU's help text.
+[`PreparedSpec`](../bench/utils/printf/Spec/PrintfSpec.dfy) cuts the format into units (`FormatUnit`) and
+states what follows the last one: the end of the format, or what `Stops` the run. `Directive` says where a
+directive ends and whether GNU accepts it. The output is the pieces once for every pass, with the arguments
+taken in order. The Core methods return these facts for what they read; `ReadFormat` keeps the cuts as a ghost
+sequence. The only lemma of the proof shows that a longest run of bytes has one end.
 
 ## pwd
 

@@ -1,20 +1,20 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/StringEscaping.dfy"
 include "PrintfSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module PrintfSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
+  import CliText
+  import Sequences
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import Schema = PrintfSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened PrintfSchema
 
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: printf FORMAT [ARGUMENT]...\n"
     + "  or:  printf OPTION\n"
@@ -63,7 +63,7 @@ module PrintfSpec {
     + "or available locally via: info '(coreutils) printf invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "printf (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -74,406 +74,296 @@ module PrintfSpec {
     + "Written by David MacKenzie.\n"
   }
 
-  function MissingOperandMessage(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("printf: write error", 1, AtExit)
+
+  function MissingOperandText(): Bytes
   {
-    "printf: missing operand\nTry 'printf --help' for more information.\n"
+    "printf: missing operand\n" + CliText.TryHelpText("printf")
   }
 
-  function UnsupportedFormatMessage(): BenchWorld.Bytes
+  function ExcessArgumentsText(argument: string): Bytes
   {
-    "printf: unsupported format in verified subset\n"
+    "printf: warning: ignoring excess arguments, starting with " +
+    StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(argument)) + "\n"
   }
 
-  function ExcessArgumentsWarningPart1(): BenchWorld.Bytes
-  {
-    "printf: warning: ignoring excess arguments, starting with "
-  }
-
-  function ExcessArgumentsWarningPart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ExcessArgumentsWarning(arg: string): BenchWorld.Bytes
-  {
-    ExcessArgumentsWarningPart1() +
-    SE.SpecLocaleQuoteBytes(Utf8.Encode(arg)) + ExcessArgumentsWarningPart2()
-  }
-
-  function RequestExcessWarning(raw: Schema.PrintfCmdRaw): BenchWorld.Bytes
-  {
-    match raw.excessAfterRequest
-    case Some(arg) => ExcessArgumentsWarning(arg)
-    case None => []
-  }
-
-  datatype FormatFragment = FormatFragment(end: nat, afterArg: nat, output: BenchWorld.Bytes)
-  datatype FragmentPlan = NoFragment | OneFragment(fragment: FormatFragment) |
-                          StopFragment(status: int, error: BenchWorld.Bytes)
-
-  function IsHexDigit(c: char): bool
-  {
-    '0' <= c <= '9' || 'a' <= c <= 'f' || 'A' <= c <= 'F'
-  }
-
-  function HexDigitValue(c: char): nat
-  {
-    if '0' <= c <= '9' then c as int - '0' as int
-    else if 'a' <= c <= 'f' then c as int - 'a' as int + 10
-    else if 'A' <= c <= 'F' then c as int - 'A' as int + 10
-    else 0
-  }
-
-  function OctalCount(format: string, start: nat): nat
-    requires start <= |format|
-    ensures start + OctalCount(format, start) <= |format|
-  {
-    if start == |format| || !BenchWorld.IsOctalDigit(format[start]) then 0
-    else if start + 1 == |format| || !BenchWorld.IsOctalDigit(format[start + 1]) then 1
-    else if start + 2 == |format| || !BenchWorld.IsOctalDigit(format[start + 2]) then 2
-    else 3
-  }
-
-  function HexCount(format: string, start: nat): nat
-    requires start <= |format|
-    ensures start + HexCount(format, start) <= |format|
-  {
-    if start == |format| || !IsHexDigit(format[start]) then 0
-    else if start + 1 == |format| || !IsHexDigit(format[start + 1]) then 1
-    else 2
-  }
-
-  predicate HexSpan(format: string, start: nat, count: nat)
-    decreases count
-  {
-    if count == 0 then start <= |format|
-    else start + count <= |format| &&
-         IsHexDigit(format[start + count - 1]) && HexSpan(format, start, count - 1)
-  }
-
-  function OctalValue(format: string, start: nat, count: nat): nat
-    requires start + count <= |format|
-    decreases count
-  {
-    if count == 0 then 0
-    else OctalValue(format, start, count - 1) * 8 +
-         (if BenchWorld.IsOctalDigit(format[start + count - 1])
-          then BenchWorld.CharToDigit(format[start + count - 1]) else 0)
-  }
-
-  function HexValue(format: string, start: nat, count: nat): nat
-    requires start + count <= |format|
-    decreases count
-  {
-    if count == 0 then 0
-    else HexValue(format, start, count - 1) * 16 +
-         HexDigitValue(format[start + count - 1])
-  }
-
-  function HexText(value: nat, width: nat, upper: bool): BenchWorld.Bytes
-    decreases width
-  {
-    if width == 0 then []
-    else
-      var digit := value % 16;
-      HexText(value / 16, width - 1, upper) +
-      [((if digit < 10 then '0' as int + digit
-         else (if upper then 'A' as int else 'a' as int) + digit - 10) as char)]
-  }
-
-  function UnicodeBytes(value: nat): BenchWorld.Bytes
-  {
-    if value < 128 then [value as char]
-    else if value < 0x10000 then "\\u" + HexText(value, 4, true)
-    else "\\U" + HexText(value, 8, true)
-  }
-
-  function InvalidUnicodeMessage(value: nat, upper: bool): BenchWorld.Bytes
-  {
-    "printf: invalid universal character name \\" +
-    (if upper then "U" + HexText(value, 8, false)
-     else "u" + HexText(value, 4, false)) + "\n"
-  }
-
-  function MissingHexMessage(): BenchWorld.Bytes
+  function MissingHexText(): Bytes
   {
     "printf: missing hexadecimal number in escape\n"
   }
 
-  ghost predicate FormatFragmentRelation(
-    format: string,
-    args: seq<string>,
-    start: nat,
-    nextArg: nat,
-    end: nat,
-    afterArg: nat,
-    output: BenchWorld.Bytes
-  )
+  // `escape` is "u" or "U" and `digits` are the lower case digits of the code.
+  function InvalidUniversalText(escape: RawByte, digits: Bytes): Bytes
   {
-    start < |format| &&
-    nextArg <= |args| &&
-    if format[start] == '\\' then
-      afterArg == nextArg &&
-      if start + 1 == |format| then
-        end == start + 1 && output == ['\\']
-      else
-        var escaped := format[start + 1];
-        if escaped == 'a' then end == start + 2 && output == [7 as char]
-        else if escaped == 'b' then end == start + 2 && output == [8 as char]
-        else if escaped == 'e' then end == start + 2 && output == [27 as char]
-        else if escaped == 'f' then end == start + 2 && output == [12 as char]
-        else if escaped == 'n' then end == start + 2 && output == ['\n']
-        else if escaped == 'r' then end == start + 2 && output == ['\r']
-        else if escaped == 't' then end == start + 2 && output == ['\t']
-        else if escaped == 'v' then end == start + 2 && output == [11 as char]
-        else if escaped == '\\' then end == start + 2 && output == ['\\']
-        else if escaped == '"' then end == start + 2 && output == ['"']
-        else if BenchWorld.IsOctalDigit(escaped) then
-          var digitStart := start + 1;
-          var digits := OctalCount(format, digitStart);
-          end == digitStart + digits &&
-          output == [(OctalValue(format, digitStart, digits) % 256) as char]
-        else if escaped == 'x' then
-          var digits := HexCount(format, start + 2);
-          digits > 0 && end == start + 2 + digits &&
-          output == [(HexValue(format, start + 2, digits) % 256) as char]
-        else if escaped == 'u' || escaped == 'U' then
-          var width := if escaped == 'u' then 4 else 8;
-          HexSpan(format, start + 2, width) &&
-          var value := HexValue(format, start + 2, width);
-          !(0xd800 <= value <= 0xdfff) &&
-          end == start + 2 + width && output == UnicodeBytes(value)
-        else
-          escaped != 'c' && end == start + 2 &&
-          output == ['\\'] + Utf8.EncodeChar(escaped)
-    else if format[start] == '%' then
-      start + 1 < |format| &&
-      if format[start + 1] == '%' then
-        end == start + 2 && afterArg == nextArg && output == ['%']
-      else if format[start + 1] == 's' then
-        end == start + 2 &&
-        if nextArg < |args| then
-          afterArg == nextArg + 1 && output == Utf8.Encode(args[nextArg])
-        else
-          afterArg == nextArg && output == []
-      else
-        false
-    else
-      end == start + 1 && afterArg == nextArg && output == Utf8.EncodeChar(format[start])
+    "printf: invalid universal character name \\" + [escape] + digits + "\n"
   }
 
-  datatype FormatDerivation =
-    FormatDone |
-    FormatStep(fragment: FormatFragment, restOutput: BenchWorld.Bytes, rest: FormatDerivation) |
-    FormatStop
-
-  ghost predicate FormatStopRelation(format: string, start: nat, status: int, stderr: BenchWorld.Bytes)
+  // GNU prints the bytes of a directive that it rejects.
+  function InvalidConversionText(directive: Bytes): Bytes
   {
-    start < |format| &&
-    if format[start] == '\\' && start + 1 < |format| then
-      var escaped := format[start + 1];
-      if escaped == 'c' then status == 1 && stderr == []
-      else if escaped == 'x' && HexCount(format, start + 2) == 0 then
-        status == 2 && stderr == MissingHexMessage()
-      else if escaped == 'u' || escaped == 'U' then
-        var width := if escaped == 'u' then 4 else 8;
-        if !HexSpan(format, start + 2, width) then
-          status == 2 && stderr == MissingHexMessage()
+    "printf: " + directive + ": invalid conversion specification\n"
+  }
+
+  // The line for a directive that GNU accepts and the benchmark leaves out.
+  function UnsupportedConversionText(directive: Bytes): Bytes
+  {
+    CliText.NotSupportedText("printf", "conversion '" + directive + "'")
+  }
+
+  const Digits: Bytes := "0123456789"
+  const HexDigits: Bytes := "0123456789abcdefABCDEF"
+
+  // The escapes that stand for one fixed byte.
+  const NamedEscapes: map<RawByte, RawByte> :=
+    map['a' := 7 as char, 'b' := 8 as char, 'e' := 27 as char, 'f' := 12 as char, 'v' := 11 as char,
+        'n' := '\n', 'r' := '\r', 't' := '\t', '\\' := '\\', '"' := '"']
+
+  function DigitValue(digit: RawByte): nat
+  {
+    if '0' <= digit <= '9' then digit as int - '0' as int
+    else if 'a' <= digit <= 'f' then digit as int - 'a' as int + 10
+    else if 'A' <= digit <= 'F' then digit as int - 'A' as int + 10
+    else 0
+  }
+
+  // The number that the digits stand for in the given base.
+  function Number(digits: Bytes, base: nat): nat
+    decreases |digits|
+  {
+    if digits == [] then 0
+    else Number(digits[..|digits| - 1], base) * base + DigitValue(digits[|digits| - 1])
+  }
+
+  // The `width` lowest hexadecimal digits of `value`, with the letters of `table`.
+  function HexText(value: nat, width: nat, table: Bytes): Bytes
+    requires |table| == 16
+    decreases width
+  {
+    if width == 0 then [] else HexText(value / 16, width - 1, table) + [table[value % 16]]
+  }
+
+  // What "\u" and "\U" print in the C locale: ASCII as it is and every other code as an escape.
+  function UniversalBytes(code: nat): Bytes
+  {
+    if code < 128 then [code as char]
+    else if code < 0x10000 then "\\u" + HexText(code, 4, "0123456789ABCDEF")
+    else "\\U" + HexText(code, 8, "0123456789ABCDEF")
+  }
+
+  // data[from..to] consists of bytes of `chars`.
+  predicate Span(data: Bytes, from: int, to: int, chars: Bytes)
+  {
+    0 <= from <= to <= |data| && forall i | from <= i < to :: data[i] in chars
+  }
+
+  // data[from..to] is the longest run of bytes of `chars` that starts at `from`.
+  predicate Run(data: Bytes, from: int, to: int, chars: Bytes)
+  {
+    Span(data, from, to, chars) && (to == |data| || data[to] !in chars)
+  }
+
+  // What the format prints in each pass: fixed bytes, or the next argument for "%s".
+  datatype Piece = Text(bytes: Bytes) | StringArgument
+
+  // The unit data[lo..hi] is a byte that stands for itself, an escape, "%%" or "%s".
+  ghost predicate FormatUnit(data: Bytes, lo: int, hi: int, piece: Piece)
+  {
+    0 <= lo < |data| &&
+    if data[lo] == '\\' then EscapeUnit(data, lo, hi, piece)
+    else if data[lo] == '%' then
+      hi == lo + 2 && hi <= |data| &&
+      ((data[lo + 1] == '%' && piece == Text("%")) || (data[lo + 1] == 's' && piece == StringArgument))
+    else hi == lo + 1 && piece == Text([data[lo]])
+  }
+
+  // An escape of the format. A backslash before an unknown byte, or at the end, is printed with it.
+  ghost predicate EscapeUnit(data: Bytes, lo: int, hi: int, piece: Piece)
+    requires 0 <= lo < |data|
+  {
+    if lo + 1 == |data| then hi == lo + 1 && piece == Text("\\")
+    else
+      var e := data[lo + 1];
+      if e == 'c' then false
+      else if e in NamedEscapes then hi == lo + 2 && piece == Text([NamedEscapes[e]])
+      else if IsOctalDigit(e) then
+        // one to three digits
+        hi <= lo + 4 && (Run(data, lo + 1, hi, "01234567") || (hi == lo + 4 && Span(data, lo + 1, hi, "01234567"))) &&
+        piece == Text([(Number(data[lo + 1..hi], 8) % 256) as char])
+      else if e == 'x' then
+        // one or two digits
+        lo + 3 <= hi <= lo + 4 && (Run(data, lo + 2, hi, HexDigits) || (hi == lo + 4 && Span(data, lo + 2, hi, HexDigits))) &&
+        piece == Text([(Number(data[lo + 2..hi], 16) % 256) as char])
+      else if e == 'u' || e == 'U' then
+        hi == lo + 2 + (if e == 'u' then 4 else 8) && Span(data, lo + 2, hi, HexDigits) &&
+        var code := Number(data[lo + 2..hi], 16);
+        !(0xd800 <= code <= 0xdfff) && piece == Text(UniversalBytes(code))
+      else hi == lo + 2 && piece == Text(['\\', e])
+  }
+
+  // data[from..dollar] are digits, not all zero, and a "$" follows.
+  predicate Numbered(data: Bytes, from: int, dollar: int)
+  {
+    Span(data, from, dollar, Digits) && dollar < |data| && data[dollar] == '$' &&
+    exists i | from <= i < dollar :: data[i] != '0'
+  }
+
+  // data[from..to] is an argument number "N$", or empty if none starts at `from`.
+  ghost predicate ArgumentNumber(data: Bytes, from: int, to: int)
+  {
+    if exists dollar: int :: Numbered(data, from, dollar) then Numbered(data, from, to - 1) else to == from
+  }
+
+  // A width or a precision: digits, or "*" with an optional argument number.
+  ghost predicate Width(data: Bytes, from: int, to: int)
+  {
+    if 0 <= from < |data| && data[from] == '*' then ArgumentNumber(data, from + 1, to)
+    else Run(data, from, to, Digits)
+  }
+
+  ghost predicate Precision(data: Bytes, from: int, to: int)
+  {
+    if 0 <= from < |data| && data[from] == '.' then Width(data, from + 1, to) else to == from
+  }
+
+  // Whether GNU accepts the conversion after these flags and with or without a precision.
+  predicate Accepts(conversion: RawByte, flags: Bytes, precision: bool)
+  {
+    conversion in "aAcdeEfFgGiosuxX" &&
+    (('\'' in flags || 'I' in flags) ==> conversion !in "aAceEosxX") &&
+    ('#' in flags ==> conversion !in "cdisu") &&
+    ('0' in flags ==> conversion !in "cs") &&
+    (precision ==> conversion != 'c')
+  }
+
+  // The directive that starts with the "%" at `at`. Its conversion is at `conversion`, which is |data| if
+  // the format ends before it. `starred`: the width or the precision is "*". `valid`: GNU accepts it.
+  ghost predicate Directive(data: Bytes, at: int, conversion: int, starred: bool, valid: bool)
+  {
+    0 <= at < |data| && data[at] == '%' &&
+    exists flags: int :: ArgumentNumber(data, at + 1, flags) && AfterNumber(data, flags, conversion, starred, valid)
+  }
+
+  // "%b" and "%q" take no flags. Otherwise flags, width, precision and length modifiers come first.
+  ghost predicate AfterNumber(data: Bytes, flags: int, conversion: int, starred: bool, valid: bool)
+  {
+    if 0 <= flags < |data| && data[flags] in "bq" then conversion == flags && !starred && valid
+    else
+      exists width: int, precision: int, length: int ::
+        Run(data, flags, width, "I'-+ #0") && Width(data, width, precision) && Precision(data, precision, length) &&
+        Run(data, length, conversion, "lLhjtz") &&
+        (starred <==> exists i | width <= i < length :: 0 <= i < |data| && data[i] == '*') &&
+        (valid <==>
+         conversion < |data| && Accepts(data[conversion], data[flags..width], precision < length))
+  }
+
+  // The bytes of a directive, as far as the format holds them.
+  function DirectiveBytes(data: Bytes, at: int, conversion: int): Bytes
+    requires 0 <= at <= conversion <= |data|
+  {
+    data[at..if conversion < |data| then conversion + 1 else |data|]
+  }
+
+  // What starts at `lo` ends the run with `line` on standard error and `status`: "\c", a wrong escape, or a
+  // directive other than "%%" and "%s". A "*" is not supported, whatever follows it.
+  ghost predicate Stops(data: Bytes, lo: int, line: Bytes, status: int)
+  {
+    0 <= lo < |data| &&
+    if data[lo] == '\\' && lo + 1 < |data| then
+      var e := data[lo + 1];
+      if e == 'c' then line == [] && status == 0
+      else if e == 'x' then
+        !(lo + 2 < |data| && data[lo + 2] in HexDigits) && line == MissingHexText() && status == 1
+      else if e == 'u' || e == 'U' then
+        var end := lo + 2 + (if e == 'u' then 4 else 8);
+        status == 1 &&
+        if !Span(data, lo + 2, end, HexDigits) then line == MissingHexText()
         else
-          var value := HexValue(format, start + 2, width);
-          0xd800 <= value <= 0xdfff && status == 2 &&
-          stderr == InvalidUnicodeMessage(value, escaped == 'U')
+          var code := Number(data[lo + 2..end], 16);
+          0xd800 <= code <= 0xdfff &&
+          line == InvalidUniversalText(e, HexText(code, end - lo - 2, "0123456789abcdef"))
       else false
     else
-      format[start] == '%' &&
-      (start + 1 == |format| ||
-       (format[start + 1] != '%' && format[start + 1] != 's')) &&
-      status == 2 && stderr == UnsupportedFormatMessage()
+      data[lo] == '%' && !(lo + 1 < |data| && data[lo + 1] in "%s") && status == 1 &&
+      exists conversion: int, starred: bool, valid: bool ::
+        Directive(data, lo, conversion, starred, valid) && lo <= conversion <= |data| &&
+        line == if starred || valid then UnsupportedConversionText(DirectiveBytes(data, lo, conversion))
+        else InvalidConversionText(DirectiveBytes(data, lo, conversion))
   }
 
-  ghost predicate FormatDerivationRelation(
-    format: string,
-    args: seq<string>,
-    start: nat,
-    startArg: nat,
-    used: nat,
-    output: BenchWorld.Bytes,
-    status: int,
-    stderr: BenchWorld.Bytes,
-    derivation: FormatDerivation
-  )
-    decreases derivation
+  // The format is a row of units, followed by nothing or by something that ends the run.
+  ghost predicate FormatParts(data: Bytes, pieces: seq<Piece>, stopped: bool, line: Bytes, status: int)
   {
-    start <= |format| &&
-    startArg <= used <= |args| &&
-    match derivation
-    case FormatDone =>
-      start == |format| && used == startArg && output == [] && status == 0 && stderr == []
-    case FormatStep(fragment, restOutput, rest) =>
-      FormatFragmentRelation(
-        format, args, start, startArg,
-        fragment.end, fragment.afterArg, fragment.output) &&
-      output == fragment.output + restOutput &&
-      FormatDerivationRelation(
-        format, args, fragment.end, fragment.afterArg, used, restOutput, status, stderr, rest)
-    case FormatStop =>
-      used == startArg && output == [] && FormatStopRelation(format, start, status, stderr)
+    exists cuts: seq<int> ::
+      |cuts| == |pieces| + 1 && cuts[0] == 0 &&
+      (forall i | 0 <= i < |pieces| :: FormatUnit(data, cuts[i], cuts[i + 1], pieces[i])) &&
+      if stopped then Stops(data, cuts[|pieces|], line, status)
+      else cuts[|pieces|] == |data| && line == [] && status == 0
   }
 
-  ghost predicate FormatPassRelation(
-    format: string,
-    args: seq<string>,
-    startArg: nat,
-    used: nat,
-    output: BenchWorld.Bytes,
-    status: int,
-    stderr: BenchWorld.Bytes
-  )
+  // The number of "%s" among the pieces.
+  function ArgumentCount(pieces: seq<Piece>): nat
   {
-    exists derivation: FormatDerivation ::
-      FormatDerivationRelation(format, args, 0, startArg, used, output, status, stderr, derivation)
+    if pieces == [] then 0
+    else ArgumentCount(pieces[..|pieces| - 1]) + (if pieces[|pieces| - 1].StringArgument? then 1 else 0)
   }
 
-  datatype RepeatedDerivation =
-    RepeatedStop(used: nat, passOutput: BenchWorld.Bytes, passStatus: int, passError: BenchWorld.Bytes) |
-    RepeatedDone(used: nat, passOutput: BenchWorld.Bytes) |
-    RepeatedStep(nextArg: nat, passOutput: BenchWorld.Bytes,
-                 restOutput: BenchWorld.Bytes, rest: RepeatedDerivation)
-
-  ghost predicate RepeatedPassesFromRelation(
-    format: string,
-    args: seq<string>,
-    startArg: nat,
-    status: int,
-    output: BenchWorld.Bytes,
-    stderr: BenchWorld.Bytes,
-    derivation: RepeatedDerivation
-  )
-    decreases derivation
+  // A missing argument is empty.
+  function Argument(arguments: seq<string>, index: nat): Bytes
   {
-    match derivation
-    case RepeatedStop(used, passOutput, passStatus, passError) =>
-      (passStatus == 1 || passStatus == 2) &&
-      FormatPassRelation(format, args, startArg, used, passOutput, passStatus, passError) &&
-      status == passStatus && output == passOutput && stderr == passError
-    case RepeatedDone(used, passOutput) =>
-      FormatPassRelation(format, args, startArg, used, passOutput, 0, []) &&
-      (used == startArg || used == |args|) && status == 0 && output == passOutput &&
-      stderr == (if used == startArg && startArg < |args|
-                 then ExcessArgumentsWarning(args[startArg]) else [])
-    case RepeatedStep(nextArg, passOutput, restOutput, rest) =>
-      startArg < nextArg <= |args| &&
-      FormatPassRelation(format, args, startArg, nextArg, passOutput, 0, []) &&
-      nextArg < |args| &&
-      output == passOutput + restOutput &&
-      RepeatedPassesFromRelation(format, args, nextArg, status, restOutput, stderr, rest)
+    if index < |arguments| then Utf8.Encode(arguments[index]) else []
   }
 
-  ghost predicate RenderRelation(
-    format: string,
-    args: seq<string>,
-    ok: bool,
-    output: BenchWorld.Bytes,
-    stderr: BenchWorld.Bytes
-  )
+  // What one pass over the pieces prints, if its first "%s" takes the argument number `first`.
+  ghost function Pass(pieces: seq<Piece>, arguments: seq<string>, first: nat): Bytes
   {
-    exists status: int, derivation: RepeatedDerivation ::
-      (status == 0 || status == 1 || status == 2) &&
-      ok == (status != 2) &&
-      RepeatedPassesFromRelation(format, args, 0, status, output, stderr, derivation)
+    var parts: seq<Bytes> :=
+      seq(|pieces|, i requires 0 <= i < |pieces| =>
+        match pieces[i]
+        case Text(bytes) => bytes
+        case StringArgument => Argument(arguments, first + ArgumentCount(pieces[..i])));
+    Sequences.Concat(parts)
   }
 
-  ghost predicate EvaluationRelation(
-    raw: Schema.PrintfCmdRaw,
-    stdout: BenchWorld.Bytes,
-    stderr: BenchWorld.Bytes,
-    code: int
-  )
+  // The format is used again while arguments are left, unless it takes none or ends the run.
+  function PassCount(taken: nat, arguments: nat, stopped: bool): nat
   {
-    if Schema.HelpSelected(raw) then
-      stdout == HelpText() && stderr == RequestExcessWarning(raw) && code == 0
-    else if Schema.VersionSelected(raw) then
-      stdout == VersionText() && stderr == RequestExcessWarning(raw) && code == 0
-    else if |raw.operands| == 0 then
-      stdout == [] && stderr == MissingOperandMessage() && code == 1
+    if stopped || taken == 0 || arguments == 0 then 1 else (arguments - 1) / taken + 1
+  }
+
+  ghost function Passes(pieces: seq<Piece>, arguments: seq<string>, stopped: bool): Bytes
+  {
+    var taken := ArgumentCount(pieces);
+    var passes: seq<Bytes> :=
+      seq(PassCount(taken, |arguments|, stopped), pass requires 0 <= pass => Pass(pieces, arguments, pass * taken));
+    Sequences.Concat(passes)
+  }
+
+  // The output of all passes, then the diagnostic that ended the run, or the warning about arguments that
+  // a format without "%s" leaves.
+  ghost predicate Formatted(format: string, arguments: seq<string>, report: Report)
+  {
+    exists pieces: seq<Piece>, stopped: bool, line: Bytes, status: int ::
+      FormatParts(Utf8.Encode(format), pieces, stopped, line, status) &&
+      var warning := if !stopped && ArgumentCount(pieces) == 0 && arguments != []
+                     then ExcessArgumentsText(arguments[0]) else [];
+      report == Report([Out(Passes(pieces, arguments, stopped)), Diag(line + warning)], status)
+  }
+
+  // --help and --version count only as the whole command line. "--" may stand before the format.
+  ghost predicate PreparedSpec(raw: PrintfCmdRaw, report: Report)
+  {
+    var arguments := raw.arguments;
+    if arguments == ["--help"] then report == Printed(HelpText(), 0)
+    else if arguments == ["--version"] then report == Printed(VersionText(), 0)
     else
-      (code == 0 || code == 1) &&
-      RenderRelation(
-        raw.operands[0], raw.operands[1..], code == 0, stdout, stderr
-      )
+      var operands := if arguments != [] && arguments[0] == "--" then arguments[1..] else arguments;
+      if operands == [] then report == Rejected(MissingOperandText(), 1)
+      else Formatted(operands[0], operands[1..], report)
   }
 
-  twostate predicate PreparedSpec(raw: Schema.PrintfCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    exists stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes ::
-      EvaluationRelation(raw, stdout, stderr, exit) &&
-      plannedStdout == old(io.stdout()) + stdout &&
-      plannedStderr == old(io.stderr()) + stderr
-  }
-
-  function Emits(raw: Schema.PrintfCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessagePart1(): BenchWorld.Bytes
-  {
-    "printf: write error: "
-  }
-
-  function StreamWriteErrorMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessagePart1() + message + StreamWriteErrorMessagePart2())
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.PrintfCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: PrintfCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.PrintfCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

@@ -1,279 +1,328 @@
-include "../../../core/Utf8.dfy"
 include "../Spec/PrintfSpec.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../Spec/PrintfSchema.dfy"
+include "../Proof/PrintfProof.dfy"
 
 module PrintfCore {
-  import StreamContract = IOContract
-
   import BenchIO
+  import C = IOContract
+  import Sequences
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import Schema = PrintfSchema
-  import Spec = PrintfSpec
+  import Proof = PrintfProof
+  import opened BenchWorld
+  import opened Emission
+  import opened PrintfSchema
+  import opened PrintfSpec
 
-  function ClassifyFragment(
-    format: string,
-    args: seq<string>,
-    start: nat,
-    nextArg: nat
-  ): Spec.FragmentPlan
-    requires start < |format|
-    requires nextArg <= |args|
-  {
-    if format[start] == '\\' then
-      if start + 1 >= |format| then
-        Spec.OneFragment(Spec.FormatFragment(start + 1, nextArg, ['\\']))
-      else if format[start + 1] == 'a' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, [7 as char]))
-      else if format[start + 1] == 'b' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, [8 as char]))
-      else if format[start + 1] == 'c' then
-        Spec.StopFragment(1, [])
-      else if format[start + 1] == 'e' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, [27 as char]))
-      else if format[start + 1] == 'f' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, [12 as char]))
-      else if format[start + 1] == 'n' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['\n']))
-      else if format[start + 1] == 'r' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['\r']))
-      else if format[start + 1] == 't' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['\t']))
-      else if format[start + 1] == 'v' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, [11 as char]))
-      else if format[start + 1] == '\\' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['\\']))
-      else if format[start + 1] == '"' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['"']))
-      else if BenchWorld.IsOctalDigit(format[start + 1]) then
-        var digitStart := start + 1;
-        var digits := Spec.OctalCount(format, digitStart);
-        Spec.OneFragment(Spec.FormatFragment(
-                           digitStart + digits, nextArg,
-                           [(Spec.OctalValue(format, digitStart, digits) % 256) as char]))
-      else if format[start + 1] == 'x' then
-        var digits := Spec.HexCount(format, start + 2);
-        if digits == 0 then Spec.StopFragment(2, Spec.MissingHexMessage())
-        else Spec.OneFragment(Spec.FormatFragment(
-                                start + 2 + digits, nextArg,
-                                [(Spec.HexValue(format, start + 2, digits) % 256) as char]))
-      else if format[start + 1] == 'u' || format[start + 1] == 'U' then
-        var upper := format[start + 1] == 'U';
-        var width := if upper then 8 else 4;
-        if !Spec.HexSpan(format, start + 2, width) then
-          Spec.StopFragment(2, Spec.MissingHexMessage())
-        else
-          var value := Spec.HexValue(format, start + 2, width);
-          if 0xd800 <= value <= 0xdfff then
-            Spec.StopFragment(2, Spec.InvalidUnicodeMessage(value, upper))
-          else
-            Spec.OneFragment(Spec.FormatFragment(
-                               start + 2 + width, nextArg, Spec.UnicodeBytes(value)))
-      else
-        Spec.OneFragment(Spec.FormatFragment(
-                           start + 2, nextArg, ['\\'] + Utf8.EncodeChar(format[start + 1])))
-    else if format[start] == '%' then
-      if start + 1 >= |format| then
-        Spec.NoFragment
-      else if format[start + 1] == '%' then
-        Spec.OneFragment(Spec.FormatFragment(start + 2, nextArg, ['%']))
-      else if format[start + 1] == 's' then
-        Spec.OneFragment(Spec.FormatFragment(
-                           start + 2,
-                           if nextArg < |args| then nextArg + 1 else nextArg,
-                           if nextArg < |args| then Utf8.Encode(args[nextArg]) else []))
-      else
-        Spec.NoFragment
-    else
-      Spec.OneFragment(Spec.FormatFragment(start + 1, nextArg, Utf8.EncodeChar(format[start])))
-  }
+  // A unit of the format, or what ends the run.
+  datatype Step = Ordinary(end: int, piece: Piece) | Halt(line: Bytes, status: int)
 
-  function RenderPass(format: string, args: seq<string>, i: nat, nextArg: nat):
-    (int, BenchWorld.Bytes, nat, BenchWorld.Bytes)
-    requires i <= |format|
-    requires nextArg <= |args|
-    ensures 0 <= RenderPass(format, args, i, nextArg).0 <= 2
-    ensures RenderPass(format, args, i, nextArg).0 == 0 ==>
-              RenderPass(format, args, i, nextArg).3 == []
-    ensures nextArg <= RenderPass(format, args, i, nextArg).2 <= |args|
-    decreases |format| - i
+  method SkipRun(data: Bytes, from: int, chars: Bytes) returns (to: int)
+    requires 0 <= from <= |data|
+    ensures from <= to && Run(data, from, to, chars)
   {
-    if i >= |format| then
-      (0, [], nextArg, [])
-    else
-      match ClassifyFragment(format, args, i, nextArg)
-      case NoFragment => (2, [], nextArg, Spec.UnsupportedFormatMessage())
-      case StopFragment(status, error) => (status, [], nextArg, error)
-      case OneFragment(fragment) =>
-        var rest := RenderPass(format, args, fragment.end, fragment.afterArg);
-        (rest.0, fragment.output + rest.1, rest.2, rest.3)
-  } by method {
-    if i >= |format| {
-      return (0, [], nextArg, []);
-    } else {
-      match ClassifyFragment(format, args, i, nextArg)
-      case NoFragment =>
-        return (2, [], nextArg, Spec.UnsupportedFormatMessage());
-      case StopFragment(status, error) =>
-        return (status, [], nextArg, error);
-      case OneFragment(fragment) =>
-        var rest := RenderPass(format, args, fragment.end, fragment.afterArg);
-        return (rest.0, fragment.output + rest.1, rest.2, rest.3);
+    to := from;
+    while to < |data| && data[to] in chars
+      invariant from <= to <= |data|
+      invariant forall i | from <= i < to :: data[i] in chars
+      decreases |data| - to
+    {
+      to := to + 1;
     }
   }
 
-  function RenderRepeatedFrom(format: string, args: seq<string>, startArg: nat):
-    (int, BenchWorld.Bytes, BenchWorld.Bytes)
-    requires startArg <= |args|
-    ensures 0 <= RenderRepeatedFrom(format, args, startArg).0 <= 2
-    decreases |args| - startArg
+  // Skips at most `limit` bytes of `chars`.
+  method SkipDigits(data: Bytes, from: int, chars: Bytes, limit: nat) returns (to: int)
+    requires 0 <= from <= |data|
+    ensures from <= to <= from + limit && Span(data, from, to, chars)
+    ensures to < from + limit ==> Run(data, from, to, chars)
   {
-    var pass := RenderPass(format, args, 0, startArg);
-    if pass.0 != 0 then
-      (pass.0, pass.1, pass.3)
-    else if pass.2 == startArg then
-      if startArg == |args| then
-        (0, pass.1, [])
-      else
-        (0, pass.1, Spec.ExcessArgumentsWarning(args[startArg]))
-    else if pass.2 >= |args| then
-      (0, pass.1, [])
-    else
-      var rest := RenderRepeatedFrom(format, args, pass.2);
-      (rest.0, pass.1 + rest.1, rest.2)
-  } by method {
-    var pass := RenderPass(format, args, 0, startArg);
-    if pass.0 != 0 {
-      return (pass.0, pass.1, pass.3);
-    } else if pass.2 == startArg {
-      if startArg == |args| {
-        return (0, pass.1, []);
-      } else {
-        return (0, pass.1, Spec.ExcessArgumentsWarning(args[startArg]));
+    to := from;
+    while to < |data| && to < from + limit && data[to] in chars
+      invariant from <= to <= |data| && to <= from + limit
+      invariant forall i | from <= i < to :: data[i] in chars
+      decreases |data| - to
+    {
+      to := to + 1;
+    }
+  }
+
+  method ReadEscape(data: Bytes, lo: int) returns (step: Step)
+    requires 0 <= lo < |data| && data[lo] == '\\'
+    ensures step.Ordinary? ==> lo < step.end <= |data| && FormatUnit(data, lo, step.end, step.piece)
+    ensures step.Halt? ==> Stops(data, lo, step.line, step.status)
+  {
+    if lo + 1 == |data| {
+      return Ordinary(lo + 1, Text("\\"));
+    }
+    var e := data[lo + 1];
+    if e == 'c' {
+      return Halt([], 0);
+    }
+    if e in NamedEscapes {
+      return Ordinary(lo + 2, Text([NamedEscapes[e]]));
+    }
+    if IsOctalDigit(e) {
+      var end := SkipDigits(data, lo + 1, "01234567", 3);
+      assert data[lo + 1] in "01234567";
+      return Ordinary(end, Text([(Number(data[lo + 1..end], 8) % 256) as char]));
+    }
+    if e == 'x' {
+      var end := SkipDigits(data, lo + 2, HexDigits, 2);
+      if end == lo + 2 {
+        return Halt(MissingHexText(), 1);
       }
-    } else if pass.2 >= |args| {
-      return (0, pass.1, []);
+      assert data[lo + 2] in HexDigits;
+      return Ordinary(end, Text([(Number(data[lo + 2..end], 16) % 256) as char]));
+    }
+    if e == 'u' || e == 'U' {
+      var width := if e == 'u' then 4 else 8;
+      var end := SkipDigits(data, lo + 2, HexDigits, width);
+      if end != lo + 2 + width {
+        assert !Span(data, lo + 2, lo + 2 + width, HexDigits) by {
+          if Span(data, lo + 2, lo + 2 + width, HexDigits) {
+            assert data[end] in HexDigits;
+          }
+        }
+        return Halt(MissingHexText(), 1);
+      }
+      var code := Number(data[lo + 2..end], 16);
+      if 0xd800 <= code <= 0xdfff {
+        return Halt(InvalidUniversalText(e, HexText(code, width, "0123456789abcdef")), 1);
+      }
+      return Ordinary(end, Text(UniversalBytes(code)));
+    }
+    return Ordinary(lo + 2, Text(['\\', e]));
+  }
+
+  method ReadArgumentNumber(data: Bytes, from: int) returns (to: int)
+    requires 0 <= from <= |data|
+    ensures from <= to <= |data| && ArgumentNumber(data, from, to)
+  {
+    var dollar := SkipRun(data, from, Digits);
+    if dollar < |data| && data[dollar] == '$' && exists i | from <= i < dollar :: data[i] != '0' {
+      assert Numbered(data, from, dollar);
+      return dollar + 1;
+    }
+    forall other: int
+      ensures !Numbered(data, from, other)
+    {
+      if Numbered(data, from, other) {
+        Proof.RunEnd(data, from, dollar, other, Digits);
+      }
+    }
+    return from;
+  }
+
+  method ReadWidth(data: Bytes, from: int) returns (to: int)
+    requires 0 <= from <= |data|
+    ensures from <= to <= |data| && Width(data, from, to)
+  {
+    if from < |data| && data[from] == '*' {
+      to := ReadArgumentNumber(data, from + 1);
     } else {
-      assert startArg < pass.2 < |args|;
-      var rest := RenderRepeatedFrom(format, args, pass.2);
-      return (rest.0, pass.1 + rest.1, rest.2);
+      to := SkipRun(data, from, Digits);
     }
   }
 
-  function RenderRepeated(format: string, args: seq<string>):
-    (int, BenchWorld.Bytes, BenchWorld.Bytes)
+  method ReadPrecision(data: Bytes, from: int) returns (to: int)
+    requires 0 <= from <= |data|
+    ensures from <= to <= |data| && Precision(data, from, to)
   {
-    RenderRepeatedFrom(format, args, 0)
-  } by method {
-    return RenderRepeatedFrom(format, args, 0);
-  }
-
-  function Evaluate(raw: Schema.PrintfCmdRaw): (BenchWorld.Bytes, BenchWorld.Bytes, int)
-  {
-    if Schema.HelpSelected(raw) then
-      (Spec.HelpText(), Spec.RequestExcessWarning(raw), 0)
-    else if Schema.VersionSelected(raw) then
-      (Spec.VersionText(), Spec.RequestExcessWarning(raw), 0)
-    else if |raw.operands| == 0 then
-      ([], Spec.MissingOperandMessage(), 1)
-    else
-      var rendered := RenderRepeated(raw.operands[0], raw.operands[1..]);
-      (rendered.1, rendered.2, if rendered.0 == 2 then 1 else 0)
-  } by method {
-    if Schema.HelpSelected(raw) {
-      return (Spec.HelpText(), Spec.RequestExcessWarning(raw), 0);
-    } else if Schema.VersionSelected(raw) {
-      return (Spec.VersionText(), Spec.RequestExcessWarning(raw), 0);
-    } else if |raw.operands| == 0 {
-      return ([], Spec.MissingOperandMessage(), 1);
+    if from < |data| && data[from] == '.' {
+      to := ReadWidth(data, from + 1);
     } else {
-      var rendered := RenderRepeated(raw.operands[0], raw.operands[1..]);
-      return (rendered.1, rendered.2, if rendered.0 == 2 then 1 else 0);
+      to := from;
     }
   }
 
-  twostate predicate PreparedSummary(raw: Schema.PrintfCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
+  method ReadDirective(data: Bytes, at: int) returns (conversion: int, starred: bool, valid: bool)
+    requires 0 <= at < |data| && data[at] == '%'
+    ensures at <= conversion <= |data| && Directive(data, at, conversion, starred, valid)
   {
-    var result := Evaluate(raw);
-    plannedStdout == old(io.stdout()) + result.0 &&
-    plannedStderr == old(io.stderr()) + result.1 &&
-    exit == result.2
+    var flags := ReadArgumentNumber(data, at + 1);
+    if flags < |data| && data[flags] in "bq" {
+      conversion, starred, valid := flags, false, true;
+      assert AfterNumber(data, flags, conversion, starred, valid);
+      return;
+    }
+    var width := SkipRun(data, flags, "I'-+ #0");
+    var precision := ReadWidth(data, width);
+    var length := ReadPrecision(data, precision);
+    conversion := SkipRun(data, length, "lLhjtz");
+    starred := exists i | width <= i < length :: data[i] == '*';
+    valid := conversion < |data| && Accepts(data[conversion], data[flags..width], precision < length);
+    assert AfterNumber(data, flags, conversion, starred, valid);
   }
 
-  method Prepare(raw: Schema.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-
-    ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
+  method ReadUnit(data: Bytes, lo: int) returns (step: Step)
+    requires 0 <= lo < |data|
+    ensures step.Ordinary? ==> lo < step.end <= |data| && FormatUnit(data, lo, step.end, step.piece)
+    ensures step.Halt? ==> Stops(data, lo, step.line, step.status)
   {
-    plannedOut := [];
-    plannedErr := [];
-    ghost var initialStdout := io.stdout();
-    ghost var initialStderr := io.stderr();
-
-    ghost var preStdout := (initialStdout + plannedOut);
-    ghost var preStderr := (initialStderr + plannedErr);
-    var result := Evaluate(raw);
-    plannedOut := plannedOut + result.0;
-    assert (initialStdout + plannedOut) == preStdout + result.0;
-    plannedErr := plannedErr + result.1;
-    assert (initialStderr + plannedErr) == preStderr + result.1;
-    exit := result.2;
-    assert PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr);
+    if data[lo] == '\\' {
+      step := ReadEscape(data, lo);
+    } else if data[lo] != '%' {
+      step := Ordinary(lo + 1, Text([data[lo]]));
+    } else if lo + 1 < |data| && data[lo + 1] == '%' {
+      step := Ordinary(lo + 2, Text("%"));
+    } else if lo + 1 < |data| && data[lo + 1] == 's' {
+      step := Ordinary(lo + 2, StringArgument);
+    } else {
+      var conversion, starred, valid := ReadDirective(data, lo);
+      var directive := DirectiveBytes(data, lo, conversion);
+      step := Halt(if starred || valid then UnsupportedConversionText(directive)
+                   else InvalidConversionText(directive), 1);
+    }
   }
 
-  twostate predicate CoreSummary(raw: Schema.PrintfCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
+  method ReadFormat(data: Bytes) returns (pieces: seq<Piece>, stopped: bool, line: Bytes, status: int)
+    ensures FormatParts(data, pieces, stopped, line, status)
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
+    pieces := [];
+    ghost var cuts: seq<int> := [0];
+    var position := 0;
+    while position < |data|
+      invariant 0 <= position <= |data|
+      invariant |cuts| == |pieces| + 1 && cuts[0] == 0 && cuts[|pieces|] == position
+      invariant forall i | 0 <= i < |pieces| :: FormatUnit(data, cuts[i], cuts[i + 1], pieces[i])
+      decreases |data| - position
+    {
+      var step := ReadUnit(data, position);
+      match step
+      case Halt(diagnostic, code) =>
+        assert Stops(data, cuts[|pieces|], diagnostic, code);
+        return pieces, true, diagnostic, code;
+      case Ordinary(end, piece) =>
+        pieces := pieces + [piece];
+        cuts := cuts + [end];
+        position := end;
+    }
+    return pieces, false, [], 0;
   }
 
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
+  method CountArguments(pieces: seq<Piece>) returns (count: nat)
+    ensures count == ArgumentCount(pieces)
+  {
+    count := 0;
+    for i := 0 to |pieces|
+      invariant count == ArgumentCount(pieces[..i])
+    {
+      assert pieces[..i + 1][..i] == pieces[..i];
+      if pieces[i].StringArgument? {
+        count := count + 1;
+      }
+    }
+    assert pieces[..|pieces|] == pieces;
+  }
+
+  method RunPass(pieces: seq<Piece>, arguments: seq<string>, first: nat) returns (output: Bytes)
+    ensures output == Pass(pieces, arguments, first)
+  {
+    ghost var parts: seq<Bytes> :=
+      seq(|pieces|, i requires 0 <= i < |pieces| =>
+        match pieces[i]
+        case Text(bytes) => bytes
+        case StringArgument => Argument(arguments, first + ArgumentCount(pieces[..i])));
+    assert Pass(pieces, arguments, first) == Sequences.Concat(parts);
+    output := [];
+    var used: nat := 0;
+    for i := 0 to |pieces|
+      invariant used == ArgumentCount(pieces[..i])
+      invariant output == Sequences.Concat(parts[..i])
+    {
+      assert pieces[..i + 1][..i] == pieces[..i];
+      assert parts[..i + 1][..i] == parts[..i];
+      match pieces[i]
+      case Text(bytes) =>
+        output := output + bytes;
+      case StringArgument =>
+        var argument := Argument(arguments, first + used);
+        output := output + argument;
+        used := used + 1;
+    }
+    assert parts[..|pieces|] == parts;
+  }
+
+  method RunPasses(pieces: seq<Piece>, arguments: seq<string>, stopped: bool) returns (output: Bytes)
+    ensures output == Passes(pieces, arguments, stopped)
+  {
+    var taken := CountArguments(pieces);
+    var count := PassCount(taken, |arguments|, stopped);
+    ghost var passes: seq<Bytes> :=
+      seq(count, pass requires 0 <= pass => Pass(pieces, arguments, pass * taken));
+    assert Passes(pieces, arguments, stopped) == Sequences.Concat(passes);
+    output := [];
+    for pass := 0 to count
+      invariant output == Sequences.Concat(passes[..pass])
+    {
+      var printed := RunPass(pieces, arguments, pass * taken);
+      assert passes[..pass + 1][..pass] == passes[..pass];
+      output := output + printed;
+    }
+    assert passes[..count] == passes;
+  }
+
+  method Format(format: string, arguments: seq<string>) returns (report: Report)
+    ensures Formatted(format, arguments, report)
+  {
+    var data := Utf8.Encode(format);
+    var pieces, stopped, line, status := ReadFormat(data);
+    var output := RunPasses(pieces, arguments, stopped);
+    var taken := CountArguments(pieces);
+    var warning: Bytes := [];
+    if !stopped && taken == 0 && arguments != [] {
+      warning := ExcessArgumentsText(arguments[0]);
+    }
+    report := Report([Out(output), Diag(line + warning)], status);
+  }
+
+  method Prepare(raw: PrintfCmdRaw) returns (report: Report)
+    ensures PreparedSpec(raw, report)
+  {
+    var arguments := raw.arguments;
+    if arguments == ["--help"] {
+      return Printed(HelpText(), 0);
+    }
+    if arguments == ["--version"] {
+      return Printed(VersionText(), 0);
+    }
+    var operands := if arguments != [] && arguments[0] == "--" then arguments[1..] else arguments;
+    if operands == [] {
+      return Rejected(MissingOperandText(), 1);
+    }
+    report := Format(operands[0], operands[1..]);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: PrintfCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
-    } else {
-      exit := normalExit;
-    }
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

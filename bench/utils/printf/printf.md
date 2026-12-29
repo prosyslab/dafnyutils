@@ -155,3 +155,19 @@ Common options.
 Options must precede operands.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: ordinary bytes, the escapes `\"`, `\\`, `\a`, `\b`, `\c`, `\e`, `\f`, `\n`, `\r`, `\t`, `\v`,
+octal digits, `\xHH`, `\uHHHH` and `\UHHHHHHHH` in the format, the directives `%%` and `%s`, reuse of the
+format, the warning about unused arguments, GNU's diagnostic for an invalid conversion specification,
+`--help`, `--version`, `--` and failed writes.
+
+Not implemented:
+
+- The other directives that GNU accepts: `%b`, `%q`, the character and numeric conversions, and `%s` with flags,
+  a width, a precision, a length modifier or an argument number. A directive with a `*` width or precision is
+  left out too, also where GNU would reject it. The run stops at such a directive: the output before it is
+  written, standard error gets `printf: conversion '%5s' is not supported by this benchmark` and the status is 1.
+- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
+  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.

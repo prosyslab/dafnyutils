@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/printf/Impl/Printf.dfy
   symbol: Printf.PrintfBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: PrintfSchema.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
-          ensures PS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/printf/Impl/PrintfCore.dfy

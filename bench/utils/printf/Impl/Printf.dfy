@@ -1,68 +1,48 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/PrintfSchema.dfy"
-include "PrintfCore.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/PrintfSpec.dfy"
+include "PrintfCore.dfy"
 include "../Proof/PrintfProof.dfy"
 
 module Printf {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, PrintfBenchmarkItem._ctor, PrintfBenchmarkItem.Name, PrintfBenchmarkItem.Schema, PrintfBenchmarkItem.Decode, PrintfBenchmarkItem.PlanArgv, PrintfBenchmarkItem.RunCore
+    reveals PrintfBenchmarkItem
+
   import BenchIO
-  import PP = PrintfProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import PrintfSchema
+  import CliTypes
+  import S = PrintfSchema
   import Core = PrintfCore
-  import PS = PrintfSpec
+  import Spec = PrintfSpec
+  import Proof = PrintfProof
 
-  class {:termination false} PrintfBenchmarkItem extends BenchItem.BenchmarkItemTwostate<PrintfSchema.PrintfCmdRaw> {
-    constructor()
-    {
-    }
+  class PrintfBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.PrintfCmdRaw> {
+    constructor() {}
 
-    method Name() returns (name: string)
-    {
+    method Name() returns (name: string) {
       name := "printf";
     }
 
-    method Schema() returns (schema: CliTypes.CliSchema)
-    {
-      schema := PrintfSchema.Schema();
+    method Schema() returns (schema: CliTypes.CliSchema) {
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := PrintfSchema.ParserConfig();
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.PrintfCmdRaw) {
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: PrintfSchema.PrintfCmdRaw)
-    {
-      raw := PrintfSchema.Decode(parsed);
+    // GNU printf reads its own arguments: "--help" counts only alone and "--" only first.
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.PrintfCmdRaw>) {
+      plan := CliTypes.CliRun(S.PrintfCmdRaw(if argv == [] then [] else argv[1..]));
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := PrintfSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintfSchema.PrintfCmdRaw>)
-    {
-      plan := PrintfSchema.PlanParseFailure(err, argv);
-    }
-
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<PrintfSchema.PrintfCmdRaw>)
-    {
-      var raw := PrintfSchema.FromArgv(argv);
-      plan := CliTypes.CliRun(raw);
-    }
-
-    method RunCore(raw: PrintfSchema.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.PrintfCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures PS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      PP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

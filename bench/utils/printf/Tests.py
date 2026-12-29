@@ -226,17 +226,106 @@ def test_requested_message_excess_argument_warning_matches_coreutils(args: list[
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-def test_deferred_printf_regressions_placeholder() -> None:
-    # Not ported yet: the benchmarked printf intentionally covers only the
-    # literal, escape, and `%s` subset, so numeric, indexed, multibyte, shell-
-    # quoted, and stat-format surfaces remain outside the modeled behavior.
-    # upstream: coreutils/tests/printf/printf-hex.sh
-    # upstream: coreutils/tests/printf/printf-indexed.sh
-    # upstream: coreutils/tests/printf/printf-mb.sh
-    # upstream: coreutils/tests/printf/printf-surprise.sh
-    # upstream: coreutils/tests/printf/printf-quote.sh
-    # upstream: coreutils/tests/stat/stat-printf.pl
-    pytest.skip("covers only the verified literal-and-string printf subset")
+# Every case that GNU rejects keeps GNU's diagnostic, output prefix and status.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["%z"],
+        ["a%"],
+        ["a%", "1"],
+        ["ok %s|%-%", "v", "w"],
+        ["%0$s", "a"],
+        ["%#s"],
+        ["%0s"],
+        ["%.1c"],
+        ["%-b", "x"],
+        ["%é"],
+        ["%s%", "v", "w"],
+        ["a%y\\n"],
+        ["x%ll", "y"],
+        ["%1$%"],
+        ["a%z\\x"],
+    ],
+)
+def test_invalid_conversion_specifications_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/printf/printf-cov.pl
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_result_matches_reference(
+            run_system_printf(args, cwd),
+            run_bench_printf(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+# A directive that GNU accepts and the benchmark leaves out ends the run where GNU would go on.
+@pytest.mark.parametrize(
+    ("args", "directive"),
+    [
+        (["ab\\t%d|", "5"], "%d"),
+        (["%s=%5s", "k", "v"], "%5s"),
+        (["%-5s", "v"], "%-5s"),
+        (["%.1s", "v"], "%.1s"),
+        (["%b", "v"], "%b"),
+        (["%c", "v"], "%c"),
+        (["%q", "v"], "%q"),
+        (["%x", "1"], "%x"),
+        (["%1$s", "v"], "%1$s"),
+        (["%*s", "1", "v"], "%*s"),
+        (["%ls", "v"], "%ls"),
+        (["%lls", "v"], "%lls"),
+    ],
+)
+def test_unsupported_conversions_stop_with_the_declared_diagnostic(
+    args: list[str], directive: str
+) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        ref = run_system_printf(args, cwd)
+        bench = run_bench_printf(args, cwd)
+        assert ref[2] == 0
+        assert ref[0].startswith(bench[0])
+        line = f"printf: conversion '{directive}' is not supported by this benchmark\n"
+        assert bench[1] == line.encode()
+        assert bench[2] == 1
+
+
+# The diagnostics of wrong escapes, missing operands and unused arguments are GNU's.
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["--"],
+        [r"a\x"],
+        [r"a\u12"],
+        [r"a\ud800"],
+        [r"a\U0000DFFF"],
+        ["a", "b"],
+        ["a\\c", "b"],
+        ["", "b"],
+        ["%%", "b"],
+        ["--help", "x"],
+    ],
+)
+def test_diagnostics_match_coreutils(args: list[str]) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_result_matches_reference(
+            run_system_printf(args, cwd),
+            run_bench_printf(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+def test_long_format_and_many_arguments_match_coreutils() -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        for args in (["y" * 100000], ["a" * 50000 + "%z"], ["%s\\n"] + ["w"] * 3000):
+            assert_result_matches_reference(
+                run_system_printf(args, cwd),
+                run_bench_printf(args, cwd),
+                ignore_stderr_when_exit_nonzero=False,
+            )
 
 
 # Verify the argument schema and the implementation's proof obligations.
