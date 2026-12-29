@@ -206,5 +206,10 @@ Other differences from GNU:
   not UTF-8, a parent of it cannot be searched, or the path is longer than 4095 bytes), `mv` reports
   `target directory 'D' without a physical path is not supported by this benchmark` and moves nothing. Under a
   physical path close to that length, a long name can fail with `File name too long`.
+- A destination that is a symbolic link to nothing, written with a trailing slash. GNU finds the name taken,
+  `stat` of it fails, and GNU goes on with a status that it did not fill: with a directory as the source, `-b`
+  or `-u`, it can report that it cannot overwrite or back up the destination, or with `-u` and a file report
+  nothing and exit with status 0. `mv` reports the failed rename instead, such as `cannot move 'S' to 'D': Not a
+  directory`. Neither changes a file.
 - Where `renameat2` with `RENAME_NOREPLACE` decides in one step, `mv` first looks at both names with `lstat`.
   Under concurrent changes it can replace a file that appeared in between.
