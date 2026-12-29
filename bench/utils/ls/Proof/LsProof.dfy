@@ -7,7 +7,6 @@ module LsProof {
   import opened BenchWorld
   import opened Emission
   import opened LsSchema
-  import opened LsTime
   import opened LsSpec
 
   // ---- SIZE has one reading
