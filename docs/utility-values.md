@@ -101,27 +101,21 @@ read and prove that their value is its meaning.
 
 ### Implementation
 
-[`FactorizeFrom`](../bench/utils/factor/Impl/FactorCore.dfy) tries 2 and then odd
-divisors up to the square root of the remaining value. On division it records
-the factor and restarts at 2; a remainder beyond the square bound is the last
-factor. `RenderFactors` either lists factors or groups equal factors into
-exponents. `ProcessToken` accepts nonnegative decimal integers with an optional
-`+`; 0 and 1 have no listed factors. Operands are processed independently, or
-stdin is split into tokens when there are no operands. Invalid tokens do not
-prevent later results. Returned bytes from a failed stdin read are still
-processed; any token or read error makes the status 1.
+[`ReadNumber`](../bench/utils/factor/Impl/FactorCore.dfy) reads a text after its spaces and one `+`: digits
+only, or, from 2^128 on, any text, as GMP reads it. `PrimeFactors` divides by 2 and then by odd numbers up to
+the square root of what is left; it does not start again at 2 after a factor. `PlainFactors` lists the factors
+and `PowerFactors` (`-h`) writes one power for each run of equal factors. Without operands, `SplitInput` takes
+the words of standard input, each up to its first NUL. Invalid texts do not stop later ones. The bytes of a
+failed read are still factored; a diagnostic of any kind makes the status 1. The diagnostics come before the
+output in the report, because GNU writes them at once while the lines wait in its buffer.
 
 ### Proof idea
 
-[`PrimeFactorizationRelation`](../bench/utils/factor/Spec/FactorSpec.dfy) requires a
-nonempty, nondecreasing sequence of primes whose product is the input, for
-inputs above 1. [`FactorizeFromSatisfiesRelation`](../bench/utils/factor/Proof/FactorProof.dfy)
-maintains the absence of smaller divisors. This makes a found divisor prime,
-justifies the final remainder, and proves that prepending a factor preserves
-product and order. Output partitions connect individual primes or maximal
-equal-prime groups to their decimal text. Token and input partitions then
-connect parsing, valid output, ordered diagnostics and aggregate error status
-to `RunRelation`.
+[`Factored`](../bench/utils/factor/Spec/FactorSpec.dfy) states one line or one diagnostic for each text, and
+`Factorization` states the primes: ascending, prime, with the number as their product. `Trial` in
+[`FactorProof`](../bench/utils/factor/Proof/FactorProof.dfy) is the loop invariant of trial division: no number
+below the current divisor divides what is left, so a divisor that is found is a prime, and so is what is left
+once the divisor passes its square root. `Runs` collects the distinct primes of the runs for `-h`.
 
 ## false
 

@@ -73,3 +73,17 @@ Baillie--PSW primality test.@: Math Comp.@: 2021;90:1931--1955.@:
 https://doi.org/10.1090/mcom/3616.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: `-h`, `--exponents`, `--help` and `--version`, numbers as operands or as words of standard input,
+and GNU's reading of numbers of 2^128 and more.
+
+Not implemented:
+
+- `---debug`: it prints GNU's traces of the algorithms that it chooses, which the specification does not state.
+  It is reported as unsupported.
+- Numbers with large prime factors in reasonable time: the reference implementation finds factors by trial
+  division, so its run time grows with the second-largest prime factor and with the square root of the largest
+  one. On the development machine the prime 9999999999999937 takes about 5 seconds and 999999999999999989 about
+  50 seconds; GNU answers at once. The specification holds for these numbers too.

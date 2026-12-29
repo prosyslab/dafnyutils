@@ -4,6 +4,7 @@ import fcntl
 import os
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ import pytest
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -132,7 +135,7 @@ def assert_same_result(
     ref_result: tuple[bytes, bytes, int],
     bench_result: tuple[bytes, bytes, int],
 ) -> None:
-    assert_result_matches_reference(ref_result, bench_result)
+    assert_result_matches_reference(ref_result, bench_result, ignore_stderr_when_exit_nonzero=False)
 
 
 @pytest.mark.parametrize(
@@ -272,3 +275,125 @@ def test_escape_audit_invalid_argv_whitespace(token: str) -> None:
         ref = run_system_factor([token], cwd)
         bench = run_bench_factor([token], cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# Only spaces and one "+" may come before the digits, and nothing may follow them.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["3 "],
+        ["3\t"],
+        ["\t3"],
+        ["3\n"],
+        [" +3", "++3", "+ 3", "3+", "+", " ", ""],
+        ["-h", "0", "1", "2", "8", "360"],
+        ["--", "-5"],
+    ],
+)
+def test_operand_syntax_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/factor/factor.pl
+    assert_same_result(run_system_factor(args, tmp_path), run_bench_factor(args, tmp_path))
+
+
+# From 2^128 on the GMP library reads the number: it skips white space and reads 0 if it finds another character.
+@pytest.mark.parametrize(
+    "tail",
+    ["", " ", "x", " 0", "\v\f\r0", "-", "\t\n"],
+    ids=["plain", "space", "letter", "space-zero", "controls", "dash", "blanks"],
+)
+def test_huge_number_matches_coreutils(tmp_path: Path, tail: str) -> None:
+    # upstream: coreutils/tests/factor/factor.pl
+    for args in (
+        ["340282366920938463463374607431768211456" + tail],
+        ["-h", " +340282366920938463463374607431768211456" + tail],
+    ):
+        assert_same_result(run_system_factor(args, tmp_path), run_bench_factor(args, tmp_path))
+
+
+# A word of standard input ends at a newline, tab or space, and GNU reads it up to its first NUL.
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b" \t\n\n",
+        b"12\r\n13\v14\f\n",
+        b"5\x00x 7\x00 \x00 8\n",
+        b"\x00\x00 \x00",
+        b"340282366920938463463374607431768211456\r\n340282366920938463463374607431768211456\x00q\n",
+        b"6 " * 3000,
+    ],
+    ids=["empty", "blank", "controls", "nul", "only-nul", "huge", "long"],
+)
+def test_stdin_words_match_coreutils(tmp_path: Path, data: bytes) -> None:
+    # upstream: coreutils/tests/factor/factor.pl
+    assert_same_result(
+        run_system_factor([], tmp_path, input_data=data),
+        run_bench_factor([], tmp_path, input_data=data),
+    )
+
+
+# Option errors name the bad character or option, and --help or --version before an error wins.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-hx", "5"],
+        ["--exponents=1"],
+        ["--help=3"],
+        ["--help", "-x"],
+        ["-x", "--help"],
+        ["--version", "--bogus"],
+        ["--hel"],
+        ["---debug", "--help"],
+        ["---debug", "-x"],
+    ],
+)
+def test_option_reading_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_same_result(run_system_factor(args, tmp_path), run_bench_factor(args, tmp_path))
+
+
+@pytest.mark.parametrize("args", [["---debug", "5"], ["5", "---deb"]])
+def test_left_out_option_is_reported_as_unsupported(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Documents the option that the benchmark leaves out.
+    expected = b"factor: option '---debug' is not supported by this benchmark\n"
+    assert run_bench_factor(args, tmp_path) == (b"", expected, 1)
+
+
+@pytest.mark.parametrize(
+    "args", [["12"], ["12", "a"], ["a", "12"], ["a"], ["--help"], ["--version"]]
+)
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_FACTOR, BENCH_FACTOR_DLL, "factor", args, tmp_path, failure
+    )
+
+
+# Standard input that is closed or a directory cannot be read.
+@pytest.mark.parametrize("source", ["closed", "directory"])
+def test_unreadable_stdin_matches_coreutils(tmp_path: Path, source: str) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    directory = os.open(tmp_path, os.O_RDONLY)
+    try:
+        options: dict = {
+            "cwd": tmp_path,
+            "env": parity_env(),
+            "stdin": directory,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 0) if source == "closed" else None,
+        }
+        ref = subprocess.run(["factor"], executable=str(COREUTILS_FACTOR), **options)
+        bench = run_candidate(BENCH_FACTOR_DLL, [], **options)
+    finally:
+        os.close(directory)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )

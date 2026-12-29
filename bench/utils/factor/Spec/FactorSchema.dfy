@@ -1,114 +1,33 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module FactorSchema {
-  import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype FactorCmdRaw = FactorCmdRaw(
-    seenExponents: bool,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    operands: seq<string>
-  )
+  datatype FactorMode = ModeRun | ModeHelp | ModeVersion
 
-  method Schema() returns (s: CliTypes.CliSchema)
+  datatype FactorCmdRaw = FactorCmdRaw(mode: FactorMode, exponents: bool, operands: seq<string>)
+
+  // The long options in the order of GNU's `longopts`. "---debug" is the long name "-debug".
+  method Schema() returns (schema: CliSchema)
   {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("factor.exponents", ['h'], ["exponents"], CliTypes.NoArg),
-        CliTypes.OptionDecl("factor.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("factor.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
-    );
+    schema := CliSchema([
+                          OptionDecl("factor.exponents", ['h'], ["exponents"], NoArg),
+                          UnsupportedOption([], ["-debug"], NoArg),
+                          OptionDecl("factor.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("factor.version", [], ["version"], NoArg, Exits)
+                        ]);
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
+  // The reader stops at the first --help or --version.
+  method Decode(parsed: ParsedArgs) returns (raw: FactorCmdRaw)
   {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: FactorCmdRaw)
-  {
-    var seenExponents := false;
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    raw := FactorCmdRaw(ModeRun, false, parsed.positionals);
+    for i := 0 to |parsed.options|
     {
-      var occ := p.options[i];
-      if occ.key == "factor.exponents" {
-        seenExponents := true;
-      }
-      if occ.key == "factor.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
-        }
-      }
-      if occ.key == "factor.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
-        }
-      }
-      i := i + 1;
+      match parsed.options[i].key
+      case "factor.help" => return raw.(mode := ModeHelp);
+      case "factor.version" => return raw.(mode := ModeVersion);
+      case _ => raw := raw.(exponents := true);
     }
-
-    raw := FactorCmdRaw(
-      seenExponents,
-      seenHelp,
-      seenVersion,
-      helpTokenIndex,
-      versionTokenIndex,
-      p.positionals
-    );
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "factor: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'factor --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "factor: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'factor --help' for more information.\n"
-      else
-        "factor: invalid option\nTry 'factor --help' for more information.\n"
-    else if e.kind == CliTypes.Ambiguous then
-      "factor: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'factor --help' for more information.\n"
-    else
-      "factor: " +
-      (if e.kind == CliTypes.MissingValue
-       then "missing option value"
-       else if e.kind == CliTypes.UnexpectedValue
-         then "option does not take a value"
-         else "parse error") +
-      " at token '" + e.rawToken + "'\n"
-  }
-
-  method FormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := Utf8.Encode(ParseErrorText(e));
-  }
-
-  method PlanParseFailure(
-    e: CliTypes.ParseError,
-    argv: seq<string>
-  ) returns (plan: CliTypes.CliPlan<FactorCmdRaw>)
-  {
-    var msg := FormatParseError(e);
-    plan := CliTypes.CliEarlyExit(1, [], msg);
   }
 }

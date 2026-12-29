@@ -1,21 +1,21 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "FactorSchema.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module FactorSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import Schema = FactorSchema
+  import C = IOContract
+  import Decimal
+  import Quote = StringEscaping
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened FactorSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: factor [OPTION] [NUMBER]...\n"
     + "Print the prime factors of each specified integer NUMBER.  If none\n"
@@ -36,7 +36,7 @@ module FactorSpec {
     + "or available locally via: info '(coreutils) factor invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "factor (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -47,510 +47,221 @@ module FactorSpec {
     + "Written by Paul Rubin, Torbjorn Granlund, and Niels Moller.\n"
   }
 
-  function HelpSelected(raw: Schema.FactorCmdRaw): bool
+  const OnWriteError := OutputFailure("factor: write error", 1, AtExit)
+
+  // The texts to factor are the operands. Without operands they are the words of standard input, which newlines,
+  // tabs and spaces separate. GNU passes a word on as a C string, so it ends at its first NUL.
+
+  predicate IsDelimiter(c: char)
   {
-    raw.seenHelp &&
-    (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex)
+    c == '\n' || c == '\t' || c == ' '
   }
 
-  function VersionSelected(raw: Schema.FactorCmdRaw): bool
+  // `words` are the longest runs of other characters in `data`, in order. Delimiters stand between them.
+  ghost predicate Words(data: Bytes, words: seq<Bytes>)
   {
-    raw.seenVersion &&
-    (!raw.seenHelp || raw.versionTokenIndex < raw.helpTokenIndex)
+    exists gaps: seq<Bytes>, joined: seq<Bytes> ::
+      |gaps| == |words| + 1 && |joined| == |words| &&
+      (forall i, c | 0 <= i < |gaps| && c in gaps[i] :: IsDelimiter(c)) &&
+      (forall i | 0 < i < |words| :: gaps[i] != []) &&
+      (forall i | 0 <= i < |words| :: words[i] != [] && forall c | c in words[i] :: !IsDelimiter(c)) &&
+      (forall i | 0 <= i < |words| :: joined[i] == gaps[i] + words[i]) &&
+      data == Concat(joined) + gaps[|words|]
   }
 
-  function IsWhitespace(ch: char): bool
+  predicate CString(word: Bytes, text: Bytes)
   {
-    ch == ' ' || ch == '\t' || ch == '\n'
+    text <= word && '\0' !in text && (text == word || word[|text|] == '\0')
   }
 
-  function IsDigit(ch: char): bool
+  ghost predicate InputTexts(data: Bytes, texts: seq<Bytes>)
   {
-    '0' <= ch && ch <= '9'
+    exists words: seq<Bytes> ::
+      Words(data, words) && |texts| == |words| && forall i | 0 <= i < |words| :: CString(words[i], texts[i])
   }
 
-  predicate WhitespaceOnly(text: string)
+  function OperandTexts(operands: seq<string>): seq<Bytes>
   {
-    forall i :: 0 <= i < |text| ==> IsWhitespace(text[i])
+    seq(|operands|, i requires 0 <= i < |operands| => Utf8.Encode(operands[i]))
   }
 
-  ghost predicate TrimmedTokenRelation(token: string, trimmed: string)
+  // A text is read as spaces, at most one "+" and a number.
+
+  // `rest` is `text` without its leading spaces.
+  predicate SpacesSkipped(text: Bytes, rest: Bytes)
   {
-    exists leading: string, trailing: string ::
-      token == leading + trimmed + trailing &&
-      WhitespaceOnly(leading) &&
-      WhitespaceOnly(trailing) &&
-      (|trimmed| == 0 ||
-       (!IsWhitespace(trimmed[0]) &&
-        !IsWhitespace(trimmed[|trimmed| - 1])))
+    exists n: nat | n <= |text| ::
+      rest == text[n..] && (forall i | 0 <= i < n :: text[i] == ' ') && (rest == [] || rest[0] != ' ')
   }
 
-  ghost predicate DecimalTrace(
-    text: string,
-    start: nat,
-    value: int,
-    prefixes: seq<int>
-  )
+  function WithoutPlus(text: Bytes): Bytes
   {
-    start < |text| &&
-    |prefixes| == |text| - start + 1 &&
-    prefixes[0] == 0 &&
-    prefixes[|prefixes| - 1] == value &&
-    (forall i {:trigger text[start + i]} :: 0 <= i < |text| - start ==>
-                                              IsDigit(text[start + i])) &&
-    forall i {:trigger prefixes[i + 1]} :: 0 <= i < |text| - start ==>
-                                             prefixes[i + 1] ==
-                                             prefixes[i] * 10 + (text[start + i] as int - '0' as int)
+    if text != [] && text[0] == '+' then text[1..] else text
   }
 
-  ghost predicate DecimalRelation(text: string, start: nat, value: int)
+  predicate AllDigits(text: Bytes)
   {
-    exists prefixes: seq<int> :: DecimalTrace(text, start, value, prefixes)
+    forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
   }
 
-  ghost predicate CanonicalDecimalRelation(value: int, text: string)
+  function DigitsValue(digits: Bytes): nat
+    requires AllDigits(digits)
   {
-    0 <= value &&
-    DecimalRelation(text, 0, value) &&
-    (|text| == 1 || text[0] != '0')
+    if digits == [] then 0
+    else 10 * DigitsValue(digits[..|digits| - 1]) + (digits[|digits| - 1] as int - '0' as int)
   }
 
-  function Product(values: seq<int>): int
-    decreases |values|
+  // GNU reads a number itself while its value is below 2^128. From there on the GMP library reads the whole text:
+  // it skips white space, and it reads 0 if another character is not a digit.
+  const TwoTo128: nat := 340282366920938463463374607431768211456
+
+  // The text starts with digits whose value is 2^128 or more.
+  ghost predicate HugeStart(text: Bytes)
   {
-    if |values| == 0 then 1 else values[0] * Product(values[1..])
+    exists n: nat | n <= |text| :: AllDigits(text[..n]) && DigitsValue(text[..n]) >= TwoTo128
   }
 
-  ghost predicate Divides(divisor: int, value: int)
+  // The white space of the C locale.
+  predicate IsSpace(c: char)
   {
-    0 < divisor &&
-    exists quotient: nat :: value == divisor * quotient
+    c == ' ' || '\t' <= c <= '\r'
   }
 
-  ghost predicate Prime(value: int)
+  function WithoutSpaces(text: Bytes): Bytes
   {
-    2 <= value &&
-    forall divisor :: 2 <= divisor && divisor * divisor <= value ==>
-                        !Divides(divisor, value)
+    if text == [] then []
+    else
+      var last := text[|text| - 1];
+      WithoutSpaces(text[..|text| - 1]) + if IsSpace(last) then [] else [last]
   }
 
-  predicate Nondecreasing(values: seq<int>)
+  datatype Reading = Number(value: nat) | Invalid
+
+  // What GNU reads after the spaces and the "+".
+  ghost function ReadingOf(text: Bytes): Reading
   {
-    forall i :: 0 <= i && i + 1 < |values| ==> values[i] <= values[i + 1]
+    if text != [] && AllDigits(text) then Number(DigitsValue(text))
+    else if HugeStart(text) then
+      var digits := WithoutSpaces(text);
+      Number(if AllDigits(digits) then DigitsValue(digits) else 0)
+    else Invalid
   }
 
-  predicate SuffixMinimums(values: seq<int>)
+  // The prime factors of a number. 0 has none, and neither has 1.
+
+  predicate Divides(d: nat, n: nat)
+    requires d > 0
   {
-    forall i, j :: 0 <= i <= j < |values| ==> values[i] <= values[j]
+    n % d == 0
   }
 
-  ghost predicate PrimeFactorizationRelation(value: int, factors: seq<int>)
+  ghost predicate Prime(p: nat)
   {
-    |factors| > 0 &&
-    Product(factors) == value &&
-    (forall i :: 0 <= i < |factors| ==> Prime(factors[i])) &&
-    Nondecreasing(factors)
+    p >= 2 && forall d: nat {:trigger Divides(d, p)} | 2 <= d < p :: !Divides(d, p)
   }
 
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  function Product(values: seq<nat>): nat
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |fragments| ==>
-                                     cuts[i] <= cuts[i + 1] &&
-                                     cuts[i + 1] <= |combined| &&
-                                     cuts[i + 1] == cuts[i] + |fragments[i]| &&
-                                     combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    if values == [] then 1 else Product(values[..|values| - 1]) * values[|values| - 1]
   }
 
-  ghost predicate FactorPieceRelation(
-    factors: seq<int>,
-    lo: nat,
-    hi: nat,
-    exponents: bool,
-    piece: BenchWorld.Bytes
-  )
+  predicate Ascending(values: seq<nat>)
   {
-    lo < hi <= |factors| &&
+    forall i, j | 0 <= i < j < |values| :: values[i] <= values[j]
+  }
+
+  ghost predicate Factorization(n: nat, factors: seq<nat>)
+  {
+    if n == 0 then factors == []
+    else Product(factors) == n && Ascending(factors) && forall p | p in factors :: Prime(p)
+  }
+
+  function NumberText(value: nat): Bytes
+  {
+    Utf8.Encode(Decimal.NatText(value))
+  }
+
+  // "p", or "p^e" if the exponent e is not 1.
+  function PowerText(prime: nat, exponent: nat): Bytes
+  {
+    if exponent == 1 then NumberText(prime) else NumberText(prime) + "^" + NumberText(exponent)
+  }
+
+  // Each factor after a space. With -h each prime appears once, with the number of times that it is a factor.
+  ghost predicate FactorsText(factors: seq<nat>, exponents: bool, text: Bytes)
+  {
     if !exponents then
-      hi == lo + 1 &&
-      CanonicalDecimalRelation(factors[lo], piece)
+      exists pieces: seq<Bytes> ::
+        |pieces| == |factors| && (forall i | 0 <= i < |factors| :: pieces[i] == " " + NumberText(factors[i])) &&
+        text == Concat(pieces)
     else
-      (forall i :: lo <= i < hi ==> factors[i] == factors[lo]) &&
-      (lo == 0 || factors[lo - 1] != factors[lo]) &&
-      (hi == |factors| || factors[hi] != factors[lo]) &&
-      exists primeText: BenchWorld.Bytes ::
-        CanonicalDecimalRelation(factors[lo], primeText) &&
-        if hi - lo == 1 then
-          piece == primeText
-        else
-          exists countText: BenchWorld.Bytes ::
-            CanonicalDecimalRelation(hi - lo, countText) &&
-            piece == primeText + ['^'] + countText
+      exists primes: seq<nat>, pieces: seq<Bytes> ::
+        (forall i, j | 0 <= i < j < |primes| :: primes[i] < primes[j]) &&
+        (forall p: nat :: p in primes <==> p in factors) &&
+        |pieces| == |primes| &&
+        (forall i | 0 <= i < |primes| :: pieces[i] == " " + PowerText(primes[i], multiset(factors)[primes[i]])) &&
+        text == Concat(pieces)
   }
 
-  ghost predicate FactorOutputPartition(
-    factors: seq<int>,
-    exponents: bool,
-    output: BenchWorld.Bytes,
-    factorCuts: seq<nat>,
-    pieces: seq<BenchWorld.Bytes>,
-    outputCuts: seq<nat>,
-    fragments: seq<BenchWorld.Bytes>
-  )
+  // The number, a colon, the factors and a newline.
+  ghost predicate FactorLine(n: nat, exponents: bool, line: Bytes)
   {
-    |factorCuts| == |pieces| + 1 &&
-    factorCuts[0] == 0 &&
-    factorCuts[|factorCuts| - 1] == |factors| &&
-    (forall i :: 0 <= i < |pieces| ==> factorCuts[i] < factorCuts[i + 1]) &&
-    (forall i :: 0 <= i < |pieces| ==>
-                   FactorPieceRelation(
-                     factors, factorCuts[i], factorCuts[i + 1], exponents, pieces[i]
-                   )) &&
-    |fragments| == |pieces| &&
-    (forall i :: 0 <= i < |pieces| ==>
-                   fragments[i] == pieces[i] +
-                   (if i + 1 < |pieces| then [' '] else [])) &&
-    FragmentsConcatenate(fragments, output, outputCuts)
+    exists factors: seq<nat>, text: Bytes ::
+      Factorization(n, factors) && FactorsText(factors, exponents, text) && line == NumberText(n) + ":" + text + "\n"
   }
 
-  ghost predicate FactorOutputRelation(
-    factors: seq<int>,
-    exponents: bool,
-    output: BenchWorld.Bytes
-  )
+  function InvalidText(text: Bytes): Bytes
   {
-    exists factorCuts: seq<nat>,
-      pieces: seq<BenchWorld.Bytes>,
-      outputCuts: seq<nat>,
-      fragments: seq<BenchWorld.Bytes> ::
-      FactorOutputPartition(
-        factors, exponents, output,
-        factorCuts, pieces, outputCuts, fragments
-      )
+    "factor: " + Quote.SpecLocaleQuoteBytes(text) + " is not a valid positive integer\n"
   }
 
-  ghost predicate ValueOutputRelation(
-    value: int,
-    exponents: bool,
-    output: BenchWorld.Bytes
-  )
+  // One text gives a line on standard output, or a diagnostic.
+  ghost predicate Answered(text: Bytes, exponents: bool, output: Bytes, diagnostic: Bytes)
   {
-    exists valueText: BenchWorld.Bytes ::
-      CanonicalDecimalRelation(value, valueText) &&
-      if value <= 1 then
-        output == valueText + [':', '\n']
+    exists rest: Bytes ::
+      SpacesSkipped(text, rest) &&
+      match ReadingOf(WithoutPlus(rest))
+      case Number(n) => diagnostic == [] && FactorLine(n, exponents, output)
+      case Invalid => output == [] && diagnostic == InvalidText(text)
+  }
+
+  // All texts in order. GNU writes the diagnostics at once, while the lines wait in its output buffer.
+  ghost predicate Factored(texts: seq<Bytes>, exponents: bool, readError: Bytes, report: Report)
+  {
+    exists outputs: seq<Bytes>, diagnostics: seq<Bytes> ::
+      |outputs| == |texts| && |diagnostics| == |texts| &&
+      (forall i | 0 <= i < |texts| :: Answered(texts[i], exponents, outputs[i], diagnostics[i])) &&
+      var errors := Concat(diagnostics) + readError;
+      report == Report([Diag(errors), Out(Concat(outputs))], if errors == [] then 0 else 1)
+  }
+
+  ghost function ReadErrorText(read: IOResult<Bytes>): Bytes
+  {
+    match read
+    case Ok(_) => []
+    case Err(error) => "factor: error reading input: " + Utf8.Encode(ErrorReason(error)) + "\n"
+  }
+
+  twostate predicate PreparedSpec(raw: FactorCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
+  {
+    match raw.mode
+    case ModeHelp => io.stdin().bytes == old(io.stdin()).bytes && report == Printed(HelpText(), 0)
+    case ModeVersion => io.stdin().bytes == old(io.stdin()).bytes && report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands != [] then
+        io.stdin().bytes == old(io.stdin()).bytes &&
+        Factored(OperandTexts(raw.operands), raw.exponents, [], report)
       else
-        exists factors: seq<int>, factorText: BenchWorld.Bytes ::
-          PrimeFactorizationRelation(value, factors) &&
-          FactorOutputRelation(factors, exponents, factorText) &&
-          output == valueText + [':', ' '] + factorText + ['\n']
+        var read := C.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
+        io.stdin().bytes == C.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())).bytes &&
+        exists texts: seq<Bytes> ::
+          InputTexts(C.ReadResultData(read), texts) && Factored(texts, raw.exponents, ReadErrorText(read), report)
   }
 
-  function InvalidTokenMessagePart1(): StreamWorld.Bytes
+  twostate predicate Spec(raw: FactorCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    "factor: "
-  }
-
-  function InvalidTokenMessagePart2(): StreamWorld.Bytes
-  {
-    " is not a valid positive integer\n"
-  }
-
-  function InvalidTokenMessage(token: string): BenchWorld.Bytes
-    requires token is BenchWorld.Bytes
-  {
-    InvalidTokenMessagePart1() + SE.SpecLocaleQuoteBytes(token) + InvalidTokenMessagePart2()
-  }
-
-  function InvalidArgvTokenMessagePart1(): StreamWorld.Bytes
-  {
-    "factor: "
-  }
-
-  function InvalidArgvTokenMessagePart2(): StreamWorld.Bytes
-  {
-    " is not a valid positive integer\n"
-  }
-
-  function InvalidArgvTokenMessage(token: string): BenchWorld.Bytes
-  {
-    InvalidArgvTokenMessagePart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) +
-    InvalidArgvTokenMessagePart2()
-  }
-
-  predicate DigitsFrom(text: string, start: nat)
-  {
-    start < |text| &&
-    forall i :: start <= i < |text| ==> IsDigit(text[i])
-  }
-
-  ghost predicate TokenRelation(
-    token: string,
-    exponents: bool,
-    fromArgv: bool,
-    output: BenchWorld.Bytes,
-    errorOutput: BenchWorld.Bytes,
-    hadError: bool
-  )
-  {
-    (fromArgv || token is BenchWorld.Bytes) &&
-    exists trimmed: string ::
-      TrimmedTokenRelation(token, trimmed) &&
-      if |trimmed| == 0 || trimmed[0] == '-' then
-        output == [] &&
-        errorOutput == (if fromArgv then InvalidArgvTokenMessage(token) else InvalidTokenMessage(token)) &&
-        hadError
-      else
-        var start: nat := if trimmed[0] == '+' then 1 else 0;
-        if !DigitsFrom(trimmed, start) then
-          output == [] &&
-          errorOutput == (if fromArgv then InvalidArgvTokenMessage(token) else InvalidTokenMessage(token)) &&
-          hadError
-        else
-          exists value: int ::
-            DecimalRelation(trimmed, start, value) &&
-            ValueOutputRelation(value, exponents, output) &&
-            errorOutput == [] &&
-            !hadError
-  }
-
-  ghost predicate NulTailRelation(
-    text: BenchWorld.Bytes,
-    nulIndex: nat,
-    next: nat
-  )
-  {
-    nulIndex < next <= |text| &&
-    ((next == |text| &&
-      (forall i :: nulIndex <= i < next ==>
-                     !IsWhitespace(text[i]))) ||
-     (IsWhitespace(text[next - 1]) &&
-      (forall i :: nulIndex <= i < next - 1 ==>
-                     !IsWhitespace(text[i])))
-    )
-  }
-
-  ghost predicate InputTokenItemRelation(
-    text: BenchWorld.Bytes,
-    token: string,
-    cursor: nat,
-    start: nat,
-    end: nat,
-    next: nat
-  )
-  {
-    cursor <= start <= end <= |text| &&
-    (forall j :: cursor <= j < start ==>
-                   IsWhitespace(text[j])) &&
-    start < |text| &&
-    !IsWhitespace(text[start]) &&
-    (if text[start] == '\0' then
-       end == start &&
-       token == "" &&
-       NulTailRelation(text, start, next)
-     else
-       start < end &&
-       token == text[start..end] &&
-       (forall j :: start <= j < end ==>
-                      !IsWhitespace(text[j]) && text[j] != '\0') &&
-       (end == |text| ||
-        IsWhitespace(text[end]) ||
-        text[end] == '\0') &&
-       (if end < |text| && text[end] == '\0'
-        then NulTailRelation(text, end, next)
-        else next == end))
-  }
-
-  ghost predicate InputTokenPartitionFrom(
-    text: BenchWorld.Bytes,
-    initial: nat,
-    tokens: seq<string>,
-    cursors: seq<nat>,
-    starts: seq<nat>,
-    ends: seq<nat>
-  )
-  {
-    |cursors| == |tokens| + 1 &&
-    |starts| == |tokens| &&
-    |ends| == |tokens| &&
-    cursors[0] == initial &&
-    (forall i :: 0 <= i < |tokens| ==>
-                   InputTokenItemRelation(
-                     text, tokens[i],
-                     cursors[i], starts[i], ends[i], cursors[i + 1]
-                   )) &&
-    cursors[|tokens|] <= |text| &&
-    (forall i :: cursors[|tokens|] <= i < |text| ==>
-                   IsWhitespace(text[i]))
-  }
-
-  ghost predicate InputTokensFromRelation(
-    text: BenchWorld.Bytes,
-    initial: nat,
-    tokens: seq<string>
-  )
-  {
-    exists cursors: seq<nat>, starts: seq<nat>, ends: seq<nat> ::
-      InputTokenPartitionFrom(
-        text, initial, tokens, cursors, starts, ends
-      )
-  }
-
-  ghost predicate InputTokensRelation(
-    text: BenchWorld.Bytes,
-    tokens: seq<string>
-  )
-  {
-    InputTokensFromRelation(text, 0, tokens)
-  }
-
-  ghost predicate RunRelation(
-    tokens: seq<string>,
-    exponents: bool,
-    fromArgv: bool,
-    output: BenchWorld.Bytes,
-    errorOutput: BenchWorld.Bytes,
-    hadError: bool
-  )
-    decreases |tokens|
-  {
-    if |tokens| == 0 then
-      output == [] && errorOutput == [] && !hadError
-    else
-      exists headOutput: BenchWorld.Bytes,
-        headError: BenchWorld.Bytes,
-        headHadError: bool,
-        tailOutput: BenchWorld.Bytes,
-        tailError: BenchWorld.Bytes,
-        tailHadError: bool ::
-        TokenRelation(
-          tokens[0], exponents, fromArgv,
-          headOutput, headError, headHadError
-        ) &&
-        RunRelation(
-          tokens[1..], exponents, fromArgv,
-          tailOutput, tailError, tailHadError
-        ) &&
-        output == headOutput + tailOutput &&
-        errorOutput == headError + tailError &&
-        hadError == (headHadError || tailHadError)
-  }
-
-  function ReadErrorTextPart1(): StreamWorld.Bytes
-  {
-    "factor: error reading input: "
-  }
-
-  function ReadErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ReadErrorText(reason: string): BenchWorld.Bytes
-  {
-    ReadErrorTextPart1() + Utf8.Encode(reason) + ReadErrorTextPart2()
-  }
-
-  ghost function ReadError(err: int): BenchWorld.Bytes
-  {
-    ReadErrorText(IOContract.CLocaleErrnoTextResult(err))
-  }
-
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
-  {
-    "factor: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: Schema.FactorCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.Footprint()
-  {
-    if HelpSelected(raw) then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if VersionSelected(raw) then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else
-      var fromArgv := |raw.operands| > 0;
-      var read := IOContract.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
-      var input := IOContract.ReadResultData(read);
-      io.stdin() ==
-      (if |raw.operands| > 0
-       then old(io.stdin())
-       else IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams()))) &&
-      exists tokens: seq<string>,
-        output: BenchWorld.Bytes,
-        errorOutput: BenchWorld.Bytes,
-        hadError: bool
-        {:trigger RunRelation(tokens, raw.seenExponents, fromArgv, output, errorOutput, hadError)} ::
-        (if |raw.operands| > 0
-         then tokens == raw.operands
-         else InputTokensRelation(input, tokens)) &&
-        RunRelation(tokens, raw.seenExponents, fromArgv, output, errorOutput, hadError) &&
-        plannedStdout == old(io.stdout()) + output &&
-        plannedStderr == old(io.stderr()) + errorOutput +
-        (if fromArgv || read.Ok? then [] else ReadError(IOContract.ResultErrno(read))) &&
-        exit == (if hadError || (!fromArgv && read.Err?) then 1 else 0)
-  }
-
-  twostate predicate Spec(raw: Schema.FactorCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, old(io.stdout()) + output, old(io.stderr()) + diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

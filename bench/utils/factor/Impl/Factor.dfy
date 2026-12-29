@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/FactorSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "FactorCore.dfy"
-include "../Spec/FactorSpec.dfy"
 include "../Proof/FactorProof.dfy"
 
 module Factor {
   import BenchIO
-  import FP = FactorProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import FactorSchema
+  import CliTypes
+  import S = FactorSchema
   import Core = FactorCore
-  import FS = FactorSpec
+  import Proof = FactorProof
+  import Spec = FactorSpec
 
-  class {:termination false} FactorBenchmarkItem extends BenchItem.BenchmarkItemTwostate<FactorSchema.FactorCmdRaw> {
-    constructor()
-    {
-    }
+  class FactorBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.FactorCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,21 @@ module Factor {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := FactorSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.FactorCmdRaw)
     {
-      cfg := FactorSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: FactorSchema.FactorCmdRaw)
-    {
-      raw := FactorSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := FactorSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<FactorSchema.FactorCmdRaw>)
-    {
-      plan := FactorSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: FactorSchema.FactorCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.FactorCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures FS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      FP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
