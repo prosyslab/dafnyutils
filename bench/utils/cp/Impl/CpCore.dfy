@@ -423,12 +423,14 @@ module CpCore {
     }
     var entries, openable, err, closeErr := ReadListing(S.DirName(path), io, context);
     var highest := Highest(S.BaseName(path), entries);
+    var simple := kind == S.ExistingBackups && highest == 0;
+    var name := if simple then path + suffix else PathNames.NumberedBackupPath(path, highest + 1);
     if !openable && err == Errno.ENOMEM {
       choice := S.OutOfMemory;
-    } else if kind == S.ExistingBackups && highest == 0 {
-      choice := S.Chosen(path + suffix, false);
+    } else if (highest == 0 || S.AllNines(highest)) && |Utf8.Encode(S.BaseName(name))| > 254 {
+      choice := S.Shortened;
     } else {
-      choice := S.Chosen(PathNames.NumberedBackupPath(path, highest + 1), true);
+      choice := S.Chosen(name, !simple);
     }
   }
 
@@ -528,8 +530,6 @@ module CpCore {
       prep := Go(true, Some(name), []);
     } else if err == Errno.ENOENT {
       prep := Go(true, None, []);
-    } else if err == Errno.ENAMETOOLONG {
-      prep := Halt(memory, [Diag(CliText.NotSupportedText("cp", "a backup name that must be shortened"))], false);
     } else {
       var part := Failure("cp: cannot backup", job.dst, err, io);
       prep := Halt(memory, [part], false);
@@ -551,6 +551,9 @@ module CpCore {
     if choice.OutOfMemory? {
       var part := Failure("cp: cannot backup", job.dst, Errno.ENOMEM, io);
       return Halt(memory, [part], false);
+    }
+    if choice.Shortened? {
+      return Halt(memory, [Diag(S.ShortenedName())], false);
     }
     if choice.exclusive {
       var present := Stat(choice.name, false, io, context);
@@ -2095,21 +2098,22 @@ module CpCore {
       return Rejected(S.UsageText("cp: with --parents, the destination must be a directory"), 1);
     }
     ghost var before := io.fs();
-    var target, kind := dest, settings.backup;
+    var choice, kind := S.Chosen(dest, false), settings.backup;
     if raw.force && settings.backup != S.NoBackups && source == dest && !newDst {
       var present := Stat(dest, true, io, context);
       if present.Found? && present.status.kind == RegularKind {
-        var choice := BackupName(settings.backup, settings.suffix, dest, io, context);
-        if choice.OutOfMemory? {
-          assert S.Redirected(context, settings, raw, source, dest, newDst, before, dest, S.NoBackups, true);
-          return Rejected("cp: memory exhausted\n", 1);
-        }
-        target := choice.name;
+        choice := BackupName(settings.backup, settings.suffix, dest, io, context);
         kind := S.NoBackups;
       }
     }
-    assert S.Redirected(context, settings, raw, source, dest, newDst, before, target, kind, false);
-    var job := S.OperandJob(source, target, false, newDst);
+    assert S.Redirected(context, settings, raw, source, dest, newDst, before, kind, choice);
+    if choice.OutOfMemory? {
+      return Rejected("cp: memory exhausted\n", 1);
+    }
+    if choice.Shortened? {
+      return Rejected(S.ShortenedName(), 1);
+    }
+    var job := S.OperandJob(source, choice.name, false, newDst);
     var done, children := Copy(settings.(backup := kind), raw, job, S.NoMemory, io,
                                context);
     report := Report(done.parts, if done.ok then 0 else 1);

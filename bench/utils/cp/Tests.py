@@ -392,6 +392,46 @@ def test_taken_backup_name(executables: tuple[Path, Path], tmp_path: Path) -> No
     }
 
 
+# A simple backup of its own keeps a name of 255 bytes and fails for a longer one; one of --backup=existing has
+# at most 254 bytes where GNU makes it as cp does.
+@pytest.mark.parametrize(
+    ("args", "length"), [(["--backup=simple"], 254), (["--backup=simple"], 255), (["-b"], 253)]
+)
+def test_long_backup_name(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], length: int
+) -> None:
+    # upstream: gnulib/lib/backupfile.c check_extension.
+    name = "n" * length
+
+    def prepare(tree: Path) -> None:
+        (tree / name).write_bytes(b"kept")
+
+    assert_tree_parity(executables, [*args, "src", name], tmp_path, prepare)
+
+
+# GNU would cut these names short, which cp leaves out: nothing is moved.
+@pytest.mark.parametrize(
+    ("args", "length", "taken"),
+    [(["-b"], 254, []), (["--backup=numbered"], 251, []), (["--backup=numbered"], 250, [".~9~"])],
+)
+def test_backup_name_to_shorten(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], length: int, taken: list[str]
+) -> None:
+    name = "n" * length
+    for entry in ["", *taken]:
+        (tmp_path / (name + entry)).write_bytes(b"kept")
+    (tmp_path / "src").write_bytes(b"new")
+    actual = run_bench_utility(executables[1], [*args, "src", name], tmp_path)
+    assert actual == (
+        b"",
+        b"cp: a backup name that must be shortened is not supported by this benchmark\n",
+        1,
+    )
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ["src", *(name + entry for entry in ["", *taken])]
+    )
+
+
 # Restore the old destination backup after the source cannot be opened.
 def test_backup_rollback(executables: tuple[Path, Path], tmp_path: Path) -> None:
     # upstream: src/copy.c un_backup; tests/cp/backup-1.sh.
