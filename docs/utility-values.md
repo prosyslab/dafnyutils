@@ -162,23 +162,19 @@ exists, so `Prepare` needs no further lemma.
 
 ### Implementation
 
-[`Output`](../bench/utils/printenv/Impl/PrintenvCore.dfy) either renders every
-entry returned by `GetEnvironment`, or looks up requested names and prints
-their values in operand order. Entries are split at the first `=`; the rest
-is the value. Newline or NUL terminates each printed entry or value. Missing
-names produce no value or diagnostic, but `AnyMissing` makes the status 1
-while preserving other results. A stream failure instead returns 2.
+[`Prepare`](../bench/utils/printenv/Impl/PrintenvCore.dfy) takes the environment block from
+`GetEnvironment` in its order. Without operands `ListEntries` prints every entry. Otherwise
+`SelectOperands` prints, operand by operand, the values of all entries that set the name, so a
+name that the block holds twice prints both values. Each entry or value ends with a newline or,
+with `-0`, a NUL. A name that is not set prints nothing and makes the status 1. Usage errors and
+failed output give 2.
 
 ### Proof idea
 
-[`EnvironmentOutputRelation` and `OperandResultRelation`](../bench/utils/printenv/Spec/PrintenvSpec.dfy)
-separate complete environment listing from requested-name lookup. The former
-uses the IO-provided entry order; it does not impose sorting on a map.
-[`LookupEntryRepresentedEnvironment`](../bench/utils/printenv/Proof/PrintenvProof.dfy)
-proves that splitting and searching the contracted entry sequence agrees with
-map membership and values. `OperandResultFromEnvironmentEntries` lifts that
-fact to ordered output and missing-name status; the listing proof preserves
-every returned entry and its terminator.
+[`PreparedSpec`](../bench/utils/printenv/Spec/PrintenvSpec.dfy) states both cases: `Listing`
+joins every entry, and `Selection` joins for each operand the values of the entries that set its
+name (`Sets`); the status is 1 if some operand is not set (`IsSet`). The loops of Core keep the
+pieces as witnesses, so no lemma about the environment is needed.
 
 ## printf
 

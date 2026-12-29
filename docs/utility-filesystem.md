@@ -167,49 +167,42 @@ to observed native results, including incomplete directory reads.
 
 ### Implementation
 
-[MkdirCore.RunCore](../bench/utils/mkdir/Impl/MkdirCore.dfy#L59) calls `CreateDirectory`
-once per operand, in order, requesting mode `0777`; the IO contract applies the
-umask. It collects a verbose announcement only for successful creations and an
-error for failed creations, continues through the operands, and finally publishes
-the collected streams.
+[`CreateAll`](../bench/utils/mkdir/Impl/MkdirCore.dfy) calls `CreateDirectory` once for each
+operand, in order, with mode `0777`; the IO contract applies the umask. `Create` makes the part
+of the report for one operand: the diagnostic of a failed call or, with `--verbose`, the name of
+the created directory. A later failure keeps the directories that were created before it.
+`Prepare` handles help, version and a missing operand.
 
 ### Proof idea
 
-[MkdirSpec.CreationResults](../bench/utils/mkdir/Spec/MkdirSpec.dfy#L234) requires a
-sequence of filesystems connected by the directory-creation contract.
-[OrderedPieces](../bench/utils/mkdir/Spec/MkdirSpec.dfy#L218) partitions stdout and
-stderr into exactly the pieces belonging to those results.
-[MkdirProof.ExtendCreations](../bench/utils/mkdir/Proof/MkdirProof.dfy#L10) and
-`ExtendPieces` preserve these properties as the loop appends an operand.
-`AssembleRun` packages the witnesses and `Complete` combines them with stream
-outcomes. The normal creation result succeeds only if every creation succeeded;
-a later failure preserves earlier created directories.
+[`Creations`](../bench/utils/mkdir/Spec/MkdirSpec.dfy) connects the file systems before and
+after each call by the directory-creation contract, and `RunReport` states one part for each
+operand and the status.
+[`ExtendCreations`](../bench/utils/mkdir/Proof/MkdirProof.dfy) adds one call to the chain as the
+loop goes on.
 
 ## mkfifo
 
 ### Implementation
 
-[`DecideMode`](../bench/utils/mkfifo/Impl/MkfifoCore.dfy) resolves the optional octal
-or symbolic MODE before processing any operand.
-[`ParseMode` and `ComputeMeaning`](../bench/utils/mkfifo/Impl/MkfifoModeCore.dfy)
-use loops to parse and evaluate the expression. Symbolic modes start from `0666`;
-octal modes specify the result directly.
-`RunOperands` creates each FIFO in order. With `-m`, it sets permissions after
-successful creation; otherwise the creation contract applies the process umask.
-It continues after operand failures and retains earlier effects, including a
-FIFO whose permission change fails. Security-context options remain outside
-the [documented scope](../bench/utils/mkfifo/mkfifo.md).
+[`Choose`](../bench/utils/mkfifo/Impl/MkfifoCore.dfy) decides the permission bits before any
+operand: `0666` without `-m`, else the value of the octal or symbolic MODE, which
+[`ParseMode` and `ComputeMeaning`](../bench/utils/mkfifo/Impl/MkfifoModeCore.dfy) parse and
+evaluate with loops. A MODE that sets other bits than permissions is refused. `CreateAll` then
+calls `MakeFifo` for each operand, which creates the FIFO and, with `-m`, sets its permissions.
+A failure does not end the run and keeps earlier effects, including a FIFO whose permission
+change fails. Security-context options remain outside the
+[documented scope](../bench/utils/mkfifo/mkfifo.md).
 
 ### Proof idea
 
-[`ModeDenotes`](../bench/utils/mkfifo/Spec/MkfifoSpec.dfy) describes valid MODE
-strings through abstract expressions, their `Render` text, and their `Meaning`.
+[`ModeDenotes`](../bench/utils/mkfifo/Spec/MkfifoSpec.dfy) describes valid MODE strings through
+abstract expressions, their `Render` text and their `Meaning`, and `Chooses` says which bits or
+which diagnostic a MODE gives.
 [`ParseModeOfRender` and `ParseModeRenders`](../bench/utils/mkfifo/Proof/MkfifoModeProof.dfy)
-connect the parser to that relation in both directions. `OperandResults` and
-`OrderedDiagnostics` require connected filesystem states and diagnostic pieces
-for every operand. [`ExtendLoop`, `AssembleRun`, and `Complete`](../bench/utils/mkfifo/Proof/MkfifoProof.dfy)
-combine those witnesses with native creation, permission, and stream contracts
-to establish the final [`RunCore`](../bench/utils/mkfifo/Impl/Mkfifo.dfy) obligation.
+connect the parser to that grammar in both directions. `Creations` requires connected file
+systems and one outcome for each operand, and `OperandPart` says what an outcome prints.
+[`ExtendCreations`](../bench/utils/mkfifo/Proof/MkfifoProof.dfy) adds one operand to the chain.
 
 ## mv
 
@@ -269,24 +262,23 @@ order and makes any unignored failure determine the normal exit status.
 
 ### Implementation
 
-[RmdirCore.RemoveOperand](../bench/utils/rmdir/Impl/RmdirCore.dfy#L174) attempts a
-directory, then walks upward through its parents when requested and when the
-previous removal succeeded. It stops the chain at a failure or at a path without
-a parent, and continues with later operands. The ignore-nonempty policy recognizes
-known nonempty errors and probes the directory for selected ambiguous errors.
-Verbose output reports attempted removals, including failed attempts.
+[`RemoveOperand`](../bench/utils/rmdir/Impl/RmdirCore.dfy) removes an operand and, with `-p`,
+then the parents that the text of its path names, for as long as the removals succeed. `Remove`
+makes one call: with `--verbose` it announces the removal, and for a failure that
+`--ignore-fail-on-non-empty` does not hide it builds GNU's diagnostic. `IgnoreFailure` lists the
+directory for the errors that leave this open, and `FailureDiagnostic` finds out for a path with
+a trailing slash whether it names a link that is not followed. `RemoveAll` joins the calls of all
+operands.
 
 ### Proof idea
 
-[RmdirSpec.RemovalRelation](../bench/utils/rmdir/Spec/RmdirSpec.dfy#L293) connects one
-attempt to the trusted removal operation, ignored-failure decision, and diagnostic
-pathname. [ChainWitness](../bench/utils/rmdir/Spec/RmdirSpec.dfy#L328) requires adjacent
-parent paths and filesystem states, permits continuation only after a successful
-removal, specifies the stopping condition, and partitions output in attempt order.
-[RmdirProof.AppendChain](../bench/utils/rmdir/Proof/RmdirProof.dfy#L163) maintains these
-facts; the batch proof joins complete chains in operand order. Nonempty probes
-are justified by open/read/close contracts and restore the legacy handle map.
-An ignored failure is accepted for the exit result but still stops parent removal.
+[`PreparedSpec`](../bench/utils/rmdir/Spec/RmdirSpec.dfy) states the run as a sequence of calls,
+split into one chain for each operand. `OperandRemovals` says which calls a chain holds, `Linked`
+connects the file systems, and `Called` binds each call to the removal contract and its
+diagnostic. [`Done` and `DoneExtend`](../bench/utils/rmdir/Proof/RmdirProof.dfy) keep these
+facts as the operands are done, and `DoneImpliesPrepared` gives `PreparedSpec`. Listing a
+directory leaves the handle map as it was. An ignored failure does not make the run fail, but it
+ends the chain.
 
 ## stat
 
@@ -369,19 +361,14 @@ in sizing or truncation need not undo a newly created file.
 
 ### Implementation
 
-[UnlinkCore.Prepare](../bench/utils/unlink/Impl/UnlinkCore.dfy#L67) handles information
-and operand-count errors, then makes one `UnlinkPath` call for the selected path.
-It emits no normal output and turns a native failure into the specified quoted
-pathname and error diagnostic. Stream publication follows the filesystem attempt.
+[`Prepare`](../bench/utils/unlink/Impl/UnlinkCore.dfy) handles help, version and a wrong number
+of operands, and otherwise calls `UnlinkPath` once. Success prints nothing; a failure prints the
+quoted path and the errno text with status 1.
 
 ### Proof idea
 
-[UnlinkSpec.UnlinkResult](../bench/utils/unlink/Spec/UnlinkSpec.dfy#L149) is the
-before/after relation supplied by `UnlinkPathSpec`.
-[PreparedSpec](../bench/utils/unlink/Spec/UnlinkSpec.dfy#L251) ties that outcome to
-filesystem effects, diagnostics, and the normal exit, while information and
-operand errors use their own cases.
-[UnlinkProof.CoreSummaryImpliesSpec](../bench/utils/unlink/Proof/UnlinkProof.dfy#L22)
-combines the prepared relation with the trusted stream-write results. The utility
-proof establishes the call and reporting behavior; inode removal and hard-link
-semantics reside in the IO contract.
+[`PreparedSpec`](../bench/utils/unlink/Spec/UnlinkSpec.dfy) ties the report and the file system
+to the outcome of that one call (`UnlinkResult`, from `UnlinkPathSpec`). `Prepare` proves it
+directly, and [`ReportImpliesSpec`](../bench/utils/unlink/Proof/UnlinkProof.dfy) only joins it
+with the shared [`Emitted`](../bench/core/Emission.dfy). Inode removal and hard-link semantics
+are in the IO contract.
