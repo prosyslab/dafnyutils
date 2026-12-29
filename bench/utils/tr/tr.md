@@ -70,3 +70,8 @@ Not implemented:
 - Character classes `[:name:]`, equivalence classes `[=c=]` and repeats `[c*]` and `[c*n]`, also with an escape
   for `c`: the set is reported as unsupported, also where GNU would report an error in the construct. A `[:`
   or `[=` without its closing pair and a `[c*` without a `]` stay literal bytes, as in GNU.
+
+Differences:
+
+- `-d` and `-s` collect their output one byte at a time and need much more memory than GNU. With 4 MB of input
+  `tr -s a` needed 440 MB, where GNU needed 18 MB.

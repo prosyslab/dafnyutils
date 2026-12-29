@@ -396,6 +396,17 @@ def test_literal_brackets_match_coreutils(tmp_path: Path, operand: str) -> None:
     assert_tr_parity(["-d", operand], tmp_path, input_data=b"[]:=*a-c=b\\")
 
 
+# A long set is read in one pass, also where no bracket form is closed.
+@pytest.mark.parametrize(
+    "args",
+    [["a" * 100_000, "b"], ["-d", "[:" * 30_000], ["-d", "[a*" * 30_000]],
+    ids=["bytes", "open-class", "open-repeat"],
+)
+def test_long_set_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - The set reader must not take quadratic time.
+    assert_tr_parity(args, tmp_path, input_data=b"a[:*b\n")
+
+
 # Options of GNU tr that the benchmark leaves out are named, not reported as unknown.
 @pytest.mark.parametrize(
     ("args", "option"),

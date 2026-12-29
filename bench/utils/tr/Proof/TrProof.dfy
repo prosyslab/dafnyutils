@@ -38,6 +38,60 @@ module TrProof {
   {
   }
 
+  // A unit has at most four bytes, so the first four decide it.
+  lemma UnitPrefix(text: Bytes, length: nat)
+    requires text != [] && length == if |text| < 4 then |text| else 4
+    ensures UnitLength(text[..length]) == UnitLength(text)
+    ensures UnitElement(text[..length]) == UnitElement(text)
+    ensures UnitWarning(text[..length]) == UnitWarning(text)
+  {
+  }
+
+  // An escape or a ']' ends the search for the end of a repeat.
+  predicate Stops(elements: seq<Element>, k: nat)
+  {
+    k < |elements| && (elements[k].escaped || elements[k].byte == ']')
+  }
+
+  // Delimited by the last closing pairs: there is one after `i` exactly if the last one is.
+  lemma DelimitedByLast(elements: seq<Element>, i: nat, colon: int, equals: int)
+    requires -1 <= colon < |elements| && -1 <= equals < |elements|
+    requires colon >= 0 ==> Bare(elements, colon, ':') && Bare(elements, colon + 1, ']')
+    requires forall k | colon < k < |elements| :: !(Bare(elements, k, ':') && Bare(elements, k + 1, ']'))
+    requires equals >= 0 ==> Bare(elements, equals, '=') && Bare(elements, equals + 1, ']')
+    requires forall k | equals < k < |elements| :: !(Bare(elements, k, '=') && Bare(elements, k + 1, ']'))
+    ensures Delimited(elements, i) <==>
+            (Bare(elements, i + 1, ':') && i + 2 <= colon) || (Bare(elements, i + 1, '=') && i + 2 <= equals)
+  {
+    if Bare(elements, i + 1, ':') && i + 2 <= colon {
+      assert elements[i + 1].byte == ':';
+    }
+    if Bare(elements, i + 1, '=') && i + 2 <= equals {
+      assert elements[i + 1].byte == '=';
+    }
+  }
+
+  lemma RepeatedAtStop(elements: seq<Element>, i: nat, stop: nat)
+    requires Bare(elements, i + 2, '*') && i + 3 <= stop <= |elements|
+    requires forall k | i + 3 <= k < stop :: !Stops(elements, k)
+    requires stop < |elements| ==> Stops(elements, stop)
+    ensures Repeated(elements, i) <==> stop < |elements| && !elements[stop].escaped
+  {
+    if stop < |elements| && !elements[stop].escaped {
+      assert elements[stop].byte == ']';
+      forall k | i + 3 <= k <= stop
+        ensures !elements[k].escaped
+      {
+        assert k < stop ==> !Stops(elements, k);
+      }
+    }
+    if Repeated(elements, i) {
+      var j :| i + 3 <= j < |elements| && elements[j].byte == ']' && forall k | i + 3 <= k <= j :: !elements[k].escaped;
+      assert Stops(elements, j);
+      assert stop <= j;
+    }
+  }
+
   // The second pass has read `elements` up to `at`.
   ghost predicate Expanding(elements: seq<Element>, at: nat, cuts: seq<nat>, pieces: seq<Bytes>, bytes: Bytes)
   {

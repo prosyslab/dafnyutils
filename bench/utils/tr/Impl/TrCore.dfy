@@ -25,10 +25,13 @@ module TrCore {
       invariant at <= |text| && Unquoting(text, at, cuts, elements, notes, warnings)
       decreases |text| - at
     {
-      var rest := text[at..];
-      var element := UnitElement(rest);
-      var note := UnitWarning(rest);
-      var next: nat := at + UnitLength(rest);
+      // A unit has at most four bytes. A slice of the whole rest would be copied for each element.
+      var unit := text[at..if |text| - at < 4 then |text| else at + 4];
+      UnitPrefix(text[at..], |unit|);
+      assert text[at..][..|unit|] == unit;
+      var element := UnitElement(unit);
+      var note := UnitWarning(unit);
+      var next: nat := at + UnitLength(unit);
       UnquoteStep(text, at, cuts, elements, notes, warnings);
       elements, warnings := elements + [element], warnings + note;
       cuts, notes := cuts + [next], notes + [note];
@@ -37,52 +40,35 @@ module TrCore {
     UnquoteEnd(text, cuts, elements, notes, warnings);
   }
 
-  // Whether the "[:" or "[=" at i has its closing pair.
-  method IsDelimited(elements: seq<Element>, i: nat) returns (found: bool)
-    requires i + 2 < |elements|
-    ensures found == Delimited(elements, i)
+  // The last place where `delimiter` stands before a ']', or -1.
+  method LastCloser(elements: seq<Element>, delimiter: RawByte) returns (last: int)
+    ensures -1 <= last < |elements|
+    ensures last >= 0 ==> Bare(elements, last, delimiter) && Bare(elements, last + 1, ']')
+    ensures forall k | last < k < |elements| :: !(Bare(elements, k, delimiter) && Bare(elements, k + 1, ']'))
   {
-    found := false;
-    if !Bare(elements, i + 1, ':') && !Bare(elements, i + 1, '=') {
-      return;
-    }
-    var delimiter := elements[i + 1].byte;
-    for j := i + 2 to |elements|
-      invariant forall k | i + 2 <= k < j :: !(Bare(elements, k, delimiter) && Bare(elements, k + 1, ']'))
+    last := |elements| - 1;
+    while last >= 0 && !(Bare(elements, last, delimiter) && Bare(elements, last + 1, ']'))
+      invariant -1 <= last < |elements|
+      invariant forall k | last < k < |elements| :: !(Bare(elements, k, delimiter) && Bare(elements, k + 1, ']'))
     {
-      if Bare(elements, j, delimiter) && Bare(elements, j + 1, ']') {
-        return true;
-      }
+      last := last - 1;
     }
   }
 
-  // Whether "[c*" at i has its ']' before the next escape.
-  method IsRepeated(elements: seq<Element>, i: nat) returns (found: bool)
-    requires i + 2 < |elements|
-    ensures found == Repeated(elements, i)
+  // The first place from `from` that ends a repeat, an escape or a ']'. No place before `known` does.
+  method NextStop(elements: seq<Element>, from: nat, known: nat) returns (stop: nat)
+    requires from <= |elements| && known <= |elements|
+    requires forall k | from <= k < known :: !Stops(elements, k)
+    ensures from <= stop <= |elements|
+    ensures forall k | from <= k < stop :: !Stops(elements, k)
+    ensures stop < |elements| ==> Stops(elements, stop)
   {
-    if !Bare(elements, i + 2, '*') {
-      return false;
-    }
-    var j := i + 3;
-    while j < |elements| && !elements[j].escaped && elements[j].byte != ']'
-      invariant i + 3 <= j <= |elements|
-      invariant forall k | i + 3 <= k < j :: !elements[k].escaped && elements[k].byte != ']'
+    stop := if known < from then from else known;
+    while stop < |elements| && !elements[stop].escaped && elements[stop].byte != ']'
+      invariant from <= stop <= |elements|
+      invariant forall k | from <= k < stop :: !Stops(elements, k)
     {
-      j := j + 1;
-    }
-    found := j < |elements| && !elements[j].escaped;
-  }
-
-  method IsLeftOut(elements: seq<Element>, i: nat) returns (leftOut: bool)
-    ensures leftOut == LeftOutAt(elements, i)
-  {
-    if !(i + 2 < |elements| && Bare(elements, i, '[')) {
-      return false;
-    }
-    leftOut := IsDelimited(elements, i);
-    if !leftOut {
-      leftOut := IsRepeated(elements, i);
+      stop := stop + 1;
     }
   }
 
@@ -91,16 +77,32 @@ module TrCore {
     ensures Constructs(elements, reading)
   {
     hide *;
+    reveal LeftOutAt, Repeated;
     var bytes: Bytes := [];
     ghost var cuts: seq<nat> := [0];
     ghost var pieces: seq<Bytes> := [];
     var at: nat := 0;
+    // The closing pairs are searched once and `stop` only moves forward, so a set is read in linear time.
+    var colon := LastCloser(elements, ':');
+    var equals := LastCloser(elements, '=');
+    var stop: nat := 0;
     ReadingStart(elements);
     while at < |elements|
       invariant at <= |elements| && Expanding(elements, at, cuts, pieces, bytes)
+      invariant stop <= |elements| && forall k | at + 3 <= k < stop :: !Stops(elements, k)
       decreases |elements| - at
     {
-      var leftOut := IsLeftOut(elements, at);
+      var leftOut := false;
+      if at + 2 < |elements| && Bare(elements, at, '[') {
+        DelimitedByLast(elements, at, colon, equals);
+        leftOut := (Bare(elements, at + 1, ':') && at + 2 <= colon) || (Bare(elements, at + 1, '=') && at + 2 <= equals);
+        if !leftOut && Bare(elements, at + 2, '*') {
+          stop := NextStop(elements, at + 3, stop);
+          leftOut := stop < |elements| && !elements[stop].escaped;
+          RepeatedAtStop(elements, at, stop);
+        }
+      }
+      assert leftOut == LeftOutAt(elements, at);
       if leftOut {
         ReadingLeftOut(elements, at, cuts, pieces, bytes);
         return LeftOut;
