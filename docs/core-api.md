@@ -186,8 +186,9 @@ in the `## Benchmark scope` sections.
   same, except `tee`, which differs (see `tee.md`).
 - More than 4096 bytes of output that cannot be written. The model has one standard output buffer without a size
   limit and writes at the end; GNU writes each time its buffer of 4096 bytes is full, so it can notice the failure
-  before the end. `expand`, `fold` and `uniq` check their writes and then stop: they read no further input and
-  print no diagnostic of later work, while the utility prints them all. A program that checks only at exit can
+  before the end. Some programs check their writes and then stop, as `expand`, `fold`, `nl`, `paste` and `uniq`
+  do: they read no further input and print no diagnostic of later work, while the utility prints them all. A
+  program that checks only at exit can
   have nothing left to write by then, so its last line has no reason: with a long value, `printenv` says
   `printenv: write error` where the utility adds `: No space left on device`.
 - Both streams in one file or pipe (`2>&1`). The model keeps standard output and standard error as two streams
@@ -205,7 +206,7 @@ close-on-exec flag, which an inherited descriptor never has.
 `IOResult<T>` is `Results.Result<T, IOError>`, i.e. `Ok(v) | Err(e)` from
 [Result.dfy](../bench/core/Result.dfy). The shared type exposes only result
 construction, inspection and error-propagation projections. Utilities implement
-any result mapping or binding they need; Seq's proof maps its parse result locally.
+any result mapping or binding they need.
 
 - `BenchIO.Process()`: the process's `IO` handle.
 - `BenchIO.Exit(code)`: exits the process.
