@@ -21,8 +21,6 @@ ROOT = Path(__file__).resolve().parents[2]
 GUARD_MARK = "// GUARD"
 GOAL_MARK = "// GOAL"
 REFUTED = "could not be proved"
-# Admissibility files of a specification that does not use the current contracts yet.
-WAITING_FOR_MIGRATION = {"nl_utf8_separator.dfy": "the nl specification is not migrated"}
 MEMBER = re.compile(
     r"^  (?:(?:ghost|twostate|least|greatest|opaque) )*"
     r"(?:lemma|method|function|predicate|datatype|type|newtype|const|class|trait|iterator)\b"
@@ -35,11 +33,7 @@ FINISHED = re.compile(r"^Dafny program verifier finished with \d+ verified", re.
 def sources(root: Path) -> tuple[list[Path], list[Path]]:
     """Return the positive files and the guard files."""
     positive = sorted((root / "bench/core").glob("*.dfy"))
-    positive += sorted(
-        path
-        for path in (root / "tests/core").glob("*.dfy")
-        if path.name not in WAITING_FOR_MIGRATION
-    )
+    positive += sorted((root / "tests/core").glob("*.dfy"))
     guards = sorted((root / "tests/core/guards").glob("*.dfy"))
     if not positive or not guards:
         raise SystemExit("verify-core: core sources or guards are missing")
@@ -157,8 +151,6 @@ def main(argv: list[str] | None = None) -> int:
     positive, guards = sources(ROOT)
     logs = ROOT / "_build/verify-core"
     logs.mkdir(parents=True, exist_ok=True)
-    for name, reason in WAITING_FOR_MIGRATION.items():
-        print(f"SKIPPED tests/core/{name}: {reason}")
     failed = 0
     # Large files first, so that no long verification starts last.
     ordered = sorted(positive + guards, key=lambda path: path.stat().st_size, reverse=True)

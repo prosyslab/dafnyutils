@@ -1,960 +1,320 @@
-include "../Spec/NlSchema.dfy"
+include "../Proof/NlProof.dfy"
 include "../Spec/NlSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 
 module NlCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import NlSchema
-  import Spec = NlSpec
+  import C = IOContract
+  import CliText
+  import Decimal
+  import Errnos
+  import Result = Results
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened NlProof
+  import opened NlSchema
+  import opened NlSpec
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  twostate predicate PreparedSummary(
-    raw: NlSchema.NlCmdRaw,
-    io: BenchIO.IO,
-    exit: int,
-    new readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    new inputFragments: seq<BenchWorld.Bytes>,
-    new combined: BenchWorld.Bytes,
-    new inputCuts: seq<nat>,
-    new errorFragments: seq<BenchWorld.Bytes>,
-    new errorOutput: BenchWorld.Bytes,
-    new errorCuts: seq<nat>,
-    hadError: bool,
-    hasDelimiter: bool,
-    new outputPart: BenchWorld.Bytes
-  , plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
+  method SplitLines(text: Bytes) returns (lines: seq<Bytes>)
+    ensures LinesOf(text, lines)
   {
-    var cmd := NlSchema.Command(raw);
-    if cmd.mode == NlSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.HelpText() &&
-      plannedStderr == NlSchema.OptionErrorsText(cmd.optionErrors) &&
-      exit == 0
-    else if cmd.mode == NlSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.VersionText() &&
-      plannedStderr == NlSchema.OptionErrorsText(cmd.optionErrors) &&
-      exit == 0
-    else if cmd.mode != NlSchema.ModeRun then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == [] &&
-      plannedStderr == Spec.ModeErrorMessage(cmd) &&
-      exit == 1
-    else
-      InputTraceSummary(
-        cmd, old(io.fs()), old(io.stdin()), readResults, inputFragments,
-        combined, inputCuts, errorFragments, errorOutput, errorCuts,
-        hadError, hasDelimiter,
-        old(io.trustedStreams())
-      , io.stdin()) &&
-      (if hasDelimiter then
-         outputPart == []
-       else
-         OutputSummary(cmd, combined, outputPart)) &&
-      plannedStdout == outputPart &&
-      plannedStderr == errorOutput +
-      (if hasDelimiter then
-         Spec.UnsupportedLogicalPageDelimiterMessage()
-       else
-         []) &&
-      exit == (if hasDelimiter || hadError then 1 else 0)
-  }
-
-  opaque function NormalizeInputData(data: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    if |data| > 0 && data[|data| - 1] != '\n' then
-      data + ['\n']
-    else
-      data
-  } by method {
-    reveal NormalizeInputData();
-    if |data| > 0 && data[|data| - 1] != '\n' {
-      return data + ['\n'];
-    } else {
-      return data;
-    }
-  }
-
-  opaque ghost function PrefixStdinCore(cmd: NlSchema.NlCmd, before: BenchWorld.Bytes, count: nat,
-                                        observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-    requires count <= |cmd.inputs|
-    decreases count
-  {
-    if count == 0 then before else
-    var previous := PrefixStdinCore(cmd, before, count - 1, observations);
-    if cmd.inputs[count - 1].Stdin? then IOContract.ObservedReadStdinRemainingFields(previous, observations) else previous
-  }
-
-  lemma PrefixStdinStep(cmd: NlSchema.NlCmd, before: BenchWorld.Bytes, count: nat,
-                        observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult)
-    requires count < |cmd.inputs|
-    ensures PrefixStdinCore(cmd, before, count + 1, observations) ==
-            (if cmd.inputs[count].Stdin? then IOContract.ObservedReadStdinRemainingFields(
-                                                PrefixStdinCore(cmd, before, count, observations), observations)
-             else PrefixStdinCore(cmd, before, count, observations))
-  {
-    reveal PrefixStdinCore();
-  }
-
-  ghost predicate InputTraceSummary(
-    cmd: NlSchema.NlCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    inputFragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    inputCuts: seq<nat>,
-    errorFragments: seq<BenchWorld.Bytes>,
-    errorOutput: BenchWorld.Bytes,
-    errorCuts: seq<nat>,
-    hadError: bool,
-    hasDelimiter: bool,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  , postStdin: BenchWorld.Bytes)
-  {
-    postStdin == PrefixStdinCore(cmd, preStdin, |cmd.inputs|, preStreams) &&
-    |readResults| == |cmd.inputs| &&
-    |inputFragments| == |cmd.inputs| &&
-    |errorFragments| == |cmd.inputs| &&
-    (forall i :: 0 <= i < |cmd.inputs| ==>
-                   Spec.ReadResultRelation(cmd, preFs, PrefixStdinCore(cmd, preStdin, i, preStreams), i, readResults[i], preStreams) &&
-                   inputFragments[i] ==
-                   (match readResults[i]
-                    case Ok(data) => NormalizeInputData(data)
-                    case Err(error) => if error.StreamFailure? then NormalizeInputData(error.partial) else []) &&
-                   errorFragments[i] ==
-                   Spec.ErrorPiece(cmd.inputs[i], readResults[i])) &&
-    Spec.FragmentsConcatenate(
-      inputFragments, combined, inputCuts) &&
-    Spec.FragmentsConcatenate(
-      errorFragments, errorOutput, errorCuts) &&
-    hadError ==
-    (exists i :: 0 <= i < |cmd.inputs| &&
-                 Spec.HadErrorPiece(cmd.inputs[i], readResults[i])) &&
-    (exists lines: seq<BenchWorld.Bytes>,
-       terminated: seq<bool>,
-       fragments: seq<BenchWorld.Bytes>,
-       cuts: seq<nat> ::
-       Spec.LinePartitionRelation(
-         combined, lines, terminated, fragments, cuts) &&
-       hasDelimiter ==
-       (exists i :: 0 <= i < |lines| &&
-                    Spec.IsLogicalPageDelimiterLine(lines[i])))
-  }
-
-  ghost predicate LineNumberFromSummary(
-    cmd: NlSchema.NlCmd,
-    lines: seq<BenchWorld.Bytes>,
-    start: nat,
-    numbers: seq<nat>
-  )
-  {
-    |numbers| == |lines| + 1 &&
-    numbers[0] == start &&
-    forall i {:trigger numbers[i]} :: 0 <= i < |lines| ==>
-                                        numbers[i + 1] == numbers[i] +
-                                        (if Spec.ShouldNumber(cmd.bodyStyle, |lines[i]| > 0) then 1 else 0)
-  }
-
-  ghost predicate LineNumberSummary(
-    cmd: NlSchema.NlCmd,
-    lines: seq<BenchWorld.Bytes>,
-    numbers: seq<nat>
-  )
-  {
-    LineNumberFromSummary(cmd, lines, 1, numbers)
-  }
-
-  ghost predicate LineRenderSummary(
-    cmd: NlSchema.NlCmd,
-    line: BenchWorld.Bytes,
-    terminated: bool,
-    number: nat,
-    outputFragment: BenchWorld.Bytes
-  )
-  {
-    outputFragment ==
-    Spec.LinePrefix(cmd, |line| > 0, number as int) + line +
-    (if terminated then ['\n'] else [])
-  }
-
-  ghost predicate OutputWitnessSummary(
-    cmd: NlSchema.NlCmd,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    lines: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    lineFragments: seq<BenchWorld.Bytes>,
-    lineCuts: seq<nat>,
-    numbers: seq<nat>,
-    outputFragments: seq<BenchWorld.Bytes>,
-    outputCuts: seq<nat>
-  )
-  {
-    Spec.LinePartitionRelation(
-      data, lines, terminated, lineFragments, lineCuts) &&
-    LineNumberSummary(cmd, lines, numbers) &&
-    |outputFragments| == |lines| &&
-    (forall i :: 0 <= i < |lines| ==>
-                   LineRenderSummary(
-                     cmd, lines[i], terminated[i], numbers[i], outputFragments[i])) &&
-    Spec.FragmentsConcatenate(outputFragments, output, outputCuts)
-  }
-
-  ghost predicate OutputSummary(
-    cmd: NlSchema.NlCmd,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
-  {
-    exists lines: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      lineFragments: seq<BenchWorld.Bytes>,
-      lineCuts: seq<nat>,
-      numbers: seq<nat>,
-      outputFragments: seq<BenchWorld.Bytes>,
-      outputCuts: seq<nat> ::
-      OutputWitnessSummary(
-        cmd, data, output, lines, terminated, lineFragments, lineCuts,
-        numbers, outputFragments, outputCuts)
-  }
-
-  ghost function ShiftCuts(cuts: seq<nat>, offset: nat): seq<nat>
-  {
-    seq(|cuts|, i requires 0 <= i < |cuts| => cuts[i] + offset)
-  }
-
-  lemma SliceAfterPrefix(
-    head: BenchWorld.Bytes,
-    tail: BenchWorld.Bytes,
-    start: nat,
-    end: nat
-  )
-    requires start <= end <= |tail|
-    ensures (head + tail)[|head| + start..|head| + end] ==
-            tail[start..end]
-  {
-  }
-
-  lemma {:isolate_assertions} PrependByteFragment(
-    head: BenchWorld.Bytes,
-    tailFragments: seq<BenchWorld.Bytes>,
-    tail: BenchWorld.Bytes,
-    tailCuts: seq<nat>
-  )
-    requires Spec.FragmentsConcatenate(
-               tailFragments, tail, tailCuts
-             )
-    ensures Spec.FragmentsConcatenate(
-              [head] + tailFragments,
-              head + tail,
-              [0] + ShiftCuts(tailCuts, |head|)
-            )
-  {
-    reveal Spec.FragmentsConcatenate();
-    forall i: nat {:trigger ([0] + ShiftCuts(
-      tailCuts, |head|
-      ))[i]} | i < |[head] + tailFragments|
-      ensures ([0] + ShiftCuts(tailCuts, |head|))[i] <=
-              ([0] + ShiftCuts(tailCuts, |head|))[i + 1] &&
-              ([0] + ShiftCuts(tailCuts, |head|))[i + 1] <=
-              |head + tail| &&
-              ([0] + ShiftCuts(tailCuts, |head|))[i + 1] ==
-              ([0] + ShiftCuts(tailCuts, |head|))[i] +
-              |([head] + tailFragments)[i]| &&
-              (head + tail)[
-              ([0] + ShiftCuts(tailCuts, |head|))[i]..
-              ([0] + ShiftCuts(tailCuts, |head|))[i + 1]
-              ] == ([head] + tailFragments)[i]
-    {
-      if i > 0 {
-        SliceAfterPrefix(
-          head, tail, tailCuts[i - 1], tailCuts[i]
-        );
-      }
-    }
-  }
-
-  lemma {:isolate_assertions} AppendByteFragment(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>,
-    tail: BenchWorld.Bytes
-  )
-    requires Spec.FragmentsConcatenate(fragments, combined, cuts)
-    ensures Spec.FragmentsConcatenate(
-              fragments + [tail],
-              combined + tail,
-              cuts + [|combined + tail|]
-            )
-  {
-    reveal Spec.FragmentsConcatenate();
-    forall i: nat {:trigger (cuts + [|combined + tail|])[i]} |
-      i < |fragments + [tail]|
-      ensures (cuts + [|combined + tail|])[i] <=
-              (cuts + [|combined + tail|])[i + 1] &&
-              (cuts + [|combined + tail|])[i + 1] <= |combined + tail| &&
-              (cuts + [|combined + tail|])[i + 1] ==
-              (cuts + [|combined + tail|])[i] +
-              |(fragments + [tail])[i]| &&
-              (combined + tail)[
-              (cuts + [|combined + tail|])[i]..
-              (cuts + [|combined + tail|])[i + 1]
-              ] == (fragments + [tail])[i]
-    {
-    }
-  }
-
-  method LinesFromMethod(
-    data: BenchWorld.Bytes,
-    current: BenchWorld.Bytes
-  ) returns (
-      lines: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      ghost fragments: seq<BenchWorld.Bytes>,
-      ghost cuts: seq<nat>
-    )
-    requires forall j: nat :: j < |current| ==> current[j] != '\n'
-    ensures Spec.LinePartitionRelation(
-              current + data, lines, terminated, fragments, cuts
-            )
-  {
-    var all := current + data;
-    var i := 0;
+    hide *;
+    reveal LinesOf, Concat;
     lines := [];
-    terminated := [];
-    fragments := [];
-    cuts := [0];
-    reveal Spec.LinePartitionRelation();
-    reveal Spec.FragmentsConcatenate();
-    while i < |all|
-      invariant 0 <= i <= |all|
-      invariant Spec.LinePartitionRelation(all[..i], lines, terminated, fragments, cuts)
-      invariant i < |all| ==> forall k: nat :: k < |terminated| ==> terminated[k]
-      decreases |all| - i
+    var start := 0;
+    assert Terminated([]) == [] by {
+      reveal Terminated;
+    }
+    for i := 0 to |text|
+      invariant start <= i
+      invariant start == 0 || text[start - 1] == '\n'
+      invariant '\n' !in text[start..i]
+      invariant forall line | line in lines :: '\n' !in line
+      invariant Concat(Terminated(lines)) == text[..start]
     {
-      var j := i;
-      while j < |all| && all[j] != '\n'
-        invariant i <= j <= |all|
-        invariant forall k: nat :: i <= k < j ==> all[k] != '\n'
-        decreases |all| - j
-      {
-        j := j + 1;
+      if text[i] == '\n' {
+        TerminatedSnoc(lines, text[start..i]);
+        assert text[..i + 1] == text[..start] + text[start..i] + ['\n'];
+        lines := lines + [text[start..i]];
+        start := i + 1;
+      } else {
+        assert text[start..i + 1] == text[start..i] + [text[i]];
       }
-      var line := all[i..j];
-      var hasNewline := j < |all|;
-      var next := if hasNewline then j + 1 else j;
-      var fragment := all[i..next];
-      assert '\n' !in line;
-      assert fragment == line + (if hasNewline then ['\n'] else []);
-      AppendByteFragment(fragments, all[..i], cuts, fragment);
-      assert all[..i] + fragment == all[..next];
-      lines := lines + [line];
-      terminated := terminated + [hasNewline];
-      fragments := fragments + [fragment];
-      cuts := cuts + [next];
-      i := next;
+    }
+    if start < |text| {
+      TerminatedSnoc(lines, text[start..]);
+      assert text[start..] == text[start..|text|];
+      assert text + ['\n'] == text[..start] + text[start..] + ['\n'];
+      assert text[|text| - 1] == text[start..][|text| - 1 - start];
+      lines := lines + [text[start..]];
+    } else {
+      assert text[..start] == text;
     }
   }
 
-  method LinesMethod(data: BenchWorld.Bytes) returns (
-      lines: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      ghost fragments: seq<BenchWorld.Bytes>,
-      ghost cuts: seq<nat>
-    )
-    ensures Spec.LinePartitionRelation(
-              data, lines, terminated, fragments, cuts
-            )
+  // The number of bytes of an input that nl reads.
+  method ReadLength(result: IOResult<Bytes>) returns (length: nat)
+    ensures var data := C.ReadResultData(result);
+            length <= |data| &&
+            if CutShort(result) then (length == 0 || data[length - 1] == '\n') && '\n' !in data[length..]
+            else length == |data|
   {
-    lines, terminated, fragments, cuts := LinesFromMethod(data, []);
+    var data := C.ReadResultData(result);
+    length := |data|;
+    if CutShort(result) {
+      while length > 0 && data[length - 1] != '\n'
+        invariant length <= |data|
+        invariant '\n' !in data[length..]
+      {
+        assert data[length - 1..] == [data[length - 1]] + data[length..];
+        length := length - 1;
+      }
+    }
   }
 
-  method HasDelimiterLinesMethod(
-    lines: seq<BenchWorld.Bytes>
-  ) returns (found: bool)
-    ensures found == (exists i ::
-                        (0 <= i < |lines| &&
-                         Spec.IsLogicalPageDelimiterLine(lines[i])))
+  method SplitInput(result: IOResult<Bytes>) returns (lines: seq<Bytes>)
+    ensures InputLines(result, lines)
+  {
+    var length := ReadLength(result);
+    lines := SplitLines(C.ReadResultData(result)[..length]);
+  }
+
+  method SplitInputs(results: seq<IOResult<Bytes>>) returns (lines: seq<seq<Bytes>>)
+    ensures |lines| == |results|
+    ensures forall i: nat | i < |results| :: InputLines(results[i], lines[i])
+  {
+    lines := [];
+    for i := 0 to |results|
+      invariant |lines| == i
+      invariant forall j: nat | j < i :: InputLines(results[j], lines[j])
+    {
+      var own := SplitInput(results[i]);
+      lines := lines + [own];
+    }
+  }
+
+  method ReadAll(inputs: seq<Input>, io: BenchIO.IO) returns (results: seq<IOResult<Bytes>>)
+    modifies io.stdinRegion
+    ensures InputsRead(inputs, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), results)
+  {
+    results := [];
+    ghost var states := [io.stdin()];
+    for i := 0 to |inputs|
+      invariant |results| == i && |states| == i + 1
+      invariant states[0] == old(io.stdin()) && states[i] == io.stdin()
+      invariant forall j: nat | j < i ::
+          InputRead(inputs[j], io.fs(), io.trustedStreams(), states[j], states[j + 1], results[j])
+    {
+      var result;
+      match inputs[i] {
+        case Stdin => result := io.ReadStdin();
+        case File(path) => result := io.ReadFile(path);
+      }
+      results := results + [result];
+      states := states + [io.stdin()];
+    }
+  }
+
+  method HasSectionLine(lines: seq<seq<Bytes>>) returns (found: bool)
+    ensures found == exists i, line | 0 <= i < |lines| && line in lines[i] :: SectionLine(line)
   {
     found := false;
-    var i := 0;
-    while i < |lines|
-      invariant 0 <= i <= |lines|
-      invariant found == (exists j :: 0 <= j < i && Spec.IsLogicalPageDelimiterLine(lines[j]))
-      decreases |lines| - i
+    for i := 0 to |lines|
+      invariant found == exists j, line | 0 <= j < i && line in lines[j] :: SectionLine(line)
     {
-      found := found || Spec.IsLogicalPageDelimiterLine(lines[i]);
-      i := i + 1;
-    }
-  }
-
-  method RenderLineMethod(
-    cmd: NlSchema.NlCmd,
-    line: BenchWorld.Bytes,
-    terminated: bool,
-    number: nat
-  ) returns (out: BenchWorld.Bytes)
-    ensures LineRenderSummary(cmd, line, terminated, number, out)
-  {
-    var prefix := Spec.LinePrefix(cmd, |line| > 0, number as int);
-    out := prefix + line + (if terminated then ['\n'] else []);
-    reveal LineRenderSummary();
-  }
-
-  method RenderLinesMethod(
-    cmd: NlSchema.NlCmd,
-    lines: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    start: nat
-  ) returns (
-      out: BenchWorld.Bytes,
-      ghost numbers: seq<nat>,
-      ghost outputFragments: seq<BenchWorld.Bytes>,
-      ghost outputCuts: seq<nat>
-    )
-    requires |terminated| == |lines|
-    ensures LineNumberFromSummary(cmd, lines, start, numbers)
-    ensures |outputFragments| == |lines|
-    ensures forall i: nat :: i < |lines| ==>
-                               LineRenderSummary(
-                                 cmd, lines[i], terminated[i], numbers[i], outputFragments[i]
-                               )
-    ensures Spec.FragmentsConcatenate(
-              outputFragments, out, outputCuts
-            )
-  {
-    out := [];
-    numbers := [start];
-    outputFragments := [];
-    outputCuts := [0];
-    reveal LineNumberFromSummary();
-    reveal Spec.FragmentsConcatenate();
-    var i := 0;
-    var number := start;
-    while i < |lines|
-      invariant 0 <= i <= |lines|
-      invariant |numbers| == i + 1
-      invariant number == numbers[i]
-      invariant LineNumberFromSummary(cmd, lines[..i], start, numbers)
-      invariant |outputFragments| == i
-      invariant forall j: nat :: j < i ==>
-                                   LineRenderSummary(cmd, lines[j], terminated[j], numbers[j], outputFragments[j])
-      invariant Spec.FragmentsConcatenate(outputFragments, out, outputCuts)
-      decreases |lines| - i
-    {
-      var part := RenderLineMethod(cmd, lines[i], terminated[i], number);
-      var selected := Spec.ShouldNumber(cmd.bodyStyle, |lines[i]| > 0);
-      var next := number + (if selected then 1 else 0);
-      AppendByteFragment(outputFragments, out, outputCuts, part);
-      out := out + part;
-      numbers := numbers + [next];
-      outputFragments := outputFragments + [part];
-      outputCuts := outputCuts + [|out|];
-      number := next;
-      i := i + 1;
-    }
-  }
-
-  method {:isolate_assertions} Prepare(
-    raw: NlSchema.NlCmdRaw,
-    io: BenchIO.IO
-  ) returns (
-      exit: int,
-      ghost readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-      ghost inputFragments: seq<BenchWorld.Bytes>,
-      ghost combinedWitness: BenchWorld.Bytes,
-      ghost inputCuts: seq<nat>,
-      ghost errorFragments: seq<BenchWorld.Bytes>,
-      ghost errorOutput: BenchWorld.Bytes,
-      ghost errorCuts: seq<nat>,
-      ghost hadErrorWitness: bool,
-      ghost hasDelimiterWitness: bool,
-      ghost outputPart: BenchWorld.Bytes
-    , plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-    modifies io.stdinRegion
-    ensures PreparedSummary(
-              raw, io, exit, readResults, inputFragments, combinedWitness,
-              inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-              hasDelimiterWitness, outputPart
-            , plannedOut, plannedErr)
-  {
-    plannedOut := [];
-    plannedErr := [];
-
-    ghost var preFs := io.fs();
-    ghost var preStreams := io.trustedStreams();
-    ghost var preStdin := io.stdin();
-    var cmd := NlSchema.Command(raw);
-    readResults := [];
-    inputFragments := [];
-    combinedWitness := [];
-    inputCuts := [0];
-    errorFragments := [];
-    errorOutput := [];
-    errorCuts := [0];
-    hadErrorWitness := false;
-    hasDelimiterWitness := false;
-    outputPart := [];
-
-    if cmd.mode == NlSchema.ModeHelp {
-      var help := Spec.HelpText();
-      var diagnostics := NlSchema.OptionErrorsText(cmd.optionErrors);
-      plannedOut := plannedOut + help;
-      plannedErr := plannedErr + diagnostics;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert plannedOut == help;
-      assert plannedErr == diagnostics;
-      assert PreparedSummary(
-          raw, io, exit, readResults, inputFragments, combinedWitness,
-          inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-          hasDelimiterWitness, outputPart
-        , plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    if cmd.mode == NlSchema.ModeVersion {
-      var version := Spec.VersionText();
-      var diagnostics := NlSchema.OptionErrorsText(cmd.optionErrors);
-      plannedOut := plannedOut + version;
-      plannedErr := plannedErr + diagnostics;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert plannedOut == version;
-      assert plannedErr == diagnostics;
-      assert PreparedSummary(
-          raw, io, exit, readResults, inputFragments, combinedWitness,
-          inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-          hasDelimiterWitness, outputPart
-        , plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    if cmd.mode != NlSchema.ModeRun {
-      var err := Spec.ModeErrorMessage(cmd);
-      plannedErr := plannedErr + err;
-      exit := 1;
-      assert io.stdin() == preStdin;
-      assert plannedOut == [];
-      assert plannedErr == err;
-      assert PreparedSummary(
-          raw, io, exit, readResults, inputFragments, combinedWitness,
-          inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-          hasDelimiterWitness, outputPart
-        , plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    var combined: BenchWorld.Bytes := [];
-    var err: BenchWorld.Bytes := [];
-    var hadError := false;
-    var seenStdin := false;
-
-    assert PrefixStdinCore(cmd, preStdin, 0, preStreams) == preStdin by { reveal PrefixStdinCore(); }
-    var i := 0;
-    assert io.stdin() == PrefixStdinCore(cmd, preStdin, i, preStreams) by {
-      hide *;
-      reveal PrefixStdinCore();
-    }
-    while i < |cmd.inputs|
-      invariant 0 <= i <= |cmd.inputs|
-      invariant plannedOut == []
-      invariant plannedErr == []
-      invariant |readResults| == i
-      invariant |inputFragments| == i
-      invariant |errorFragments| == i
-      invariant forall j: nat :: j < i ==>
-                                   Spec.ReadResultRelation(cmd, preFs, PrefixStdinCore(cmd, preStdin, j, preStreams), j, readResults[j],
-                                                           preStreams
-                                   ) &&
-                                   inputFragments[j] ==
-                                   (match readResults[j]
-                                    case Ok(data) => NormalizeInputData(data)
-                                    case Err(error) => if error.StreamFailure? then NormalizeInputData(error.partial) else []) &&
-                                   errorFragments[j] ==
-                                   Spec.ErrorPiece(cmd.inputs[j], readResults[j])
-      invariant Spec.FragmentsConcatenate(
-                  inputFragments, combined, inputCuts
-                )
-      invariant Spec.FragmentsConcatenate(
-                  errorFragments, err, errorCuts
-                )
-      invariant hadError ==
-                (exists j :: 0 <= j < i &&
-                             Spec.HadErrorPiece(cmd.inputs[j], readResults[j]))
-      invariant seenStdin ==
-                (exists j :: 0 <= j < i &&
-                             cmd.inputs[j] == NlSchema.Stdin)
-      invariant io.stdin() == PrefixStdinCore(cmd, preStdin, i, preStreams)
-      decreases |cmd.inputs| - i
-    {
-      var input := cmd.inputs[i];
-      ghost var beforeReadStdin := io.stdin();
-      assert beforeReadStdin == PrefixStdinCore(cmd, preStdin, i, preStreams);
-      var readResult: BenchWorld.IOResult<BenchWorld.Bytes>;
-      var piece: BenchWorld.Bytes;
-      var errorPiece: BenchWorld.Bytes;
-      var pieceHadError: bool;
-      match input {
-        case Stdin =>
-          readResult := io.ReadStdin();
-          piece := NormalizeInputData(IOContract.ReadResultData(readResult));
-          errorPiece := Spec.ErrorPiece(input, readResult);
-          pieceHadError := readResult.Err?;
-        case File(path) =>
-          readResult := io.ReadFile(path);
-          assert readResult ==
-                 IOContract.ObservedReadFileResultFields(preFs, preStreams, path);
-          if readResult.Ok? {
-            piece := NormalizeInputData(readResult.v);
-            errorPiece := [];
-            pieceHadError := false;
-          } else {
-            piece := [];
-            errorPiece := Spec.ErrorMessage(path, readResult.e);
-            pieceHadError := true;
-          }
-      }
-      assert io.stdin() == (if input.Stdin? then
-                              IOContract.ObservedReadStdinRemainingFields(beforeReadStdin, preStreams) else beforeReadStdin) by { hide *; }
-      assert Spec.ReadResultRelation(cmd, preFs, PrefixStdinCore(cmd, preStdin, i, preStreams), i, readResult,
-                                     preStreams
-        ) by {
-        reveal Spec.ReadResultRelation();
-      }
-      assert piece ==
-             (match readResult
-              case Ok(data) => NormalizeInputData(data)
-              case Err(error) => if error.StreamFailure? then NormalizeInputData(error.partial) else []);
-      assert errorPiece == Spec.ErrorPiece(input, readResult);
-      assert pieceHadError ==
-             Spec.HadErrorPiece(input, readResult);
-      AppendByteFragment(inputFragments, combined, inputCuts, piece);
-      AppendByteFragment(errorFragments, err, errorCuts, errorPiece);
-      ghost var nextInputCut: nat := |combined + piece|;
-      ghost var nextErrorCut: nat := |err + errorPiece|;
-      readResults, inputFragments, inputCuts, combined :=
-        readResults + [readResult],
-        inputFragments + [piece],
-        inputCuts + [nextInputCut],
-        combined + piece;
-      errorFragments, errorCuts, err :=
-        errorFragments + [errorPiece],
-        errorCuts + [nextErrorCut],
-        err + errorPiece;
-      assert Spec.FragmentsConcatenate(
-          inputFragments, combined, inputCuts);
-      assert Spec.FragmentsConcatenate(
-          errorFragments, err, errorCuts);
-      assert forall j: nat :: j < i + 1 ==>
-                                Spec.ReadResultRelation(cmd, preFs, PrefixStdinCore(cmd, preStdin, j, preStreams), j, readResults[j],
-                                                        preStreams
-                                ) &&
-                                inputFragments[j] ==
-                                (match readResults[j]
-                                 case Ok(data) => NormalizeInputData(data)
-                                 case Err(error) => if error.StreamFailure? then NormalizeInputData(error.partial) else []) &&
-                                errorFragments[j] ==
-                                Spec.ErrorPiece(cmd.inputs[j], readResults[j]) by {
-        forall j: nat | j < i + 1
-          ensures Spec.ReadResultRelation(cmd, preFs, PrefixStdinCore(cmd, preStdin, j, preStreams), j, readResults[j],
-                                          preStreams
-                  ) &&
-                  inputFragments[j] ==
-                  (match readResults[j]
-                   case Ok(data) => NormalizeInputData(data)
-                   case Err(error) => if error.StreamFailure? then NormalizeInputData(error.partial) else []) &&
-                  errorFragments[j] ==
-                  Spec.ErrorPiece(cmd.inputs[j], readResults[j])
-        {
-          if j == i {
-            assert readResults[j] == readResult;
-            assert inputFragments[j] == piece;
-          }
+      for k := 0 to |lines[i]|
+        invariant found == ((exists j, line | 0 <= j < i && line in lines[j] :: SectionLine(line)) ||
+                            exists m | 0 <= m < k :: SectionLine(lines[i][m]))
+      {
+        if SectionLine(lines[i][k]) {
+          found := true;
         }
       }
-      ghost var priorHadError := hadError;
-      hadError := hadError || pieceHadError;
-      assert priorHadError ==
-             (exists j :: (0 <= j < i &&
-                           Spec.HadErrorPiece(cmd.inputs[j], readResults[j])));
-      assert (exists j :: (0 <= j < i + 1 &&
-                           Spec.HadErrorPiece(cmd.inputs[j], readResults[j]))) <==>
-             ((exists j :: (0 <= j < i &&
-                            Spec.HadErrorPiece(cmd.inputs[j], readResults[j]))) ||
-              Spec.HadErrorPiece(cmd.inputs[i], readResults[i])) by {
-        if exists j :: (0 <= j < i + 1 &&
-                        Spec.HadErrorPiece(cmd.inputs[j], readResults[j])) {
-          var j :| (0 <= j < i + 1 &&
-                    Spec.HadErrorPiece(cmd.inputs[j], readResults[j]));
-          if j < i {
-            assert exists k :: (0 <= k < i &&
-                                Spec.HadErrorPiece(cmd.inputs[k], readResults[k]));
-          } else {
-            assert j == i;
-          }
-        }
-        if (exists j :: (0 <= j < i &&
-                         Spec.HadErrorPiece(cmd.inputs[j], readResults[j]))) ||
-           Spec.HadErrorPiece(cmd.inputs[i], readResults[i]) {
-          if exists j :: (0 <= j < i &&
-                          Spec.HadErrorPiece(cmd.inputs[j], readResults[j])) {
-            var j :| (0 <= j < i &&
-                      Spec.HadErrorPiece(cmd.inputs[j], readResults[j]));
-            assert exists k :: (0 <= k < i + 1 &&
-                                Spec.HadErrorPiece(cmd.inputs[k], readResults[k]));
-          } else {
-            assert exists k :: (0 <= k < i + 1 &&
-                                Spec.HadErrorPiece(cmd.inputs[k], readResults[k]));
-          }
-        }
-      }
-      assert hadError ==
-             (exists j :: (0 <= j < i + 1 &&
-                           Spec.HadErrorPiece(cmd.inputs[j], readResults[j])));
-      ghost var priorSeenStdin := seenStdin;
-      seenStdin := seenStdin || input == NlSchema.Stdin;
-      assert priorSeenStdin ==
-             (exists j :: (0 <= j < i &&
-                           cmd.inputs[j] == NlSchema.Stdin));
-      assert (exists j :: (0 <= j < i + 1 &&
-                           cmd.inputs[j] == NlSchema.Stdin)) <==>
-             ((exists j :: (0 <= j < i &&
-                            cmd.inputs[j] == NlSchema.Stdin)) ||
-              cmd.inputs[i] == NlSchema.Stdin) by {
-        if exists j :: (0 <= j < i + 1 &&
-                        cmd.inputs[j] == NlSchema.Stdin) {
-          var j :| (0 <= j < i + 1 &&
-                    cmd.inputs[j] == NlSchema.Stdin);
-          if j < i {
-            assert exists k :: (0 <= k < i &&
-                                cmd.inputs[k] == NlSchema.Stdin);
-          } else {
-            assert j == i;
-          }
-        }
-        if (exists j :: (0 <= j < i &&
-                         cmd.inputs[j] == NlSchema.Stdin)) ||
-           cmd.inputs[i] == NlSchema.Stdin {
-          if exists j :: (0 <= j < i &&
-                          cmd.inputs[j] == NlSchema.Stdin) {
-            var j :| (0 <= j < i &&
-                      cmd.inputs[j] == NlSchema.Stdin);
-            assert exists k :: (0 <= k < i + 1 &&
-                                cmd.inputs[k] == NlSchema.Stdin);
-          } else {
-            assert exists k :: (0 <= k < i + 1 &&
-                                cmd.inputs[k] == NlSchema.Stdin);
-          }
-        }
-      }
-      assert seenStdin ==
-             (exists j :: (0 <= j < i + 1 &&
-                           cmd.inputs[j] == NlSchema.Stdin));
-      PrefixStdinStep(cmd, preStdin, i, preStreams);
-      assert io.stdin() == PrefixStdinCore(cmd, preStdin, i + 1, preStreams) by { hide *; }
-      hide *;
-      assert |readResults| == i + 1;
-      assert |inputFragments| == i + 1;
-      assert |errorFragments| == i + 1;
-      i := i + 1;
-    }
-
-    var lines, terminated, lineFragments, lineCuts :=
-      LinesMethod(combined);
-    var hasDelimiter := HasDelimiterLinesMethod(lines);
-    combinedWitness := combined;
-    errorOutput := err;
-    hadErrorWitness := hadError;
-    hasDelimiterWitness := hasDelimiter;
-    assert exists ls: seq<BenchWorld.Bytes>,
-        ts: seq<bool>,
-        fs: seq<BenchWorld.Bytes>,
-        cs: seq<nat> ::
-        Spec.LinePartitionRelation(
-          combined, ls, ts, fs, cs
-        ) &&
-        hasDelimiter ==
-        (exists j :: 0 <= j < |ls| &&
-                     Spec.IsLogicalPageDelimiterLine(ls[j])) by {
-      assert Spec.LinePartitionRelation(
-          combined, lines, terminated, lineFragments, lineCuts
-        );
-    }
-    assert InputTraceSummary(
-        cmd, preFs, preStdin, readResults, inputFragments, combined,
-        inputCuts, errorFragments, err, errorCuts, hadError, hasDelimiter,
-        preStreams
-      , io.stdin()) by {
-      hide *;
-      reveal InputTraceSummary();
-    }
-    if hasDelimiter {
-      var delimiterErr := Spec.UnsupportedLogicalPageDelimiterMessage();
-      plannedErr := err + delimiterErr;
-      exit := 1;
-      assert plannedOut == [];
-      assert plannedErr == err + delimiterErr;
-      assert PreparedSummary(
-          raw, io, exit, readResults, inputFragments, combinedWitness,
-          inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-          hasDelimiterWitness, outputPart
-        , plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    var rendered, numbers, outputFragments, outputCuts :=
-      RenderLinesMethod(cmd, lines, terminated, 1);
-    reveal LineNumberSummary();
-    reveal OutputWitnessSummary();
-    reveal OutputSummary();
-    assert OutputWitnessSummary(
-        cmd, combined, rendered, lines, terminated, lineFragments, lineCuts,
-        numbers, outputFragments, outputCuts
-      );
-    assert exists ls: seq<BenchWorld.Bytes>,
-        ts: seq<bool>,
-        lfs: seq<BenchWorld.Bytes>,
-        lcs: seq<nat>,
-        ns: seq<nat>,
-        ofs: seq<BenchWorld.Bytes>,
-        ocs: seq<nat> ::
-        OutputWitnessSummary(
-          cmd, combined, rendered, ls, ts, lfs, lcs, ns, ofs, ocs
-        ) by {
-      assert OutputWitnessSummary(
-          cmd, combined, rendered, lines, terminated, lineFragments, lineCuts,
-          numbers, outputFragments, outputCuts
-        );
-    }
-    assert OutputSummary(cmd, combined, rendered);
-    outputPart := rendered;
-    plannedOut := rendered;
-    plannedErr := err;
-    exit := if hadError then 1 else 0;
-    assert plannedOut == rendered;
-    assert plannedErr == err;
-    assert PreparedSummary(
-        raw, io, exit, readResults, inputFragments, combinedWitness,
-        inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-        hasDelimiterWitness, outputPart
-      , plannedOut, plannedErr) by {
-      hide *;
-      reveal PreparedSummary();
+      assert forall line | line in lines[i] :: exists m | 0 <= m < |lines[i]| :: lines[i][m] == line;
     }
   }
 
-  twostate predicate CoreSummary(
-    raw: NlSchema.NlCmdRaw,
-    io: BenchIO.IO,
-    exit: int,
-    new readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    new inputFragments: seq<BenchWorld.Bytes>,
-    new combined: BenchWorld.Bytes,
-    new inputCuts: seq<nat>,
-    new errorFragments: seq<BenchWorld.Bytes>,
-    new errorOutput: BenchWorld.Bytes,
-    new errorCuts: seq<nat>,
-    hadError: bool,
-    hasDelimiter: bool,
-    new outputPart: BenchWorld.Bytes
-  )
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+  // Prints one line. `number` is the number that the line gets if it is numbered.
+  method Line(raw: NlCmdRaw, ghost earlier: seq<Bytes>, number: nat, line: Bytes) returns (output: Bytes, next: nat)
+    requires number == NextNumber(raw, earlier)
+    ensures output == OutputLine(raw, earlier, line)
+    ensures next == NextNumber(raw, earlier + [line])
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit, readResults, inputFragments, combined, inputCuts, errorFragments, errorOutput, errorCuts, hadError, hasDelimiter, outputPart,
-                      out, diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
-  }
-
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-  {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
-    }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
-    if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-  }
-
-  method RunCore(raw: NlSchema.NlCmdRaw, io: BenchIO.IO) returns (
-      exit: int,
-      ghost readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-      ghost inputFragments: seq<BenchWorld.Bytes>,
-      ghost combinedWitness: BenchWorld.Bytes,
-      ghost inputCuts: seq<nat>,
-      ghost errorFragments: seq<BenchWorld.Bytes>,
-      ghost errorOutput: BenchWorld.Bytes,
-      ghost errorCuts: seq<nat>,
-      ghost hadErrorWitness: bool,
-      ghost hasDelimiterWitness: bool,
-      ghost outputPart: BenchWorld.Bytes
-    )
-    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(
-              raw, io, exit, readResults, inputFragments, combinedWitness,
-              inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-              hasDelimiterWitness, outputPart
-            )
-  {
-    var normalExit: int;
-    var out: BenchWorld.Bytes;
-    var diagnostics: BenchWorld.Bytes;
-    normalExit, readResults, inputFragments, combinedWitness, inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness, hasDelimiterWitness, outputPart, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(
-        raw, io, normalExit, readResults, inputFragments, combinedWitness,
-        inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-        hasDelimiterWitness, outputPart
-      , out, diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
+    NextNumberSnoc(raw, earlier, line);
+    var separator := Separator(raw);
+    if NumbersLine(raw, line) {
+      output := NumberText(NumberFormat(raw), number) + separator + line + "\n";
+      next := number + 1;
     } else {
-      exit := normalExit;
+      output := Repeat(' ', 6 + |separator|) + line + "\n";
+      next := number;
     }
-    assert PreparedSummary(
-        raw, io, normalExit, readResults, inputFragments, combinedWitness,
-        inputCuts, errorFragments, errorOutput, errorCuts, hadErrorWitness,
-        hasDelimiterWitness, outputPart
-      , out, diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+  }
+
+  // Prints the lines of one input, which follow the lines `earlier`.
+  method InputText(raw: NlCmdRaw, ghost earlier: seq<Bytes>, number: nat, lines: seq<Bytes>)
+    returns (text: Bytes, next: nat)
+    requires number == NextNumber(raw, earlier)
+    ensures text == Concat(OutputLines(raw, earlier, lines))
+    ensures next == NextNumber(raw, earlier + lines)
+  {
+    text, next := [], number;
+    ghost var pieces: seq<Bytes> := [];
+    assert earlier + lines[..0] == earlier;
+    for k := 0 to |lines|
+      invariant |pieces| == k && text == Concat(pieces)
+      invariant next == NextNumber(raw, earlier + lines[..k])
+      invariant forall j: nat | j < k :: pieces[j] == OutputLine(raw, earlier + lines[..j], lines[j])
+    {
+      var output;
+      output, next := Line(raw, earlier + lines[..k], next, lines[k]);
+      assert earlier + lines[..k] + [lines[k]] == earlier + lines[..k + 1];
+      ConcatSnoc(pieces, output);
+      pieces := pieces + [output];
+      text := text + output;
+    }
+    assert lines[..|lines|] == lines;
+    assert pieces == OutputLines(raw, earlier, lines);
+  }
+
+  method AnyError(results: seq<IOResult<Bytes>>) returns (failed: bool)
+    ensures failed == exists i | 0 <= i < |results| :: results[i].Err?
+  {
+    failed := false;
+    for i := 0 to |results|
+      invariant failed == exists j | 0 <= j < i :: results[j].Err?
+    {
+      failed := failed || results[i].Err?;
+    }
+  }
+
+  method Diagnose(input: Input, result: IOResult<Bytes>, io: BenchIO.IO) returns (diagnostic: Bytes)
+    ensures diagnostic == Diagnostic(input, result)
+  {
+    diagnostic := [];
+    if result.Err? {
+      var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result.e));
+      diagnostic := InputErrorText(input, reason);
+    }
+  }
+
+  method NumberInputs(
+    raw: NlCmdRaw, inputs: seq<Input>, results: seq<IOResult<Bytes>>, lines: seq<seq<Bytes>>, closing: Bytes,
+    io: BenchIO.IO
+  ) returns (report: Report)
+    requires |inputs| == |results| == |lines|
+    ensures NumberedReport(raw, inputs, results, lines, closing, report)
+  {
+    var parts: seq<Part> := [];
+    var number: nat := 1;
+    NextNumberEmpty(raw);
+    assert Concat(lines[..0]) == [];
+    for i := 0 to |inputs|
+      invariant |parts| == 2 * i
+      invariant number == NextNumber(raw, Concat(lines[..i]))
+      invariant forall j: nat | j < i ::
+          parts[2 * j] == Out(Numbered(raw, lines, j)) && parts[2 * j + 1] == Diag(Diagnostic(inputs[j], results[j]))
+    {
+      var text;
+      text, number := InputText(raw, Concat(lines[..i]), number, lines[i]);
+      assert text == Numbered(raw, lines, i);
+      assert lines[..i + 1] == lines[..i] + [lines[i]];
+      ConcatSnoc(lines[..i], lines[i]);
+      var diagnostic := Diagnose(inputs[i], results[i], io);
+      parts := parts + [Out(text), Diag(diagnostic)];
+    }
+    ghost var body := parts;
+    parts := parts + [Diag(closing)];
+    forall j: nat | j < |inputs|
+      ensures parts[2 * j] == Out(Numbered(raw, lines, j))
+      ensures parts[2 * j + 1] == Diag(Diagnostic(inputs[j], results[j]))
+    {
+      assert parts[2 * j] == body[2 * j] && parts[2 * j + 1] == body[2 * j + 1];
+    }
+    var failed := AnyError(results);
+    report := Report(parts, if closing != [] || failed then 1 else 0);
+  }
+
+  method Closing(inputs: seq<Input>, stdinFile: IOResult<StandardFile>, io: BenchIO.IO) returns (closing: Bytes)
+    ensures closing == ClosingText(inputs, stdinFile)
+  {
+    closing := [];
+    if Stdin in inputs && Closed(stdinFile) {
+      var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+      closing := InputErrorText(Stdin, reason);
+    }
+  }
+
+  method NumberRun(raw: NlCmdRaw, stdinFile: IOResult<StandardFile>, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures NumberingRun(raw, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), stdinFile, report)
+  {
+    var inputs := InputsOf(raw.operands);
+    var results := ReadAll(inputs, io);
+    assert |results| == |inputs|;
+    var lines := SplitInputs(results);
+    var sectioned := HasSectionLine(lines);
+    if sectioned {
+      report := Rejected(CliText.NotSupportedText("nl", "a logical page delimiter in the input"), 1);
+      return;
+    }
+    var closing := Closing(inputs, stdinFile, io);
+    report := NumberInputs(raw, inputs, results, lines, closing, io);
+  }
+
+  method Prepare(raw: NlCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide HelpText, VersionText, NumberingRun, Complaints;
+    var complaints := Complaints(raw);
+    if !raw.mode.ModeRun? {
+      return Report([Diag(complaints), Out(if raw.mode.ModeHelp? then HelpText() else VersionText())], 0);
+    }
+    if complaints != [] {
+      return Rejected(complaints + CliText.TryHelpText("nl"), 1);
+    }
+    var style := BodyStyle(raw);
+    if style != "" && style[0] == 'p' {
+      return Rejected(CliText.NotSupportedText("nl", "body numbering style 'pBRE'"), 1);
+    }
+    var stdinFile := io.GetStandardFile(StandardInput);
+    report := NumberRun(raw, stdinFile, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
+    }
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
+  }
+
+  method RunCore(raw: NlCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+  {
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

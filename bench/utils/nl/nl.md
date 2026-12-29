@@ -130,18 +130,23 @@ Use number characters for line numbers (default 6).
 
 ## Benchmark scope
 
-Implemented: standard input, `-` and file operands numbered as one document; `-b`/`--body-numbering`
-with `a`, `t` and `n`; `-n`/`--number-format` with `ln`, `rn` and `rz`;
-`-s`/`--number-separator`; numbers start at 1, increase by 1 and have width 6; `--help` and
-`--version`.
+Implemented: standard input, `-` and file operands numbered as one document; `-b`/`--body-numbering` with
+`a`, `t` and `n`; `-n`/`--number-format` with `ln`, `rn` and `rz`; `-s`/`--number-separator`; `--help` and
+`--version`. Numbers start at 1, increase by 1 and have 6 columns.
 
-Not implemented. These need parser coverage and semantic models for logical pages, numeric
-option parsing and regular expressions that the current `World` model does not have:
+Not implemented, each reported as not supported:
 
-- Logical page sections: input that contains a default section delimiter line (`\:\:\:`,
-  `\:\:` or `\:`) is rejected with a benchmark diagnostic and no stdout.
 - `-d`/`--section-delimiter`, `-f`/`--footer-numbering`, `-h`/`--header-numbering`,
   `-i`/`--line-increment`, `-l`/`--join-blank-lines`, `-p`/`--no-renumber`,
   `-v`/`--starting-line-number` and `-w`/`--number-width`.
-- The `pBRE` regular-expression numbering styles of `-b`, `-f` and `-h`, and locale-sensitive
-  regular expression and diagnostic behavior.
+- The `pBRE` numbering style of `-b`.
+- Logical page sections: an input with a section line (`\:\:\:`, `\:\:` or `\:`) gives no output.
+
+Differences from GNU:
+
+- The values of the options that are not implemented are not checked, so GNU's error for a bad value of `-v`,
+  `-i`, `-l` or `-w` does not appear. The regular expression of `-bp` is not checked either.
+- All inputs are read to their end before the first line is written, so an input without an end is not
+  supported.
+- After a failed write, GNU can name the error of a later unreadable input in its last line, as in
+  `nl: write error: Is a directory`. The utility names the error of the write.

@@ -1,26 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/NlSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "NlCore.dfy"
-include "../Spec/NlSpec.dfy"
 include "../Proof/NlProof.dfy"
 
 module Nl {
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import NlSchema
-  import Exec = NlCore
-  import NS = NlSpec
+  import CliTypes
+  import S = NlSchema
+  import Core = NlCore
   import Proof = NlProof
+  import Spec = NlSpec
 
-  class {:termination false} NlBenchmarkItem extends BenchItem.BenchmarkItemTwostate<NlSchema.NlCmdRaw> {
-    constructor()
-    {
-    }
+  class NlBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.NlCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -29,51 +21,41 @@ module Nl {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := NlSchema.Schema();
+      schema := S.Schema();
     }
 
+    // GNU reports a bad option and reads on.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := NlSchema.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: NlSchema.NlCmdRaw)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.NlCmdRaw)
     {
-      raw := NlSchema.Decode(parsed);
+      raw := S.Decode(parsed, []);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    // After --help, --version or a bad value nothing later matters.
+    method EndsEarly(raw: S.NlCmdRaw) returns (ends: bool)
     {
-      msg := NlSchema.FormatParseError(err);
+      ends := !raw.mode.ModeRun? || Spec.Complaints(raw) != [];
     }
 
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<NlSchema.NlCmdRaw>)
+    method PlanParseFailure(result: CliTypes.ParseResult) returns (plan: CliTypes.CliPlan<S.NlCmdRaw>)
+      requires result.errors != []
+      decreases *
     {
-      plan := NlSchema.PlanParseFailure(err, argv);
+      var raw := S.Decode(result.parsed, result.errors);
+      plan := CliTypes.CliRun(raw);
     }
 
-    method RunCore(raw: NlSchema.NlCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.NlCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures NS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      ghost var readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>;
-      ghost var inputFragments: seq<BenchWorld.Bytes>;
-      ghost var combined: BenchWorld.Bytes;
-      ghost var inputCuts: seq<nat>;
-      ghost var errorFragments: seq<BenchWorld.Bytes>;
-      ghost var errorOutput: BenchWorld.Bytes;
-      ghost var errorCuts: seq<nat>;
-      ghost var hadError: bool;
-      ghost var hasDelimiter: bool;
-      ghost var outputPart: BenchWorld.Bytes;
-      exit, readResults, inputFragments, combined, inputCuts,
-      errorFragments, errorOutput, errorCuts, hadError, hasDelimiter,
-      outputPart := Exec.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(
-        raw, io, exit, readResults, inputFragments, combined, inputCuts,
-        errorFragments, errorOutput, errorCuts, hadError, hasDelimiter,
-        outputPart
-      );
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

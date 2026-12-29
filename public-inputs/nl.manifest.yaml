@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/nl/Impl/Nl.dfy
   symbol: Nl.NlBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: NlSchema.NlCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.NlCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-          ensures NS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/nl/Impl/NlCore.dfy

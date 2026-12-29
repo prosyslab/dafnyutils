@@ -246,25 +246,20 @@ selection and warning policy add no native trust.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/nl/Impl/NlCore.dfy) normalizes each nonempty input by adding a
-missing final newline, combines the inputs, and splits them into lines. It rejects
-logical-page delimiter lines before rendering. `RenderLinesMethod` starts at one,
-numbers lines selected by the body style, increments only for numbered lines,
-and prefixes unnumbered lines with spaces. Number format and separator determine
-the visible prefix. Regex body styles and logical-page processing are explicitly
-unsupported in this slice.
+[`Prepare`](../bench/utils/nl/Impl/NlCore.dfy) first ends the run if the command line has a bad value or
+option: it prints all of them, as GNU reads on after each. Otherwise it reads all inputs, splits each into
+lines and rejects the run if one of them is a logical page delimiter. `NumberInputs` numbers the lines of
+all inputs with one counter and prints the lines of an input before its read error.
 
 ### Proof idea
 
-[`LinePartitionRelation`, `LineNumberRelation`, and `OutputWitnessRelation`](../bench/utils/nl/Spec/NlSpec.dfy)
-describe the combined input's line partition, successive numbering values, and
-one rendered fragment per line. `NormalizedInputRelation` separately captures
-the newline added at each input boundary.
-[`OutputWitnessRefines` and `InputTraceRefines`](../bench/utils/nl/Proof/NlProof.dfy)
-connect the line-rendering witnesses and ordered read observations to these
-relations. `PreparedSpecFromTrace` distinguishes normal rendering from the
-delimiter-rejection branch, which retains input diagnostics but emits no numbered
-output. The entrypoint passes the Core's ghost trace witnesses into that proof.
+The [specification](../bench/utils/nl/Spec/NlSpec.dfy) describes each input as a list of lines
+(`InputLines`): `LinesOf` joins them back to the data, and after a failed read an unterminated last line is
+dropped. `OutputLine` is what one line gives: its number is one more than the count of numbered lines before
+it (`NextNumber`). `Numbered` is the output of one input, and `NumberedReport` puts its read error after it.
+The bad values and command-line errors stay in the command in their order, and `Complaint` says which line
+each one gives. The implementation keeps the next number in a variable; `NextNumberSnoc` in
+[NlProof](../bench/utils/nl/Proof/NlProof.dfy) shows that it is the number that the specification counts.
 
 ## paste
 
