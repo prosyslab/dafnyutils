@@ -125,3 +125,22 @@ chmod ug+x file
 # directories and for files already executable.
 chmod -R a=,+rwX dir
 ```
+
+## Benchmark scope
+
+Implemented: every option of GNU chmod, `-c`/`--changes`, `-f`/`--silent`/`--quiet`, `-v`/`--verbose`,
+`-R`/`--recursive`, `-H`, `-L`, `-P`, `-h`/`--no-dereference`, `--dereference`, `--preserve-root`,
+`--no-preserve-root`, `--reference=RFILE`, `--help` and `--version`, and MODE as an operand or as an option
+such as `-w`. Names below an operand are reached through directory handles, so long trees and a removed
+working directory work as in GNU.
+
+Differences from GNU:
+
+- Names that are not valid UTF-8. The model has no string for them: such an operand arrives with replacement
+  characters and `chmod` reports that it cannot access it. Under `-R`, `chmod` changes the directory that holds
+  such a name and the names listed before it, then reports `Invalid or incomplete multibyte or wide character`
+  for that directory. GNU changes every entry.
+- GNU's inode ordering in directories with more than 10,000 entries on some file system types: `fts.c` chooses
+  it with `fstatfs`, and the model has no file system type query. Only the order of changes and lines differs.
+- With `-R`, `--preserve-root` and `--dereference`, GNU also skips the entry after a symbolic link to `/` that
+  it refuses (`chmod.c` reads one entry too many). This `chmod` handles that entry.

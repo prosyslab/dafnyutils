@@ -1,22 +1,29 @@
-include "../../../core/StringEscaping.dfy"
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "ChmodSchema.dfy"
+include "ChmodModeSpec.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
+// Observable behavior of GNU chmod (src/chmod.c, with the directory walk of gnulib lib/fts.c).
 module ChmodSpec {
-  import Errno = Errnos
-  import Result = Results
-  import BenchWorld
   import BenchIO
-  import IOContract
+  import C = IOContract
+  import Errno = Errnos
+  import CliText
   import Utf8 = Utf8Semantics
-  import Schema = ChmodSchema
   import Quote = StringEscaping
+  import Sequences
+  import Mode = ChmodModeSpec
+  import opened BenchWorld
+  import opened Emission
+  import opened ChmodSchema
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  // ===========================================================================
+  // Texts
+  // ===========================================================================
+
+  function HelpText(): Bytes
   {
     "Usage: chmod [OPTION]... MODE[,MODE]... FILE...\n"
     + "  or:  chmod [OPTION]... OCTAL-MODE FILE...\n"
@@ -71,7 +78,7 @@ module ChmodSpec {
     + "or available locally via: info '(coreutils) chmod invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "chmod (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -82,1597 +89,579 @@ module ChmodSpec {
     + "Written by David MacKenzie and Jim Meyering.\n"
   }
 
-  function ErrnoTextSpec(err: int): string
+  const OnWriteError := OutputFailure("chmod: write error", 1, AtExit)
+
+  function Quoted(path: Path): Bytes
   {
-    if err == Errno.ENOENT then "No such file or directory"
-    else if err == Errno.EACCES then "Permission denied"
-    else if err == Errno.ENOTDIR then "Not a directory"
-    else if err == Errno.EISDIR then "Is a directory"
-    else if err == Errno.ELOOP then "Too many levels of symbolic links"
-    else "unknown error"
+    Quote.SpecQuoteAfBytes(Utf8.Encode(path))
   }
 
-  function MissingOperandMessageSpecPart1(): BenchWorld.Bytes
+  ghost function Reason(err: int): Bytes
   {
-    ""
+    Utf8.Encode(C.CLocaleErrnoTextResult(err))
   }
 
-  function MissingOperandMessageSpecPart2(): BenchWorld.Bytes
+  // Such as "chmod: cannot access 'f': No such file or directory".
+  ghost function Cannot(what: string, path: Path, err: int): Bytes
   {
-    "chmod: missing operand after "
+    Utf8.Encode("chmod: " + what + " ") + Quoted(path) + ": " + Reason(err) + "\n"
   }
 
-  function MissingOperandMessageSpecPart3(): BenchWorld.Bytes
+  // "missing operand after" is for a MODE that is the only operand.
+  function MissingOperandText(raw: ChmodCmdRaw): Bytes
   {
-    "\nTry 'chmod --help' for more information.\n"
+    "chmod: missing operand" +
+    (if raw.reference.None? && raw.modeOptions == [] && raw.operands != []
+     then " after " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(raw.operands[0])) else "") +
+    "\n" + CliText.TryHelpText("chmod")
   }
 
-  function MissingOperandMessageSpecPart4(): BenchWorld.Bytes
+  function InvalidModeText(text: string): Bytes
   {
-    "chmod: missing operand\nTry 'chmod --help' for more information.\n"
+    "chmod: invalid mode: " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(text)) + "\n" + CliText.TryHelpText("chmod")
   }
 
-  function MissingOperandMessageSpec(cmd: Schema.ChmodCmd): BenchWorld.Bytes
+  function CycleText(path: Path): Bytes
   {
-    if cmd.modeExpr != MissingOperandMessageSpecPart1() && !cmd.diagnoseSurprises then
-      MissingOperandMessageSpecPart2() +
-      Quote.SpecLocaleQuoteBytes(Utf8.Encode(cmd.modeExpr)) +
-      MissingOperandMessageSpecPart3()
+    "chmod: WARNING: Circular directory structure.\n" +
+    "This almost certainly means that you have a corrupted file system.\n" +
+    "NOTIFY YOUR SYSTEM MANAGER.\n" +
+    "The following directory is part of the cycle:\n  " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + "\n\n"
+  }
+
+  function RootText(path: Path): Bytes
+  {
+    "chmod: it is dangerous to operate recursively on " +
+    (if path == "/" then "'/'\n" else Quoted(path) + " (same as '/')\n")
+  }
+
+  function PermissionLetter(mode: bv32, bit: bv32, letter: char): char
+  {
+    if mode & bit != 0 then letter else '-'
+  }
+
+  // x; with a set-ID or sticky bit a letter, which is a capital if x is not set.
+  function ExecuteLetter(mode: bv32, bit: bv32, special: bv32, lower: char, upper: char): char
+  {
+    if mode & special == 0 then PermissionLetter(mode, bit, 'x') else if mode & bit != 0 then lower else upper
+  }
+
+  // The permissions as ls shows them, such as "rwxr-sr-t".
+  function Permissions(mode: bv32): Bytes
+  {
+    [PermissionLetter(mode, 0x100, 'r'), PermissionLetter(mode, 0x80, 'w'), ExecuteLetter(mode, 0x40, 0x800, 's', 'S'),
+     PermissionLetter(mode, 0x20, 'r'), PermissionLetter(mode, 0x10, 'w'), ExecuteLetter(mode, 0x8, 0x400, 's', 'S'),
+     PermissionLetter(mode, 0x4, 'r'), PermissionLetter(mode, 0x2, 'w'), ExecuteLetter(mode, 0x1, 0x200, 't', 'T')]
+  }
+
+  function OctalDigit(mode: bv32, shift: nat): char
+    requires shift <= 9
+  {
+    ('0' as int + ((mode >> shift) & 7) as int) as char
+  }
+
+  // Such as "0644 (rw-r--r--)".
+  function ModeText(mode: bv32): Bytes
+  {
+    [OctalDigit(mode, 9), OctalDigit(mode, 6), OctalDigit(mode, 3), OctalDigit(mode, 0)] +
+    " (" + Permissions(mode) + ")"
+  }
+
+  // ===========================================================================
+  // The command
+  // ===========================================================================
+
+  // -H is the default.
+  function Walk(raw: ChmodCmdRaw): Traversal
+  {
+    if raw.traversal == Unchosen then FollowOperands else raw.traversal
+  }
+
+  // What --dereference and -h come to: -R -P implies -h, and -L implies --dereference.
+  function Links(raw: ChmodCmdRaw): Dereference
+  {
+    if raw.recursive && Walk(raw) == FollowNone then Link
+    else if raw.dereference == Unstated && Walk(raw) == FollowAll then Referent
+    else raw.dereference
+  }
+
+  function Joined(parts: seq<string>): string
+  {
+    Sequences.Concat(seq(|parts|, i requires 0 <= i < |parts| => if i == 0 then parts[i] else "," + parts[i]))
+  }
+
+  // The MODE is given by the mode options, or else by the first operand.
+  function ModeString(raw: ChmodCmdRaw): string
+    requires raw.modeOptions != [] || raw.operands != []
+  {
+    if raw.modeOptions != [] then Joined(raw.modeOptions) else raw.operands[0]
+  }
+
+  function Files(raw: ChmodCmdRaw): seq<string>
+  {
+    if raw.reference.Some? || raw.modeOptions != [] then raw.operands
+    else if raw.operands == [] then [] else raw.operands[1..]
+  }
+
+  // ===========================================================================
+  // Calls
+  // ===========================================================================
+
+  // What the observations of a run are fixed by.
+  datatype Env = Env(
+    ghost now: int,
+    ghost failures: C.ValidNativeFailureObservations,
+    ghost statuses: StatusTimeObservations,
+    ghost directories: DirectoryObservations)
+
+  // The file system and the working and open directories. The context counts the calls; a state does not.
+  datatype State = State(fs: FileSystem, context: CwdContext)
+
+  function Uncounted(context: CwdContext): CwdContext
+  {
+    context.(ordinal := 0)
+  }
+
+  // An operand, or a name in an open directory.
+  datatype Place = Operand(path: Path) | Member(directory: int, name: string)
+
+  // lstat (`follow` false) or stat of `place`, answered with `status`. The two numbers say which call of
+  // the run this is; the observations may answer each call differently.
+  ghost predicate StattedAt(
+    env: Env, s: State, place: Place, follow: bool, status: IOResult<FileStatus>, ordinal: nat, cursor: nat)
+  {
+    var context := s.context.(ordinal := ordinal);
+    match place
+    case Operand(path) =>
+      C.GetFileStatusAtCwdSpec(
+        env.statuses, env.failures, cursor, cursor + 1, s.fs, context, path, follow,
+        status.Ok?, C.ResultValue(status, DEFAULT_FILE_STATUS), C.ResultErrno(status))
+    case Member(directory, name) =>
+      C.GetFileStatusAtDirSpec(
+        env.statuses, env.failures, cursor, cursor + 1, s.fs, context, directory, name, follow,
+        status.Ok?, C.ResultValue(status, DEFAULT_FILE_STATUS), C.ResultErrno(status))
+  }
+
+  ghost predicate Statted(env: Env, s: State, place: Place, follow: bool, status: IOResult<FileStatus>)
+  {
+    exists ordinal: nat, cursor: nat :: StattedAt(env, s, place, follow, status, ordinal, cursor)
+  }
+
+  // chmod() of `place`; `err` is 0 on success.
+  ghost predicate ModeSet(env: Env, before: State, place: Place, follow: bool, mode: bv32, after: State, err: int)
+  {
+    exists ordinal: nat, context: CwdContext ::
+      after.context == Uncounted(context) &&
+      var start := before.context.(ordinal := ordinal);
+      match place
+      case Operand(path) =>
+        C.SetFileModeAtCwdSpec(
+          before.fs, start, env.now, env.failures, after.fs, context, path, follow, mode, err == 0, err)
+      case Member(directory, name) =>
+        C.SetFileModeAtDirSpec(
+          before.fs, start, env.now, env.failures, after.fs, context, directory, name, follow, mode, err == 0, err)
+  }
+
+  // opendir() of `place`; on success `handle` names the open directory.
+  ghost predicate Opened(env: Env, before: State, place: Place, after: State, handle: int, err: int)
+  {
+    after.fs == before.fs &&
+    exists ordinal: nat, context: CwdContext ::
+      after.context == Uncounted(context) &&
+      var start := before.context.(ordinal := ordinal);
+      match place
+      case Operand(path) =>
+        C.OpenDirAtCwdSpec(before.fs, start, env.failures, context, path, false, err == 0, handle, err)
+      case Member(directory, name) =>
+        C.OpenDirAtDirSpec(before.fs, start, env.failures, context, directory, name, false, err == 0, handle, err)
+  }
+
+  // One readdir() or closedir() of the open directory `handle`.
+  ghost predicate DirectoryStep(
+    env: Env, before: State, operation: DirectoryOperation, handle: int, after: State, response: DirectoryResponse)
+  {
+    after.fs == before.fs &&
+    exists ordinal: nat, cursor: nat, context: CwdContext ::
+      after.context == Uncounted(context) &&
+      C.ContextOperationSpec(
+        before.fs, before.context.(ordinal := ordinal), env.directories, operation, handle, 0, "",
+        cursor, cursor, response, context)
+  }
+
+  ghost predicate Gave(env: Env, before: State, handle: int, name: string, after: State)
+  {
+    exists response: DirectoryResponse ::
+      DirectoryStep(env, before, DirectoryReadNext, handle, after, response) &&
+      response.err == 0 && response.read.DirectoryItem? && response.read.name == name
+  }
+
+  // The names that reading the open directory gives, in the order of the reads, until it ends (`err` 0)
+  // or fails.
+  ghost predicate Listed(env: Env, before: State, handle: int, names: seq<string>, err: int, after: State)
+  {
+    exists states: seq<State> ::
+      |states| == |names| + 1 && states[0] == before &&
+      (forall k | 0 <= k < |names| :: Gave(env, states[k], handle, names[k], states[k + 1])) &&
+      exists response: DirectoryResponse ::
+        DirectoryStep(env, states[|names|], DirectoryReadNext, handle, after, response) &&
+        err == response.err && (err == 0 ==> response.read == DirectoryEnd)
+  }
+
+  ghost predicate Closed(env: Env, before: State, handle: int, after: State)
+  {
+    exists response: DirectoryResponse :: DirectoryStep(env, before, DirectoryClose, handle, after, response)
+  }
+
+  // ===========================================================================
+  // One name
+  // ===========================================================================
+
+  // What fts finds at a name: its status, a symbolic link whose referent is missing, or nothing.
+  datatype Found = Present(status: FileStatus) | Dangling(link: FileStatus) | Unavailable(err: int)
+
+  ghost predicate Examined(env: Env, s: State, place: Place, follow: bool, found: Found)
+  {
+    exists first: IOResult<FileStatus> ::
+      Statted(env, s, place, follow, first) &&
+      if first.Ok? then found == Present(first.v)
+      else if follow && C.ResultErrno(first) == Errno.ENOENT then
+        exists link: IOResult<FileStatus> ::
+          Statted(env, s, place, false, link) &&
+          found == if link.Ok? then Dangling(link.v) else Unavailable(C.ResultErrno(link))
+      else found == Unavailable(C.ResultErrno(first))
+  }
+
+  // The identity of "/", if --preserve-root protects it.
+  datatype RootGuard = Unprotected | Protected(key: HostInodeKey)
+
+  // What holds for the whole walk: the options, the wanted change, the umask and the guard of "/".
+  datatype Job = Job(raw: ChmodCmdRaw, change: Mode.Change, umask: bv32, root: RootGuard)
+
+  // What chmod says about one name, as in GNU's `enum Change_status`.
+  datatype Outcome = NoStat | Failed | NotApplied | Unchanged | Changed
+
+  // -c reports only changes; -v reports every name.
+  function Description(verbosity: Verbosity, path: Path, outcome: Outcome, was: bv32, wanted: bv32): seq<Part>
+  {
+    if verbosity == Everything || (verbosity == ChangesOnly && outcome == Changed) then
+      [Out(match outcome
+           case NoStat => Quoted(path) + " could not be accessed\n"
+           case NotApplied => "neither symbolic link " + Quoted(path) + " nor referent has been changed\n"
+           case Changed => "mode of " + Quoted(path) + " changed from " + ModeText(was) + " to " + ModeText(wanted) + "\n"
+           case Failed =>
+             "failed to change mode of " + Quoted(path) + " from " + ModeText(was) + " to " + ModeText(wanted) + "\n"
+           case Unchanged => "mode of " + Quoted(path) + " retained as " + ModeText(wanted) + "\n")]
+    else []
+  }
+
+  // -f drops most diagnostics.
+  function Complaint(silent: bool, text: Bytes): seq<Part>
+  {
+    if silent then [] else [Diag(text)]
+  }
+
+  function NotAccessed(job: Job, path: Path, text: Bytes): seq<Part>
+  {
+    Complaint(job.raw.silent, text) + Description(job.raw.verbosity, path, NoStat, 0, 0)
+  }
+
+  // Under -c or -v GNU asks whether the permissions differ now; `answer` says what chmod() did. chmod() may
+  // clear set-ID and sticky bits, so GNU reads the mode again if the new mode has one of them.
+  ghost predicate Compared(
+    job: Job, env: Env, place: Place, path: Path, was: bv32, wanted: bv32, s: State, answer: Outcome,
+    outcome: Outcome, complaint: seq<Part>)
+  {
+    if job.raw.verbosity == Quiet || answer != Changed then outcome == answer && complaint == []
+    else if wanted & (Mode.SET_ID | Mode.STICKY) == 0 then
+      outcome == (if (was ^ wanted) & Mode.MODE_BITS != 0 then Changed else Unchanged) && complaint == []
     else
-      MissingOperandMessageSpecPart4()
-  }
-
-  function InvalidModeMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: invalid mode: "
-  }
-
-  function InvalidModeMessageSpecPart2(): BenchWorld.Bytes
-  {
-    "\nTry 'chmod --help' for more information.\n"
-  }
-
-  function InvalidModeMessageSpec(modeExpr: string): BenchWorld.Bytes
-  {
-    InvalidModeMessageSpecPart1() + Quote.SpecLocaleQuoteBytes(Utf8.Encode(modeExpr)) +
-    InvalidModeMessageSpecPart2()
-  }
-
-  function ReferenceErrorMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: failed to get attributes of "
-  }
-
-  function ReferenceErrorMessageSpecPart2(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function ReferenceErrorMessageSpecPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ReferenceErrorMessageSpec(path: string, err: string): BenchWorld.Bytes
-  {
-    ReferenceErrorMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    ReferenceErrorMessageSpecPart2() + Utf8.Encode(err) + ReferenceErrorMessageSpecPart3()
-  }
-
-  function GettingNewAttributesMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: getting new attributes of "
-  }
-
-  function GettingNewAttributesMessageSpecPart2(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function GettingNewAttributesMessageSpecPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function GettingNewAttributesMessageSpec(path: string, err: string): BenchWorld.Bytes
-  {
-    GettingNewAttributesMessageSpecPart1() +
-    Quote.SpecQuoteAfBytes(Utf8.Encode(path)) + GettingNewAttributesMessageSpecPart2() + Utf8.Encode(err) + GettingNewAttributesMessageSpecPart3()
-  }
-
-  function CombineModeReferenceMessageSpec(): BenchWorld.Bytes
-  {
-    "chmod: cannot combine mode and --reference options\nTry 'chmod --help' for more information.\n"
-  }
-
-  function UnsupportedRecursiveMessageSpec(): BenchWorld.Bytes
-  {
-    "chmod: recursive traversal is outside this benchmark slice\n"
-  }
-
-  function UnsupportedMultiFileMessageSpec(): BenchWorld.Bytes
-  {
-    "chmod: multi-file batches are outside this benchmark slice\n"
-  }
-
-  function ChangeErrorMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: changing permissions of "
-  }
-
-  function ChangeErrorMessageSpecPart2(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function ChangeErrorMessageSpecPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ChangeErrorMessageSpec(path: string, err: string): BenchWorld.Bytes
-  {
-    ChangeErrorMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    ChangeErrorMessageSpecPart2() + Utf8.Encode(err) + ChangeErrorMessageSpecPart3()
-  }
-
-  function AccessErrorMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: cannot access "
-  }
-
-  function AccessErrorMessageSpecPart2(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function AccessErrorMessageSpecPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function AccessErrorMessageSpec(path: string, err: string): BenchWorld.Bytes
-  {
-    AccessErrorMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    AccessErrorMessageSpecPart2() + Utf8.Encode(err) + AccessErrorMessageSpecPart3()
-  }
-
-  function DanglingSymlinkMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: cannot operate on dangling symlink "
-  }
-
-  function DanglingSymlinkMessageSpecPart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function DanglingSymlinkMessageSpec(path: string): BenchWorld.Bytes
-  {
-    DanglingSymlinkMessageSpecPart1() +
-    Quote.SpecQuoteAfBytes(Utf8.Encode(path)) + DanglingSymlinkMessageSpecPart2()
-  }
-
-  function CannotDereferenceTextPart1(): BenchWorld.Bytes
-  {
-    "chmod: cannot dereference "
-  }
-
-  function CannotDereferenceTextPart2(): BenchWorld.Bytes
-  {
-    ": "
-  }
-
-  function CannotDereferenceTextPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function CannotDereferenceText(path: string, reason: string): BenchWorld.Bytes
-  {
-    CannotDereferenceTextPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    CannotDereferenceTextPart2() + Utf8.Encode(reason) + CannotDereferenceTextPart3()
-  }
-
-  function CannotDereferenceMessageSpec(path: string, err: int): BenchWorld.Bytes
-  {
-    CannotDereferenceText(path, ErrnoTextSpec(err))
-  }
-
-  function NeitherChangedMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "neither symbolic link "
-  }
-
-  function NeitherChangedMessageSpecPart2(): BenchWorld.Bytes
-  {
-    " nor referent has been changed\n"
-  }
-
-  function NeitherChangedMessageSpec(path: string): BenchWorld.Bytes
-  {
-    NeitherChangedMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    NeitherChangedMessageSpecPart2()
-  }
-
-  lemma AccessErrorMessagePlainSpec(path: string, err: string)
-    requires Utf8.Encode(path) == path
-    requires Quote.SpecQuoteAfBytes(path) == "'" + path + "'"
-    ensures AccessErrorMessageSpec(path, err) ==
-            "chmod: cannot access '" + path + "': " + Utf8.Encode(err) + "\n"
-    ensures Utf8.Encode(err) == err ==>
-              AccessErrorMessageSpec(path, err) ==
-              "chmod: cannot access '" + path + "': " + err + "\n"
-  {
-  }
-
-  lemma DanglingSymlinkMessagePlainSpec(path: string)
-    requires Utf8.Encode(path) == path
-    requires Quote.SpecQuoteAfBytes(path) == "'" + path + "'"
-    ensures DanglingSymlinkMessageSpec(path) ==
-            "chmod: cannot operate on dangling symlink '" + path + "'\n"
-  {
-  }
-
-  function SpecOctDigitChar(n: int): char
-  {
-    if n == 0 then '0'
-    else if n == 1 then '1'
-    else if n == 2 then '2'
-    else if n == 3 then '3'
-    else if n == 4 then '4'
-    else if n == 5 then '5'
-    else if n == 6 then '6'
-    else '7'
-  }
-
-  function SpecOctalText(mode: bv32): BenchWorld.Bytes
-  {
-    [SpecOctDigitChar(((mode >> 9) & (7 as bv32)) as int)] +
-    [SpecOctDigitChar(((mode >> 6) & (7 as bv32)) as int)] +
-    [SpecOctDigitChar(((mode >> 3) & (7 as bv32)) as int)] +
-    [SpecOctDigitChar((mode & (7 as bv32)) as int)]
-  }
-
-  function SpecPermissionText(mode: bv32): BenchWorld.Bytes
-  {
-    [if (mode & Schema.S_IRUSR) != 0 as bv32 then 'r' else '-'] +
-    [if (mode & Schema.S_IWUSR) != 0 as bv32 then 'w' else '-'] +
-    [if (mode & Schema.S_ISUID) != 0 as bv32 then
-       if (mode & Schema.S_IXUSR) != 0 as bv32 then 's' else 'S'
-     else if (mode & Schema.S_IXUSR) != 0 as bv32 then 'x' else '-'] +
-    [if (mode & Schema.S_IRGRP) != 0 as bv32 then 'r' else '-'] +
-    [if (mode & Schema.S_IWGRP) != 0 as bv32 then 'w' else '-'] +
-    [if (mode & Schema.S_ISGID) != 0 as bv32 then
-       if (mode & Schema.S_IXGRP) != 0 as bv32 then 's' else 'S'
-     else if (mode & Schema.S_IXGRP) != 0 as bv32 then 'x' else '-'] +
-    [if (mode & Schema.S_IROTH) != 0 as bv32 then 'r' else '-'] +
-    [if (mode & Schema.S_IWOTH) != 0 as bv32 then 'w' else '-'] +
-    [if (mode & Schema.S_ISVTX) != 0 as bv32 then
-       if (mode & Schema.S_IXOTH) != 0 as bv32 then 't' else 'T'
-     else if (mode & Schema.S_IXOTH) != 0 as bv32 then 'x' else '-']
-  }
-
-  function SpecModeDisplayPart1(): BenchWorld.Bytes
-  {
-    " ("
-  }
-
-  function SpecModeDisplayPart2(): BenchWorld.Bytes
-  {
-    ")"
-  }
-
-  function SpecModeDisplay(mode: bv32): BenchWorld.Bytes
-  {
-    SpecOctalText(mode) + SpecModeDisplayPart1() + SpecPermissionText(mode) + SpecModeDisplayPart2()
-  }
-
-  function ChangedMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "mode of "
-  }
-
-  function ChangedMessageSpecPart2(): BenchWorld.Bytes
-  {
-    " changed from "
-  }
-
-  function ChangedMessageSpecPart3(): BenchWorld.Bytes
-  {
-    " to "
-  }
-
-  function ChangedMessageSpecPart4(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ChangedMessageSpec(path: string, before: bv32, after: bv32): BenchWorld.Bytes
-  {
-    ChangedMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    ChangedMessageSpecPart2() + SpecModeDisplay(before) +
-    ChangedMessageSpecPart3() + SpecModeDisplay(after) + ChangedMessageSpecPart4()
-  }
-
-  function FailedChangeMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "failed to change mode of "
-  }
-
-  function FailedChangeMessageSpecPart2(): BenchWorld.Bytes
-  {
-    " from "
-  }
-
-  function FailedChangeMessageSpecPart3(): BenchWorld.Bytes
-  {
-    " to "
-  }
-
-  function FailedChangeMessageSpecPart4(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function FailedChangeMessageSpec(
-    path: string,
-    before: bv32,
-    desired: bv32
-  ): BenchWorld.Bytes
-  {
-    FailedChangeMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    FailedChangeMessageSpecPart2() + SpecModeDisplay(before) +
-    FailedChangeMessageSpecPart3() + SpecModeDisplay(desired) + FailedChangeMessageSpecPart4()
-  }
-
-  function RetainedMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "mode of "
-  }
-
-  function RetainedMessageSpecPart2(): BenchWorld.Bytes
-  {
-    " retained as "
-  }
-
-  function RetainedMessageSpecPart3(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function RetainedMessageSpec(path: string, mode: bv32): BenchWorld.Bytes
-  {
-    RetainedMessageSpecPart1() + Quote.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    RetainedMessageSpecPart2() + SpecModeDisplay(mode) + RetainedMessageSpecPart3()
-  }
-
-  function AccessFailureMessageSpecPart1(): BenchWorld.Bytes
-  {
-    " could not be accessed\n"
-  }
-
-  function AccessFailureMessageSpec(path: string): BenchWorld.Bytes
-  {
-    Quote.SpecQuoteAfBytes(Utf8.Encode(path)) + AccessFailureMessageSpecPart1()
-  }
-
-  function SurpriseModeMessageSpecPart1(): BenchWorld.Bytes
-  {
-    "chmod: "
-  }
-
-  function SurpriseModeMessageSpecPart2(): BenchWorld.Bytes
-  {
-    ": new permissions are "
-  }
-
-  function SurpriseModeMessageSpecPart3(): BenchWorld.Bytes
-  {
-    ", not "
-  }
-
-  function SurpriseModeMessageSpecPart4(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function SurpriseModeMessageSpec(path: string, actual: bv32, naive: bv32): BenchWorld.Bytes
-  {
-    SurpriseModeMessageSpecPart1() + Quote.SpecQuoteFBytes(Utf8.Encode(path)) +
-    SurpriseModeMessageSpecPart2() + SpecPermissionText(actual) +
-    SurpriseModeMessageSpecPart3() + SpecPermissionText(naive) + SurpriseModeMessageSpecPart4()
-  }
-
-  function MakeAbsolute(cwd: BenchWorld.Path, path: BenchWorld.Path): BenchWorld.Path
-  {
-    if path == "" then ""
-    else if BenchWorld.IsAbsolutePath(path) then path
-    else
-      var absoluteCwd := BenchWorld.BuildPath(
-                           true,
-                           BenchWorld.PathSegments(cwd)
-                         );
-      BenchWorld.AppendPath(absoluteCwd, path)
-  }
-
-  function ShouldDereference(cmd: Schema.ChmodCmd): bool
-  {
-    cmd.dereferenceMode != 0
-  }
-
-  function SpecUsesPhysicalTopLevelMetadata(cmd: Schema.ChmodCmd): bool
-  {
-    !cmd.recursive && cmd.dereferenceMode == -1 && cmd.traversalMode == 0
-  }
-
-  function SpecUsesExplicitPhysicalDereference(cmd: Schema.ChmodCmd): bool
-  {
-    !cmd.recursive && cmd.dereferenceMode == 1 && cmd.traversalMode == 0
-  }
-
-  function SpecUsesFollowedTopLevelNoDereference(cmd: Schema.ChmodCmd): bool
-  {
-    !cmd.recursive && cmd.dereferenceMode == 0 && cmd.traversalMode != 0
-  }
-
-  function SpecIsDanglingSymlinkFailure(isSymlink: bool, err: int): bool
-  {
-    isSymlink && err == Errno.ENOENT
-  }
-
-  ghost function SpecPathIsDanglingSymlinkFailure(
-    fs: BenchWorld.FileSystem,
-    actual: BenchWorld.Path,
-    follow: bool,
-    err: int
-  ): bool
-  {
-    follow &&
-    match IOContract.ResolvePathForMetadataFields(fs, actual, false)
-    case Err(_) => false
-    case Ok(resolved) =>
-      BenchWorld.FsContainsPath(fs, resolved) &&
-      SpecIsDanglingSymlinkFailure(
-        match BenchWorld.FsNodeAt(fs, resolved)
-        case Symlink(_, _, _, _) => true
-        case _ => false,
-        err
-      )
-  }
-
-  function SupportedOctalMode(expr: string): bool
-  {
-    |expr| > 0 && BenchWorld.IsOctalDigit(expr[0]) &&
-    BenchWorld.AllOctalDigits(expr, 0) && BenchWorld.OctalValue(expr, 0, 0) <= 4095
-  }
-
-  function OctalMode(expr: string): bv32
-    requires SupportedOctalMode(expr)
-  {
-    BenchWorld.NormalizeMode(BenchWorld.ToBv32(BenchWorld.OctalValue(expr, 0, 0)))
-  }
-
-  const SPEC_READ_MASK: bv32 := Schema.READ_MASK
-  const SPEC_WRITE_MASK: bv32 := Schema.WRITE_MASK
-  const SPEC_EXEC_MASK: bv32 := Schema.EXEC_MASK
-
-  function SpecCopyExistingValue(value: bv32, current: bv32): bv32
-  {
-    var isolated := value & current;
-    isolated |
-    (if (isolated & SPEC_READ_MASK) != 0 as bv32 then SPEC_READ_MASK else 0 as bv32) |
-    (if (isolated & SPEC_WRITE_MASK) != 0 as bv32 then SPEC_WRITE_MASK else 0 as bv32) |
-    (if (isolated & SPEC_EXEC_MASK) != 0 as bv32 then SPEC_EXEC_MASK else 0 as bv32)
-  }
-
-  function SpecInvertModeBits(value: bv32): bv32
-  {
-    Schema.CHMOD_MODE_BITS ^ value
-  }
-
-  function SpecOmittedChangeBits(isDir: bool, mentioned: bv32): bv32
-  {
-    (if isDir then Schema.S_ISUID | Schema.S_ISGID else 0 as bv32) &
-    SpecInvertModeBits(mentioned)
-  }
-
-  function SpecChangeAffectedMask(affected: bv32, umask: bv32): bv32
-  {
-    if affected != 0 as bv32 then affected else SpecInvertModeBits(umask)
-  }
-
-  function SpecChangeValue(current: bv32, isDir: bool, change: Schema.ModeChange): bv32
-  {
-    match change.flag
-    case ModeCopyExisting => SpecCopyExistingValue(change.value, current)
-    case ModeXIfAnyX =>
-      if (current & SPEC_EXEC_MASK) != 0 as bv32 || isDir then
-        change.value | SPEC_EXEC_MASK
-      else
-        change.value
-    case ModeOrdinary => change.value
-  }
-
-  function SpecMaskedChangeValue(
-    current: bv32,
-    isDir: bool,
-    umask: bv32,
-    change: Schema.ModeChange
-  ): bv32
-  {
-    SpecChangeValue(current, isDir, change) &
-    SpecChangeAffectedMask(change.affected, umask) &
-    SpecInvertModeBits(SpecOmittedChangeBits(isDir, change.mentioned))
-  }
-
-  function SpecPreservedAffectedBits(affected: bv32): bv32
-  {
-    if affected != 0 as bv32 then SpecInvertModeBits(affected) else 0 as bv32
-  }
-
-  function SpecPreservedChangeBits(isDir: bool, change: Schema.ModeChange): bv32
-  {
-    SpecPreservedAffectedBits(change.affected) |
-    SpecOmittedChangeBits(isDir, change.mentioned)
-  }
-
-  function SpecApplyChange(
-    current: bv32,
-    isDir: bool,
-    umask: bv32,
-    change: Schema.ModeChange
-  ): bv32
-  {
-    var masked := SpecMaskedChangeValue(current, isDir, umask, change);
-    if change.op == '=' then
-      BenchWorld.NormalizeMode((current & SpecPreservedChangeBits(isDir, change)) | masked)
-    else if change.op == '+' then
-      BenchWorld.NormalizeMode(current | masked)
-    else
-      BenchWorld.NormalizeMode(current & SpecInvertModeBits(masked))
-  }
-
-  opaque ghost predicate SpecModeChangesRelation(
-    changes: seq<Schema.ModeChange>,
-    before: bv32,
-    isDir: bool,
-    umask: bv32,
-    after: bv32
-  )
-    decreases |changes|
-  {
-    if |changes| == 0 then
-      after == before
-    else
-      SpecModeChangesRelation(
-        changes[1..],
-        SpecApplyChange(before, isDir, umask, changes[0]),
-        isDir,
-        umask,
-        after
-      )
-  }
-
-  ghost predicate SpecWhoRelation(
-    expr: string,
-    i: nat,
-    accumulated: bv32,
-    affected: bv32,
-    next: nat
-  )
-    requires i <= |expr|
-    decreases |expr| - i
-  {
-    next <= |expr| &&
-    if i == |expr| || Schema.ModeIsOp(expr[i]) then
-      affected == accumulated && next == i
-    else
-      Schema.ModeIsWhoChar(expr[i]) &&
-      SpecWhoRelation(
-        expr,
-        i + 1,
-        accumulated | Schema.WhoMask(expr[i]),
-        affected,
-        next
-      )
-  }
-
-  ghost predicate SpecOctalRunRelation(
-    expr: string,
-    i: nat,
-    accumulated: int,
-    value: int,
-    next: nat
-  )
-    requires i <= |expr|
-    decreases |expr| - i
-  {
-    next <= |expr| &&
-    if i == |expr| || !BenchWorld.IsOctalDigit(expr[i]) then
-      value == accumulated && next == i
-    else
-      SpecOctalRunRelation(
-        expr,
-        i + 1,
-        accumulated * 8 + BenchWorld.CharToDigit(expr[i]),
-        value,
-        next
-      )
-  }
-
-  ghost predicate SpecPermsRelation(
-    expr: string,
-    i: nat,
-    accumulated: bv32,
-    accumulatedFlag: Schema.ModeFlag,
-    value: bv32,
-    flag: Schema.ModeFlag,
-    next: nat
-  )
-    requires i <= |expr|
-    decreases |expr| - i
-  {
-    next <= |expr| &&
-    if i == |expr| ||
-       !(expr[i] == 'r' || expr[i] == 'w' || expr[i] == 'x' ||
-         expr[i] == 'X' || expr[i] == 's' || expr[i] == 't') then
-      value == accumulated && flag == accumulatedFlag && next == i
-    else
-      var nextValue :=
-        if expr[i] == 'r' then accumulated | Schema.READ_MASK
-        else if expr[i] == 'w' then accumulated | Schema.WRITE_MASK
-        else if expr[i] == 'x' then accumulated | Schema.EXEC_MASK
-        else if expr[i] == 's' then accumulated | (Schema.S_ISUID | Schema.S_ISGID)
-        else if expr[i] == 't' then accumulated | Schema.S_ISVTX
-        else accumulated;
-      var nextFlag :=
-        if expr[i] == 'X' then Schema.FlagWithX(accumulatedFlag)
-        else accumulatedFlag;
-      SpecPermsRelation(
-        expr,
-        i + 1,
-        nextValue,
-        nextFlag,
-        value,
-        flag,
-        next
-      )
-  }
-
-  ghost predicate SpecOneChangeRelation(
-    expr: string,
-    i: nat,
-    affected: bv32,
-    change: Schema.ModeChange,
-    next: nat
-  )
-    requires i <= |expr|
-  {
-    next <= |expr| &&
-    i < |expr| &&
-    Schema.ModeIsOp(expr[i]) &&
-    var op := expr[i];
-    var j := i + 1;
-    if j == |expr| then
-      change == Schema.ModeChange(
-        op,
-        Schema.ModeOrdinary,
-        affected,
-        0 as bv32,
-        Schema.DefaultMentioned(affected, 0 as bv32)
-      ) &&
-      next == j
-    else if BenchWorld.IsOctalDigit(expr[j]) then
-      affected == 0 as bv32 &&
-      exists value: int, octalNext: nat ::
-        SpecOctalRunRelation(expr, j, 0, value, octalNext) &&
-        value <= 4095 &&
-        (octalNext == |expr| || expr[octalNext] == ',') &&
-        change == Schema.ModeChange(
-          op,
-          Schema.ModeOrdinary,
-          Schema.CHMOD_MODE_BITS,
-          BenchWorld.NormalizeMode(BenchWorld.ToBv32(value)),
-          Schema.CHMOD_MODE_BITS
-        ) &&
-        next == octalNext
-    else if expr[j] == 'u' || expr[j] == 'g' || expr[j] == 'o' then
-      var value := Schema.CopySourceMask(expr[j]);
-      change == Schema.ModeChange(
-        op,
-        Schema.ModeCopyExisting,
-        affected,
-        value,
-        Schema.DefaultMentioned(affected, value)
-      ) &&
-      next == j + 1
-    else
-      exists value: bv32, flag: Schema.ModeFlag, permsNext: nat
-        {:trigger SpecPermsRelation(
-          expr, j, 0 as bv32, Schema.ModeOrdinary,
-          value, flag, permsNext
-        )} ::
-        SpecPermsRelation(
-          expr,
-          j,
-          0 as bv32,
-          Schema.ModeOrdinary,
-          value,
-          flag,
-          permsNext
-        ) &&
-        change == Schema.ModeChange(
-          op,
-          flag,
-          affected,
-          value,
-          Schema.DefaultMentioned(affected, value)
-        ) &&
-        next == permsNext
-  }
-
-  ghost predicate SpecOpSequenceRelation(
-    expr: string,
-    i: nat,
-    affected: bv32,
-    changes: seq<Schema.ModeChange>,
-    next: nat
-  )
-    requires i <= |expr|
-    decreases |expr| - i
-  {
-    next <= |expr| &&
-    exists change: Schema.ModeChange, changeNext: nat ::
-      SpecOneChangeRelation(expr, i, affected, change, changeNext) &&
-      changeNext > i &&
-      if changeNext < |expr| && Schema.ModeIsOp(expr[changeNext]) then
-        exists rest: seq<Schema.ModeChange> ::
-          SpecOpSequenceRelation(expr, changeNext, affected, rest, next) &&
-          changes == [change] + rest
-      else
-        changes == [change] && next == changeNext
-  }
-
-  ghost predicate SpecSymbolicChangesFromRelation(
-    expr: string,
-    i: nat,
-    changes: seq<Schema.ModeChange>,
-    next: nat
-  )
-    requires i <= |expr|
-    decreases |expr| - i
-  {
-    next <= |expr| &&
-    i < |expr| &&
-    exists affected: bv32, whoNext: nat,
-      clause: seq<Schema.ModeChange>, clauseNext: nat ::
-      SpecWhoRelation(expr, i, 0 as bv32, affected, whoNext) &&
-      SpecOpSequenceRelation(expr, whoNext, affected, clause, clauseNext) &&
-      clauseNext >= i &&
-      if clauseNext < |expr| && expr[clauseNext] == ',' then
-        exists rest: seq<Schema.ModeChange> ::
-          SpecSymbolicChangesFromRelation(
-            expr,
-            clauseNext + 1,
-            rest,
-            next
-          ) &&
-          changes == clause + rest
-      else
-        clauseNext == |expr| &&
-        changes == clause &&
-        next == clauseNext
-  }
-
-  ghost predicate SpecModeProgramRelation(
-    expr: string,
-    changes: seq<Schema.ModeChange>
-  )
-  {
-    |expr| > 0 &&
-    if BenchWorld.IsOctalDigit(expr[0]) then
-      BenchWorld.AllOctalDigits(expr, 0) &&
-      BenchWorld.OctalValue(expr, 0, 0) <= 4095 &&
-      var mode := BenchWorld.NormalizeMode(
-                    BenchWorld.ToBv32(BenchWorld.OctalValue(expr, 0, 0))
-                  );
-      var mentioned :=
-        if |expr| < 5 then
-          (mode & (Schema.S_ISUID | Schema.S_ISGID)) |
-          Schema.S_ISVTX | Schema.S_IRWXUGO
+      exists again: IOResult<FileStatus> ::
+        Statted(env, s, place, true, again) &&
+        if again.Err? then
+          outcome == Unchanged &&
+          complaint == Complaint(job.raw.silent, Cannot("getting new attributes of", path, C.ResultErrno(again)))
         else
-          Schema.CHMOD_MODE_BITS;
-      changes == [
-        Schema.ModeChange(
-          '=',
-          Schema.ModeOrdinary,
-          Schema.CHMOD_MODE_BITS,
-          mode,
-          mentioned
-        )
-      ]
+          outcome == (if (was ^ again.v.mode) & Mode.MODE_BITS != 0 then Changed else Unchanged) && complaint == []
+  }
+
+  function SurpriseText(path: Path, wanted: bv32, naive: bv32): Bytes
+  {
+    "chmod: " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + ": new permissions are " + Permissions(wanted) +
+    ", not " + Permissions(naive) + "\n"
+  }
+
+  // With a mode option such as -w, GNU complains if the umask kept a permission that the words would
+  // remove. `naive` are the permissions without a umask.
+  predicate Surprising(job: Job, outcome: Outcome, wanted: bv32, naive: bv32)
+  {
+    job.raw.modeOptions != [] && (outcome == Unchanged || outcome == Changed) && wanted & !naive != 0
+  }
+
+  function Surprise(job: Job, path: Path, was: bv32, wanted: bv32, isDir: bool, outcome: Outcome): seq<Part>
+  {
+    var naive := Mode.Adjusted(job.change, was, isDir, 0);
+    if Surprising(job, outcome, wanted, naive) then [Diag(SurpriseText(path, wanted, naive))] else []
+  }
+
+  // The part of process_file() that calls chmod(). `status` gives the permissions that are changed, and
+  // `top` marks an operand. `err` is what chmod() returned, `outcome` what GNU makes of it, and `reread` the
+  // diagnostic of the second status call.
+  ghost predicate AppliedAs(
+    job: Job, env: Env, place: Place, path: Path, top: bool, status: FileStatus, before: State, after: State,
+    parts: seq<Part>, failed: bool, err: int, outcome: Outcome, reread: seq<Part>)
+  {
+    var was := status.mode & Mode.MODE_BITS;
+    var isDir := status.kind == DirectoryKind;
+    var wanted := Mode.Adjusted(job.change, was, isDir, job.umask);
+    // Without --dereference or -h, chmod() follows a symbolic link only for an operand.
+    var follow := Links(job.raw) == Referent || (Links(job.raw) == Unstated && top);
+    var answer := if err == 0 then Changed else if err == Errno.EOPNOTSUPP then NotApplied else Failed;
+    var surprise := Surprise(job, path, was, wanted, isDir, outcome);
+    ModeSet(env, before, place, follow, wanted, after, err) &&
+    Compared(job, env, place, path, was, wanted, after, answer, outcome, reread) &&
+    parts ==
+    (if answer == Failed then Complaint(job.raw.silent, Cannot("changing permissions of", path, err)) else []) +
+    reread + Description(job.raw.verbosity, path, outcome, was, wanted) + surprise &&
+    failed == (outcome == Failed || surprise != [])
+  }
+
+  ghost predicate Applied(
+    job: Job, env: Env, place: Place, path: Path, top: bool, status: FileStatus, before: State, after: State,
+    parts: seq<Part>, failed: bool)
+  {
+    exists err: int, outcome: Outcome, reread: seq<Part> ::
+      AppliedAs(job, env, place, path, top, status, before, after, parts, failed, err, outcome, reread)
+  }
+
+  // "/" is left alone under every name.
+  ghost predicate Guarded(
+    job: Job, env: Env, place: Place, path: Path, top: bool, status: FileStatus, before: State, after: State,
+    parts: seq<Part>, failed: bool)
+  {
+    if job.root == Protected(status.hostKey) then
+      after == before && failed &&
+      parts == [Diag(RootText(path)), Diag("chmod: use --no-preserve-root to override this failsafe\n")]
+    else Applied(job, env, place, path, top, status, before, after, parts, failed)
+  }
+
+  // process_file(): what GNU does with a name according to what fts found. `seen` holds the directories
+  // above the name.
+  ghost predicate Processed(
+    job: Job, env: Env, place: Place, path: Path, top: bool, seen: set<HostInodeKey>, found: Found,
+    before: State, after: State, parts: seq<Part>, failed: bool)
+  {
+    match found
+    case Unavailable(err) =>
+      after == before && failed && parts == NotAccessed(job, path, Cannot("cannot access", path, err))
+    case Dangling(link) =>
+      if Links(job.raw) != Link then
+        after == before && failed &&
+        parts == NotAccessed(job, path, "chmod: cannot operate on dangling symlink " + Quoted(path) + "\n")
+      else Guarded(job, env, place, path, top, link, before, after, parts, failed)
+    case Present(status) =>
+      if status.kind == SymlinkKind && Links(job.raw) == Referent then
+        exists target: IOResult<FileStatus> ::
+          Statted(env, before, place, true, target) &&
+          if target.Err? then
+            after == before && failed &&
+            parts == NotAccessed(job, path, Cannot("cannot dereference", path, C.ResultErrno(target)))
+          else Guarded(job, env, place, path, top, target.v, before, after, parts, failed)
+      else if status.kind == DirectoryKind && status.hostKey in seen && Walk(job.raw) != FollowAll then
+        after == before && failed && parts == [Diag(CycleText(path))]
+      else Guarded(job, env, place, path, top, status, before, after, parts, failed)
+  }
+
+  // ===========================================================================
+  // The walk
+  // ===========================================================================
+
+  // What chmod did with one name and everything below it: the states before and after, what it printed,
+  // whether something failed, and the visits below.
+  datatype Visit = Visit(before: State, after: State, parts: seq<Part>, failed: bool, children: seq<Visit>)
+
+  // Each visit starts in the state that the one before it left.
+  ghost predicate Linked(before: State, after: State, visits: seq<Visit>)
+  {
+    if visits == [] then after == before
     else
-      SpecSymbolicChangesFromRelation(expr, 0, changes, |expr|)
+      visits[0].before == before && visits[|visits| - 1].after == after &&
+      forall k | 0 < k < |visits| :: visits[k].before == visits[k - 1].after
   }
 
-  datatype SpecModePlan =
-    | SpecGeneralModePlan(changes: seq<Schema.ModeChange>, umask: bv32)
-    | SpecReferenceModePlan(mode: bv32)
-
-  ghost predicate SpecGeneralModePlanRelation(
-    expr: string,
-    umask: bv32,
-    plan: SpecModePlan
-  )
+  function Printouts(visits: seq<Visit>): seq<Part>
   {
-    exists changes: seq<Schema.ModeChange> ::
-      SpecModeProgramRelation(expr, changes) &&
-      plan == SpecGeneralModePlan(changes, umask)
+    Sequences.Concat(seq(|visits|, i requires 0 <= i < |visits| => visits[i].parts))
   }
 
-  datatype SpecPathStatus =
-    | SpecPathChanged(before: bv32, after: bv32)
-    | SpecPathRetained(mode: bv32)
-    | SpecPathAccessFailed(err: int)
-    | SpecPathChangeFailed(before: bv32, desired: bv32, err: int)
-    | SpecPathSurprise(before: bv32, after: bv32, naive: bv32)
-
-  datatype SpecPathResult = SpecPathResult(
-    fs: BenchWorld.FileSystem,
-    stdoutChunk: BenchWorld.Bytes,
-    stderrChunk: BenchWorld.Bytes,
-    ok: bool,
-    status: SpecPathStatus
-  )
-
-  function SpecNodeIsDirectory(node: BenchWorld.FsNode): bool
+  predicate AnyFailed(visits: seq<Visit>)
   {
-    match node
-    case Directory(_, _, _) => true
-    case _ => false
+    exists i | 0 <= i < |visits| :: visits[i].failed
   }
 
-  ghost predicate SpecPlannedModeRelation(
-    plan: SpecModePlan,
-    before: bv32,
-    isDir: bool,
-    after: bv32
-  )
+  function ChildPath(parent: Path, name: string): Path
   {
-    match plan
-    case SpecGeneralModePlan(changes, umask) =>
-      SpecModeChangesRelation(
-        changes,
-        BenchWorld.NormalizeMode(before),
-        isDir,
-        umask,
-        after
-      )
-    case SpecReferenceModePlan(mode) =>
-      after == BenchWorld.NormalizeMode(mode)
+    parent + (if |parent| > 0 && parent[|parent| - 1] == '/' then "" else "/") + name
   }
 
-  function SpecSuccessStdout(
-    cmd: Schema.ChmodCmd,
-    path: string,
-    before: bv32,
-    after: bv32
-  ): BenchWorld.Bytes
+  // With -R, fts descends into a directory unless it is one of the directories above it, or "/".
+  predicate Descends(job: Job, found: Found, seen: set<HostInodeKey>)
   {
-    if cmd.verbose then
-      if before == after then RetainedMessageSpec(path, after)
-      else ChangedMessageSpec(path, before, after)
-    else if cmd.changes && before != after then
-      ChangedMessageSpec(path, before, after)
-    else
-      []
+    job.raw.recursive && found.Present? && found.status.kind == DirectoryKind &&
+    found.status.hostKey !in seen && job.root != Protected(found.status.hostKey)
   }
 
-  ghost predicate SpecNaiveModeRelation(
-    plan: SpecModePlan,
-    before: bv32,
-    isDir: bool,
-    naive: bv32
-  )
+  ghost function Unreadable(job: Job, path: Path, err: int): seq<Part>
   {
-    match plan
-    case SpecGeneralModePlan(changes, _) =>
-      SpecModeChangesRelation(
-        changes,
-        BenchWorld.NormalizeMode(before),
-        isDir,
-        0 as bv32,
-        naive
-      )
-    case SpecReferenceModePlan(mode) =>
-      naive == BenchWorld.NormalizeMode(mode)
+    NotAccessed(job, path, Cannot("cannot read directory", path, err))
   }
 
-  function SpecDiagnoseSurpriseForNaive(
-    cmd: Schema.ChmodCmd,
-    after: bv32,
-    naive: bv32
-  ): bool
+  // A read that fails after some names is reported after them.
+  ghost function Unfinished(job: Job, path: Path, err: int): seq<Part>
   {
-    cmd.diagnoseSurprises && (after & SpecInvertModeBits(naive)) != 0 as bv32
+    NotAccessed(job, path, "chmod: " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + Reason(err) + "\n")
   }
 
-  function SpecPostChangeLookupNeeded(
-    cmd: Schema.ChmodCmd,
-    after: bv32
-  ): bool
+  // fts_read() and process_file() for one name. A directory gets its new mode before fts opens it.
+  ghost predicate Visited(
+    job: Job, env: Env, place: Place, path: Path, top: bool, seen: set<HostInodeKey>, visit: Visit)
+    decreases visit, 2
   {
-    (cmd.verbose || cmd.changes) &&
-    (after & Schema.SPECIAL_BITS) != 0 as bv32
+    exists found: Found, applied: State, parts: seq<Part>, failed: bool ::
+      Examined(env, visit.before, place, Walk(job.raw) == FollowAll || (Walk(job.raw) == FollowOperands && top),
+               found) &&
+      Processed(job, env, place, path, top, seen, found, visit.before, applied, parts, failed) &&
+      if !Descends(job, found, seen) then visit == Visit(visit.before, applied, parts, failed, [])
+      else Entered(job, env, place, path, seen + {found.status.hostKey}, applied, parts, failed, visit)
   }
 
-  ghost function SpecSuccessfulChangeResultForNaive(
-    cmd: Schema.ChmodCmd,
-    path: string,
-    actual: BenchWorld.Path,
-    follow: bool,
-    before: bv32,
-    after: bv32,
-    naive: bv32,
-    fs: BenchWorld.FileSystem
-  ): SpecPathResult
+  // The directory is opened and all its names are read before the first of them is visited. `own` is
+  // what was printed for the directory itself.
+  ghost predicate Entered(
+    job: Job, env: Env, place: Place, path: Path, seen: set<HostInodeKey>, applied: State, own: seq<Part>,
+    ownFailed: bool, visit: Visit)
+    decreases visit, 1
   {
-    if SpecPostChangeLookupNeeded(cmd, after) then
-      match IOContract.ResolvePathForMetadataFields(fs, actual, follow)
-      case Err(_) =>
-        var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-        var surprise := SpecDiagnoseSurpriseForNaive(cmd, after, naive);
-        SpecPathResult(
-          fs,
-          if cmd.verbose then RetainedMessageSpec(path, after) else [],
-          (if cmd.silent then []
-           else GettingNewAttributesMessageSpec(path, ErrnoTextSpec(err))) +
-          (if surprise then SurpriseModeMessageSpec(path, after, naive) else []),
-          !surprise,
-          SpecPathRetained(after)
-        )
-      case Ok(target) =>
-        if !BenchWorld.FsContainsPath(fs, target) then
-          var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-          var surprise := SpecDiagnoseSurpriseForNaive(cmd, after, naive);
-          SpecPathResult(
-            fs,
-            if cmd.verbose then RetainedMessageSpec(path, after) else [],
-            (if cmd.silent then []
-             else GettingNewAttributesMessageSpec(path, ErrnoTextSpec(err))) +
-            (if surprise then SurpriseModeMessageSpec(path, after, naive) else []),
-            !surprise,
-            SpecPathRetained(after)
-          )
-        else
-          var observed := BenchWorld.NodeMode(BenchWorld.FsNodeAt(fs, target));
-          var surprise := SpecDiagnoseSurpriseForNaive(cmd, observed, naive);
-          SpecPathResult(
-            fs,
-            SpecSuccessStdout(cmd, path, before, observed),
-            if surprise then SurpriseModeMessageSpec(path, observed, naive) else [],
-            !surprise,
-            if surprise then SpecPathSurprise(before, observed, naive)
-            else if before == observed then SpecPathRetained(observed)
-            else SpecPathChanged(before, observed)
-          )
-    else
-      var surprise := SpecDiagnoseSurpriseForNaive(cmd, after, naive);
-      SpecPathResult(
-        fs,
-        SpecSuccessStdout(cmd, path, before, after),
-        if surprise then SurpriseModeMessageSpec(path, after, naive) else [],
-        !surprise,
-        if surprise then SpecPathSurprise(before, after, naive)
-        else if before == after then SpecPathRetained(after)
-        else SpecPathChanged(before, after)
-      )
-  }
-
-  ghost predicate SpecSuccessfulChangeResultRelation(
-    cmd: Schema.ChmodCmd,
-    plan: SpecModePlan,
-    path: string,
-    actual: BenchWorld.Path,
-    follow: bool,
-    before: bv32,
-    after: bv32,
-    isDir: bool,
-    fs: BenchWorld.FileSystem,
-    result: SpecPathResult
-  )
-  {
-    exists naive: bv32 ::
-      SpecNaiveModeRelation(plan, before, isDir, naive) &&
-      result == SpecSuccessfulChangeResultForNaive(
-        cmd,
-        path,
-        actual,
-        follow,
-        before,
-        after,
-        naive,
-        fs
-      )
-  }
-
-  ghost function SpecModeSetFs(
-    fs: BenchWorld.FileSystem,
-    follow: bool,
-    target: BenchWorld.Path,
-    desired: bv32,
-    now: int
-  ): BenchWorld.FileSystem
-    requires BenchWorld.FsContainsPath(fs, target)
-  {
-    if SpecModeSetSuppressed(fs, target, follow) then
-      fs
-    else
-      BenchWorld.FsSetPath(
-        fs,
-        target,
-        BenchWorld.WithNodeChangeTime(
-          BenchWorld.WithNodeMode(BenchWorld.FsNodeAt(fs, target), desired),
-          now,
-          0
-        )
-      )
-  }
-
-  ghost function SpecModeSetSuppressed(
-    fs: BenchWorld.FileSystem,
-    target: BenchWorld.Path,
-    follow: bool
-  ): bool
-    requires BenchWorld.FsContainsPath(fs, target)
-  {
-    !follow &&
-    match BenchWorld.FsNodeAt(fs, target)
-    case Symlink(_, _, _, _) => true
-    case _ => false
-  }
-
-  ghost function SpecNoDereferenceSymlink(
-    fs: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    follow: bool
-  ): bool
-  {
-    !follow &&
-    match IOContract.ResolvePathForMetadataFields(fs, path, false)
-    case Err(_) => false
-    case Ok(target) =>
-      BenchWorld.FsContainsPath(fs, target) &&
-      match BenchWorld.FsNodeAt(fs, target)
-      case Symlink(_, _, _, _) => true
-      case _ => false
-  }
-
-  ghost function SpecPathAccessFailureResult(
-    cmd: Schema.ChmodCmd,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    actual: BenchWorld.Path,
-    follow: bool,
-    err: int
-  ): SpecPathResult
-  {
-    SpecPathResult(
-      fs,
-      if cmd.verbose then AccessFailureMessageSpec(path) else [],
-      if cmd.silent then []
-      else if SpecUsesExplicitPhysicalDereference(cmd) &&
-              SpecNoDereferenceSymlink(fs, actual, false) then
-        CannotDereferenceMessageSpec(path, err)
-      else if SpecPathIsDanglingSymlinkFailure(fs, actual, follow, err) then
-        DanglingSymlinkMessageSpec(path)
-      else AccessErrorMessageSpec(path, ErrnoTextSpec(err)),
-      false,
-      SpecPathAccessFailed(err)
-    )
-  }
-
-  ghost predicate SpecPathStepForResolutionRelation(
-    cmd: Schema.ChmodCmd,
-    plan: SpecModePlan,
-    cwd: BenchWorld.Path,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    resolution: BenchWorld.IOResult<BenchWorld.Path>,
-                                    result: SpecPathResult,
-                                    now: int
-  )
-  {
-    var actual := MakeAbsolute(cwd, path);
-    var follow := ShouldDereference(cmd);
-    match resolution
-    case Err(_) =>
-      var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-      result == SpecPathAccessFailureResult(cmd, fs, path, actual, follow, err)
-    case Ok(target) =>
-      if !BenchWorld.FsContainsPath(fs, target) then
-        var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-        result == SpecPathAccessFailureResult(cmd, fs, path, actual, follow, err)
+    exists handle: int, err: int, inside: State ::
+      Opened(env, applied, place, inside, handle, err) &&
+      if err != 0 then
+        visit == Visit(visit.before, inside, own + Unreadable(job, path, err), true, [])
       else
-        var before := BenchWorld.NodeMode(BenchWorld.FsNodeAt(fs, target));
-        if SpecNoDereferenceSymlink(fs, actual, follow) then
-          if SpecUsesFollowedTopLevelNoDereference(cmd) then
-            var followed := IOContract.ResolvePathForMetadataFields(fs, actual, true);
-            var followedOk :=
-              match followed
-              case Err(_) => false
-              case Ok(followedTarget) =>
-                BenchWorld.FsContainsPath(fs, followedTarget);
-            var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-            if !followedOk && err != Errno.ENOENT then
-              result == SpecPathAccessFailureResult(
-                cmd, fs, path, actual, true, err
-              )
-            else
-              result == SpecPathResult(
-                fs,
-                if cmd.verbose then NeitherChangedMessageSpec(path) else [],
-                [],
-                true,
-                SpecPathRetained(before)
-              )
+        exists names: seq<string>, readError: int, listed: State ::
+          Listed(env, inside, handle, names, readError, listed) &&
+          if readError != 0 && names == [] then
+            Closed(env, listed, handle, visit.after) && visit.children == [] && visit.failed &&
+            visit.parts == own + Unreadable(job, path, readError)
           else
-            result == SpecPathResult(
-              fs,
-              if cmd.verbose then NeitherChangedMessageSpec(path) else [],
-              [],
-              true,
-              SpecPathRetained(before)
-            )
-        else
-          var isDir := SpecNodeIsDirectory(BenchWorld.FsNodeAt(fs, target));
-          exists desired: bv32 ::
-            SpecPlannedModeRelation(plan, before, isDir, desired) &&
-            var fs2 := SpecModeSetFs(fs, follow, target, desired, now);
-            var after :=
-              if SpecModeSetSuppressed(fs, target, follow) then before
-              else BenchWorld.NormalizeMode(desired);
-            SpecSuccessfulChangeResultRelation(
-              cmd,
-              plan,
-              path,
-              actual,
-              follow,
-              before,
-              after,
-              isDir,
-              fs2,
-              result
-            )
+            exists walked: State ::
+              Members(job, env, handle, path, names, seen, listed, walked, visit) &&
+              Closed(env, walked, handle, visit.after) &&
+              visit.parts ==
+              own + Printouts(visit.children) + (if readError != 0 then Unfinished(job, path, readError) else []) &&
+              visit.failed == (ownFailed || AnyFailed(visit.children) || readError != 0)
   }
 
-  ghost predicate SpecPathStepRelation(
-    cmd: Schema.ChmodCmd,
-    plan: SpecModePlan,
-    cwd: BenchWorld.Path,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    result: SpecPathResult,
-    now: int
-  )
+  ghost predicate Members(
+    job: Job, env: Env, handle: int, path: Path, names: seq<string>, seen: set<HostInodeKey>, before: State,
+    after: State, visit: Visit)
+    decreases visit, 0
   {
-    var actual := MakeAbsolute(cwd, path);
-    if SpecUsesPhysicalTopLevelMetadata(cmd) then
-      match IOContract.ResolvePathForMetadataFields(fs, actual, false)
-      case Err(_) =>
-        var err := IOContract.MetadataFailureErrFields(fs, actual, false);
-        result == SpecPathAccessFailureResult(
-          cmd, fs, path, actual, false, err
-        )
-      case Ok(metadataTarget) =>
-        if !BenchWorld.FsContainsPath(fs, metadataTarget) then
-          var err := IOContract.MetadataFailureErrFields(fs, actual, false);
-          result == SpecPathAccessFailureResult(
-            cmd, fs, path, actual, false, err
-          )
-        else
-          var node := BenchWorld.FsNodeAt(fs, metadataTarget);
-          var before := BenchWorld.NodeMode(node);
-          var isDir := SpecNodeIsDirectory(node);
-          match IOContract.ResolvePathForMetadataFields(fs, actual, true)
-          case Err(_) =>
-            exists desired: bv32 ::
-              SpecPlannedModeRelation(plan, before, isDir, desired) &&
-              var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-              result == SpecPathResult(
-                fs,
-                if cmd.verbose then FailedChangeMessageSpec(path, before, desired) else [],
-                if cmd.silent then []
-                else ChangeErrorMessageSpec(path, ErrnoTextSpec(err)),
-                false,
-                SpecPathChangeFailed(before, desired, err)
-              )
-          case Ok(changeTarget) =>
-            exists desired: bv32 ::
-              SpecPlannedModeRelation(plan, before, isDir, desired) &&
-              if !BenchWorld.FsContainsPath(fs, changeTarget) then
-                var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-                result == SpecPathResult(
-                  fs,
-                  if cmd.verbose then
-                    FailedChangeMessageSpec(path, before, desired)
-                  else [],
-                  if cmd.silent then []
-                  else ChangeErrorMessageSpec(path, ErrnoTextSpec(err)),
-                  false,
-                  SpecPathChangeFailed(before, desired, err)
-                )
-              else
-                var fs2 := SpecModeSetFs(
-                             fs, true, changeTarget, desired, now
-                           );
-                var after := BenchWorld.NormalizeMode(desired);
-                SpecSuccessfulChangeResultRelation(
-                  cmd,
-                  plan,
-                  path,
-                  actual,
-                  true,
-                  before,
-                  after,
-                  isDir,
-                  fs2,
-                  result
-                )
+    |visit.children| == |names| && Linked(before, after, visit.children) &&
+    forall i | 0 <= i < |visit.children| ::
+      Visited(job, env, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, visit.children[i])
+  }
+
+  // ===========================================================================
+  // The run
+  // ===========================================================================
+
+  // fts drops repeated slashes at the end of an operand, but keeps "//" as it is.
+  ghost predicate OperandPath(operand: string, path: Path)
+  {
+    if |operand| <= 2 then path == operand
     else
-      SpecPathStepForResolutionRelation(
-        cmd,
-        plan,
-        cwd,
-        fs,
-        path,
-        IOContract.ResolvePathForMetadataFields(
-          fs, actual, ShouldDereference(cmd)
-        ),
-        result,
-        now
-      )
+      path <= operand && (forall i | |path| <= i < |operand| :: operand[i] == '/') &&
+      (path != operand ==> path != "" && path[|path| - 1] == '/') &&
+      !(|path| > 1 && path[|path| - 1] == '/' && path[|path| - 2] == '/')
   }
 
-  datatype SpecBatchTrace =
-    | SpecBatchEnd(
-        fs: BenchWorld.FileSystem,
-        stdout: BenchWorld.Bytes,
-        stderr: BenchWorld.Bytes,
-        allOk: bool
-      )
-    | SpecBatchNext(
-        fs: BenchWorld.FileSystem,
-        stdout: BenchWorld.Bytes,
-        stderr: BenchWorld.Bytes,
-        allOk: bool,
-        rest: SpecBatchTrace
-      )
-
-  ghost predicate SpecBatchTraceRelation(
-    files: seq<string>,
-    cmd: Schema.ChmodCmd,
-    plan: SpecModePlan,
-    cwd: BenchWorld.Path,
-    fs0: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    allOk0: bool,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    allOk2: bool,
-    trace: SpecBatchTrace,
-    now: int
-  )
-    decreases |files|
+  // The operands are walked one after another; a failure does not stop the next one.
+  ghost predicate Walked(job: Job, env: Env, before: State, after: State, report: Report)
   {
-    if |files| == 0 then
-      trace == SpecBatchEnd(fs0, stdout0, stderr0, allOk0) &&
-      fs2 == fs0 &&
-      stdout2 == stdout0 &&
-      stderr2 == stderr0 &&
-      allOk2 == allOk0
-    else
-      exists step: SpecPathResult ::
-        SpecPathStepRelation(cmd, plan, cwd, fs0, files[0], step, now) &&
-        trace.SpecBatchNext? &&
-        trace.fs == fs0 &&
-        trace.stdout == stdout0 &&
-        trace.stderr == stderr0 &&
-        trace.allOk == allOk0 &&
-        SpecBatchTraceRelation(
-          files[1..],
-          cmd,
-          plan,
-          cwd,
-          step.fs,
-          stdout0 + step.stdoutChunk,
-          stderr0 + step.stderrChunk,
-          allOk0 && step.ok,
-          fs2,
-          stdout2,
-          stderr2,
-          allOk2,
-          trace.rest,
-          now
-        )
+    exists visits: seq<Visit> ::
+      |visits| == |Files(job.raw)| && Linked(before, after, visits) &&
+      (forall i | 0 <= i < |visits| ::
+         exists path: Path ::
+           OperandPath(Files(job.raw)[i], path) && Visited(job, env, Operand(path), path, true, {}, visits[i])) &&
+      report == Report(Printouts(visits), if AnyFailed(visits) then 1 else 0)
   }
 
-  ghost predicate SpecBatchOutcome(
-    cmd: Schema.ChmodCmd,
-    plan: SpecModePlan,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int,
-    now: int
-  )
+  // With -R and --preserve-root, GNU reads the identity of "/" before the operands.
+  ghost predicate Guard(
+    env: Env, raw: ChmodCmdRaw, change: Mode.Change, umask: bv32, before: State, after: State, report: Report)
   {
-    exists trace: SpecBatchTrace, allOk: bool ::
-      SpecBatchTraceRelation(
-        cmd.files,
-        cmd,
-        plan,
-        cwd0,
-        fs0,
-        stdout0,
-        stderr0,
-        true,
-        fs2,
-        stdout2,
-        stderr2,
-        allOk,
-        trace,
-        now
-      ) &&
-      exit == (if allOk then 0 else 1)
+    if raw.recursive && raw.preserveRoot then
+      exists root: IOResult<FileStatus> ::
+        Statted(env, before, Operand("/"), false, root) &&
+        if root.Err? then
+          after == before &&
+          report == Rejected(Cannot("failed to get attributes of", "/", C.ResultErrno(root)), 1)
+        else Walked(Job(raw, change, umask, Protected(root.v.hostKey)), env, before, after, report)
+    else Walked(Job(raw, change, umask, Unprotected), env, before, after, report)
   }
 
-  ghost predicate SpecReferenceFailure(
-    cmd: Schema.ChmodCmd,
-    fs: BenchWorld.FileSystem,
-    cwd: BenchWorld.Path
-  )
+  // The change that the --reference file or the MODE asks for, or the diagnostic that rejects it.
+  datatype Choice = Chose(change: Mode.Change) | Refused(diagnostic: Bytes)
+
+  ghost predicate Chosen(env: Env, raw: ChmodCmdRaw, s: State, choice: Choice)
+    requires raw.reference.Some? || raw.modeOptions != [] || raw.operands != []
   {
-    exists mode: bv32, err: int ::
-      IOContract.GetFileModeContractFields(
-        fs,
-        MakeAbsolute(cwd, cmd.referenceFile),
-        true,
-        false,
-        mode,
-        err
-      )
+    match raw.reference
+    case Some(file) =>
+      exists status: IOResult<FileStatus> ::
+        Statted(env, s, Operand(file), true, status) &&
+        choice ==
+        if status.Err? then Refused(Cannot("failed to get attributes of", file, C.ResultErrno(status)))
+        else Chose(Mode.Copied(status.v.mode))
+    case None =>
+      var text := ModeString(raw);
+      (choice == Refused(InvalidModeText(text)) && forall e: Mode.Expression :: Mode.Render(e) != text) ||
+      exists e: Mode.Expression :: Mode.Render(e) == text && choice == Chose(Mode.Stated(e))
   }
 
-  ghost predicate SpecReferenceFailureOutcome(
-    cmd: Schema.ChmodCmd,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int
-  )
+  // The checks of main() in their order, then the walk.
+  ghost predicate Ran(env: Env, raw: ChmodCmdRaw, umask: bv32, before: State, after: State, report: Report)
   {
-    exists mode: bv32, err: int ::
-      IOContract.GetFileModeContractFields(
-        fs0,
-        MakeAbsolute(cwd0, cmd.referenceFile),
-        true,
-        false,
-        mode,
-        err
-      ) &&
-      fs2 == fs0 && stdout2 == stdout0 &&
-      stderr2 == stderr0 + ReferenceErrorMessageSpec(
-        cmd.referenceFile,
-        ErrnoTextSpec(err)
-      ) && exit == 1
+    match raw.mode
+    case ModeHelp => after == before && report == Printed(HelpText(), 0)
+    case ModeVersion => after == before && report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.recursive && Walk(raw) == FollowNone && raw.dereference == Referent then
+        after == before && report == Rejected("chmod: -R --dereference requires either -H or -L\n", 1)
+      else if raw.reference.Some? && raw.modeOptions != [] then
+        after == before &&
+        report ==
+        Rejected("chmod: cannot combine mode and --reference options\n" + CliText.TryHelpText("chmod"), 1)
+      else if Files(raw) == [] then
+        after == before && report == Rejected(MissingOperandText(raw), 1)
+      else
+        exists choice: Choice ::
+          Chosen(env, raw, before, choice) &&
+          if choice.Refused? then after == before && report == Rejected(choice.diagnostic, 1)
+          else Guard(env, raw, choice.change, umask, before, after, report)
   }
 
-  ghost predicate SpecReferenceBatchOutcome(
-    cmd: Schema.ChmodCmd,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int,
-    now: int
-  )
+  // The effect on the file system and what chmod prints.
+  twostate predicate PreparedSpec(raw: ChmodCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.directoryStateRegion
   {
-    exists refMode: bv32 ::
-      IOContract.GetFileModeContractFields(
-        fs0,
-        MakeAbsolute(cwd0, cmd.referenceFile),
-        true,
-        true,
-        refMode,
-        0
-      ) &&
-      SpecBatchOutcome(
-        cmd,
-        SpecReferenceModePlan(refMode),
-        fs0,
-        cwd0,
-        fs2,
-        stdout0,
-        stdout2,
-        stderr0,
-        stderr2,
-        exit,
-        now
-      )
+    Ran(Env(old(io.now()), old(io.trustedNativeFailures()), io.statusObservations(), old(io.directoryObservations())),
+        raw, old(io.umask()), State(old(io.fs()), Uncounted(old(io.cwdContext()))),
+        State(io.fs(), Uncounted(io.cwdContext())), report)
   }
 
-  // The normalized external world represents argv and paths as NUL-free Unicode scalars.
-  ghost predicate SpecExternalDomain(raw: Schema.ChmodCmdRaw)
+  twostate predicate Spec(raw: ChmodCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.directoryStateRegion, io.stdoutRegion, io.stderrRegion
   {
-    var cmd := Schema.Command(raw);
-    Utf8.ValidExternalText(cmd.modeExpr) &&
-    Utf8.ValidExternalText(cmd.referenceFile) &&
-    forall i :: 0 <= i < |cmd.files| ==>
-                  Utf8.ValidExternalText(cmd.files[i])
-  }
-
-  function WriteErrorTextPart1(): BenchWorld.Bytes
-  {
-    "chmod: write error: "
-  }
-
-  function WriteErrorTextPart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): BenchWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: BenchWorld.Bytes, beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes, afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else IOContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(IOContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else IOContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: BenchWorld.Bytes, beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes, afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate Spec(raw: Schema.ChmodCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
-  {
-    var cmd := Schema.Command(raw);
-    !SpecExternalDomain(raw) ||
-    (if cmd.mode == Schema.ModeHelp then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) + HelpTextSpec() && io.stderr() == old(io.stderr()) && exit == 0
-     else if cmd.mode == Schema.ModeVersion then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) + VersionTextSpec() && io.stderr() == old(io.stderr()) && exit == 0
-     else if cmd.seenReference && cmd.diagnoseSurprises then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) + CombineModeReferenceMessageSpec() && exit == 1
-     else if |cmd.files| == 0 then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) + MissingOperandMessageSpec(cmd) && exit == 1
-     else if cmd.seenReference &&
-             SpecReferenceFailure(cmd, old(io.fs()), old(io.cwd())) then
-       SpecReferenceFailureOutcome(
-         cmd, old(io.fs()), old(io.cwd()), io.fs(),
-         old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(), exit
-       )
-     else if !cmd.seenReference && !Schema.IsValidModeExpr(cmd.modeExpr) then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) + InvalidModeMessageSpec(cmd.modeExpr) && exit == 1
-     else if cmd.recursive then
-       io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) + UnsupportedRecursiveMessageSpec() && exit == 1
-     else if cmd.seenReference then
-       SpecReferenceBatchOutcome(
-         cmd, old(io.fs()), old(io.cwd()), io.fs(),
-         old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(), exit,
-         old(io.now())
-       )
-     else
-       exists plan: SpecModePlan ::
-         SpecGeneralModePlanRelation(
-           cmd.modeExpr,
-           IOContract.GetUmaskResultFields(old(io.props())),
-           plan
-         ) &&
-         SpecBatchOutcome(
-           cmd,
-           plan,
-           old(io.fs()),
-           old(io.cwd()),
-           io.fs(),
-           old(io.stdout()),
-           io.stdout(),
-           old(io.stderr()),
-           io.stderr(),
-           exit,
-           old(io.now())
-         ))
-  }
-
-  datatype ObservationContext = ObservationContext(
-    times: BenchWorld.StatusTimeObservations,
-    failures: (BenchWorld.NativeFailureRequest) -> int,
-    cursor: nat,
-    cwd: BenchWorld.Path)
-
-  ghost function Context(io: BenchIO.IO): (context: ObservationContext)
-    reads io.statusObservationsRegion, io.trustedNativeFailuresRegion, io.cwdRegion
-    ensures context == ObservationContext(io.statusObservations(), io.trustedNativeFailures(), io.statusCursor(), io.cwd())
-  {
-    ObservationContext(io.statusObservations(), io.trustedNativeFailures(), io.statusCursor(), io.cwd())
-  }
-
-  ghost function AtCursor(context: ObservationContext, cursor: nat): (shifted: ObservationContext)
-    ensures shifted == ObservationContext(context.times, context.failures, cursor, context.cwd)
-  {
-    context.(cursor := cursor)
-  }
-
-  ghost predicate SuccessOutputRelation(cmd: Schema.ChmodCmd, plan: SpecModePlan,
-                                        path: string,
-                                        before: bv32, requested: bv32, isDir: bool, fs: BenchWorld.FileSystem,
-                                        postOk: bool, postMode: bv32, postErr: int, result: SpecPathResult)
-  {
-    exists naive: bv32 :: SpecNaiveModeRelation(plan, before, isDir, naive) &&
-                          if SpecPostChangeLookupNeeded(cmd, requested) then
-                            if !postOk then
-                              var surprise := SpecDiagnoseSurpriseForNaive(cmd, requested, naive);
-                              result == SpecPathResult(fs,
-                                                       if cmd.verbose then RetainedMessageSpec(path, requested) else [],
-                                                       (if cmd.silent then [] else GettingNewAttributesMessageSpec(path,
-                                                                                                                   IOContract.CLocaleErrnoTextResult(postErr))) +
-                                                       (if surprise then SurpriseModeMessageSpec(path, requested, naive) else []),
-                                                       !surprise, SpecPathRetained(requested))
-                            else
-                              var observed := postMode;
-                              var surprise := SpecDiagnoseSurpriseForNaive(cmd, observed, naive);
-                              result == SpecPathResult(fs, SpecSuccessStdout(cmd, path, before, observed),
-                                                       if surprise then SurpriseModeMessageSpec(path, observed, naive) else [], !surprise,
-                                                       if surprise then SpecPathSurprise(before, observed, naive)
-                                                       else if before == observed then SpecPathRetained(observed) else SpecPathChanged(before, observed))
-                          else
-                            var surprise := SpecDiagnoseSurpriseForNaive(cmd, requested, naive);
-                            result == SpecPathResult(fs, SpecSuccessStdout(cmd, path, before, requested),
-                                                     if surprise then SurpriseModeMessageSpec(path, requested, naive) else [], !surprise,
-                                                     if surprise then SpecPathSurprise(before, requested, naive)
-                                                     else if before == requested then SpecPathRetained(requested) else SpecPathChanged(before, requested))
-  }
-  function ModeNotSupported(err: int): bool
-  {
-    err == Errno.EOPNOTSUPP
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

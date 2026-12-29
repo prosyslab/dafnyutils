@@ -8,36 +8,26 @@ relations to read alongside it; the guide explains their shared IO trust boundar
 
 ### Implementation
 
-The active entrypoint uses
-[ChmodDescriptorCore.Prepare](../bench/utils/chmod/Impl/ChmodDescriptorCore.dfy#L63).
-It resolves an octal or symbolic mode against the process umask, or reads a
-reference file's mode, and checks the root identity when preservation is requested.
-[ChmodDescriptorRuntime.Visit](../bench/utils/chmod/Impl/ChmodDescriptorRuntime.dfy#L87)
-reads an operand's identity, applies its mode change, and then visits eligible
-directory children. Children are addressed relative to their open directory
-handle. Separate policies control following a symlink for metadata, changing its
-referent, and descending through it. Active inode identities prevent cyclic
-descent. Operands and directory observations retain their order, and errors are
-accumulated while later work continues.
+[`Run`](../bench/utils/chmod/Impl/ChmodCore.dfy) checks the command line in GNU's order, takes the
+change from `--reference` or from MODE, looks up `/` for `--preserve-root` and walks the operands.
+`Visit` handles one entry: it takes its status, `Apply` changes the mode and takes the status again
+where the lines depend on it, and `Enter` lists a directory through a handle. Every name below an
+operand is reached from the handle of its directory, so long trees and a removed working directory
+work. [`ChmodModeCore`](../bench/utils/chmod/Impl/ChmodModeCore.dfy) reads MODE into a syntax tree
+and computes the permissions.
 
 ### Proof idea
 
-[ChmodDescriptorSpec.VisitFields](../bench/utils/chmod/Spec/ChmodDescriptorSpec.dfy#L183)
-relates each visit to its status observations, requested mode, mode-setting
-contract, child visits, intermediate states, and diagnostic fragments.
-[FilesFields](../bench/utils/chmod/Spec/ChmodDescriptorSpec.dfy#L264) joins these judgments
-in operand order. The runtime maintains directory anchors and proves that mode
-changes preserve filesystem topology and existing directory identities. Mode
-relations define affected permission bits, umask handling when `who` is omitted,
-and conditional/copy permissions from the existing mode and file kind. Their
-parsing and bit operations are connected to these mathematical relations by
-[ChmodProof.BridgePlannedMode](../bench/utils/chmod/Proof/ChmodProof.dfy#L476).
-The principal contract is
-[ChmodDescriptorPrincipalSpec.Spec](../bench/utils/chmod/Spec/ChmodDescriptorPrincipalSpec.dfy#L165).
-Its additional [NormalOutcomeFields](../bench/utils/chmod/Spec/ChmodDescriptorPrincipalSpec.dfy#L113)
-bridge to the older path-based batch or recursive relation is conditional on
-successful observations and compatible descriptor/path resolution. The prepared
-behavior is guarded by `SpecExternalDomain`, which requires valid external text.
+[`PreparedSpec`](../bench/utils/chmod/Spec/ChmodSpec.dfy) states the run as one tree of visits for
+each operand. `Visited`, `Entered` and `Members` say which calls a tree holds, `Examined` and
+`Applied` bind the calls of one entry to the status, mode and directory contracts and to its lines,
+and `Linked` connects the states. A state is the file system and the working context; the calls
+leave the numbering of the status observations open, so the relation does not count them.
+[`ChmodModeSpec`](../bench/utils/chmod/Spec/ChmodModeSpec.dfy) defines MODE as a syntax tree, its
+text and its effect on the permissions; [`ChmodModeProof`](../bench/utils/chmod/Proof/ChmodModeProof.dfy)
+shows that the parser accepts exactly those texts. The recursion ends because every directory adds
+its identity to the set of its ancestors and a mode change adds no identity
+([`ChmodProof`](../bench/utils/chmod/Proof/ChmodProof.dfy)).
 
 ## cp
 

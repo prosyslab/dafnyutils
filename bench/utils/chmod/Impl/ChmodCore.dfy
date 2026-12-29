@@ -1,723 +1,822 @@
-include "../../../core/World.dfy"
-include "../Spec/ChmodSchema.dfy"
 include "../Spec/ChmodSpec.dfy"
-include "../../../core/Errno.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
+include "ChmodModeCore.dfy"
+include "../Proof/ChmodModeProof.dfy"
+include "../Proof/ChmodProof.dfy"
 
 module ChmodCore {
-  class Output {
-    var stdout: BenchWorld.Bytes
-    var stderr: BenchWorld.Bytes
-
-    constructor()
-      ensures stdout == [] && stderr == []
-    {
-      stdout := [];
-      stderr := [];
-    }
-  }
-
-  import Errno = Errnos
   import BenchIO
-  import IOContract
-  import BenchWorld
+  import C = IOContract
+  import Errno = Errnos
+  import CliText
   import Utf8 = Utf8Semantics
-  import Schema = ChmodSchema
-  import Spec = ChmodSpec
+  import Quote = StringEscaping
+  import Sequences
+  import Mode = ChmodModeSpec
+  import P = ChmodModeCore
+  import MP = ChmodModeProof
+  import Proof = ChmodProof
+  import opened BenchWorld
+  import opened Emission
+  import opened ChmodSchema
+  import opened ChmodSpec
 
-  ghost function CorePathIsDanglingSymlinkFailure(
-    fs: BenchWorld.FileSystem,
-    actual: BenchWorld.Path,
-    follow: bool,
-    err: int
-  ): bool
+  ghost function Now(io: BenchIO.IO): State
+    reads io.fsRegion, io.directoryStateRegion
   {
-    follow &&
-    match IOContract.ResolvePathForMetadataFields(fs, actual, false)
-    case Err(_) => false
-    case Ok(resolved) =>
-      BenchWorld.FsContainsPath(fs, resolved) &&
-      Spec.SpecIsDanglingSymlinkFailure(
-        match BenchWorld.FsNodeAt(fs, resolved)
-        case Symlink(_, _, _, _) => true
-        case _ => false,
-        err
-      )
+    State(io.fs(), Uncounted(io.cwdContext()))
   }
 
-  function CoreModeAdjustFrom(
-    changes: seq<Schema.ModeChange>,
-    i: nat,
-    current: bv32,
-    isDir: bool,
-    umask: bv32
-  ): bv32
-    requires i <= |changes|
-    decreases |changes| - i
+  // `env` holds the observations of this run.
+  ghost predicate Current(env: Env, io: BenchIO.IO)
+    reads io.nowRegion, io.trustedNativeFailuresRegion, io.directoryStateRegion
   {
-    if i == |changes| then
-      current
-    else
-      CoreModeAdjustFrom(
-        changes,
-        i + 1,
-        Spec.SpecApplyChange(current, isDir, umask, changes[i]),
-        isDir,
-        umask
-      )
+    env == Env(io.now(), io.trustedNativeFailures(), io.statusObservations(), io.directoryObservations())
   }
 
-  function CoreModeAdjust(
-    oldMode: bv32,
-    isDir: bool,
-    umask: bv32,
-    changes: seq<Schema.ModeChange>
-  ): bv32
-  {
-    CoreModeAdjustFrom(changes, 0, BenchWorld.NormalizeMode(oldMode), isDir, umask)
-  }
+  // ---------------------------------------------------------------------------
+  // One call each
+  // ---------------------------------------------------------------------------
 
-  function CoreApplyModeExpr(expr: string, oldMode: bv32, isDir: bool, umask: bv32): bv32
-  {
-    var base := BenchWorld.NormalizeMode(oldMode);
-    if |expr| == 0 then
-      base
-    else if BenchWorld.IsOctalDigit(expr[0]) then
-      if BenchWorld.AllOctalDigits(expr, 0) then
-        var raw := BenchWorld.OctalValue(expr, 0, 0);
-        if raw > 4095 then
-          base
-        else
-          var mode := BenchWorld.NormalizeMode(BenchWorld.ToBv32(raw));
-          var mentioned :=
-            if |expr| < 5 then
-              (mode & (Schema.S_ISUID | Schema.S_ISGID)) | Schema.S_ISVTX | Schema.S_IRWXUGO
-            else
-              Schema.CHMOD_MODE_BITS;
-          CoreModeAdjust(
-            base,
-            isDir,
-            umask,
-            [Schema.ModeChange('=', Schema.ModeOrdinary, Schema.CHMOD_MODE_BITS, mode, mentioned)]
-          )
-      else
-        base
-    else
-      match Schema.ParseSymbolic(expr, 0)
-      case Invalid => base
-      case Parsed(changes, endIdx) =>
-        if endIdx == |expr| then CoreModeAdjust(base, isDir, umask, changes) else base
-  }
-
-  datatype CoreModePlan =
-    | CoreGeneralModePlan(expr: string, umask: bv32)
-    | CoreReferenceModePlan(mode: bv32)
-
-  datatype CorePathStatus =
-    | CorePathChanged(before: bv32, after: bv32)
-    | CorePathRetained(mode: bv32)
-    | CorePathAccessFailed(err: int)
-    | CorePathChangeFailed(before: bv32, desired: bv32, err: int)
-    | CorePathSurprise(before: bv32, after: bv32, naive: bv32)
-
-  datatype CorePathResult = CorePathResult(
-    fs: BenchWorld.FileSystem,
-    stdoutChunk: BenchWorld.Bytes,
-    stderrChunk: BenchWorld.Bytes,
-    ok: bool,
-    status: CorePathStatus
-  )
-
-  datatype CoreBatchResult = CoreBatchResult(
-    fs: BenchWorld.FileSystem,
-    stdoutChunk: BenchWorld.Bytes,
-    stderrChunk: BenchWorld.Bytes,
-    allOk: bool
-  )
-
-  function CorePlannedMode(plan: CoreModePlan, before: bv32, isDir: bool): bv32
-  {
-    match plan
-    case CoreGeneralModePlan(expr, umask) =>
-      CoreApplyModeExpr(expr, before, isDir, umask)
-    case CoreReferenceModePlan(mode) => BenchWorld.NormalizeMode(mode)
-  }
-
-  function CoreNaiveMode(plan: CoreModePlan, before: bv32, isDir: bool): bv32
-  {
-    match plan
-    case CoreGeneralModePlan(expr, _) => CoreApplyModeExpr(expr, before, isDir, 0 as bv32)
-    case CoreReferenceModePlan(mode) => BenchWorld.NormalizeMode(mode)
-  }
-
-  function CoreDiagnoseSurprise(
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    before: bv32,
-    after: bv32,
-    isDir: bool
-  ): bool
-  {
-    var naive := CoreNaiveMode(plan, before, isDir);
-    cmd.diagnoseSurprises && (after & Spec.SpecInvertModeBits(naive)) != 0 as bv32
-  }
-
-  ghost function CoreSuccessfulChangeResult(
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    path: string,
-    actual: BenchWorld.Path,
-    follow: bool,
-    before: bv32,
-    after: bv32,
-    isDir: bool,
-    fs: BenchWorld.FileSystem
-  ): CorePathResult
-  {
-    if Spec.SpecPostChangeLookupNeeded(cmd, after) then
-      match IOContract.ResolvePathForMetadataFields(fs, actual, follow)
-      case Err(_) =>
-        var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-        var surprise := CoreDiagnoseSurprise(cmd, plan, before, after, isDir);
-        var naive := CoreNaiveMode(plan, before, isDir);
-        CorePathResult(
-          fs,
-          if cmd.verbose then Spec.RetainedMessageSpec(path, after) else [],
-          (if cmd.silent then []
-           else Spec.GettingNewAttributesMessageSpec(path, Spec.ErrnoTextSpec(err))) +
-          (if surprise then Spec.SurpriseModeMessageSpec(path, after, naive) else []),
-          !surprise,
-          CorePathRetained(after)
-        )
-      case Ok(target) =>
-        if !BenchWorld.FsContainsPath(fs, target) then
-          var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-          var surprise := CoreDiagnoseSurprise(cmd, plan, before, after, isDir);
-          var naive := CoreNaiveMode(plan, before, isDir);
-          CorePathResult(
-            fs,
-            if cmd.verbose then Spec.RetainedMessageSpec(path, after) else [],
-            (if cmd.silent then []
-             else Spec.GettingNewAttributesMessageSpec(path, Spec.ErrnoTextSpec(err))) +
-            (if surprise then Spec.SurpriseModeMessageSpec(path, after, naive) else []),
-            !surprise,
-            CorePathRetained(after)
-          )
-        else
-          var observed := BenchWorld.NodeMode(BenchWorld.FsNodeAt(fs, target));
-          var surprise := CoreDiagnoseSurprise(cmd, plan, before, observed, isDir);
-          var naive := CoreNaiveMode(plan, before, isDir);
-          CorePathResult(
-            fs,
-            Spec.SpecSuccessStdout(cmd, path, before, observed),
-            if surprise then Spec.SurpriseModeMessageSpec(path, observed, naive) else [],
-            !surprise,
-            if surprise then CorePathSurprise(before, observed, naive)
-            else if before == observed then CorePathRetained(observed)
-            else CorePathChanged(before, observed)
-          )
-    else
-      var surprise := CoreDiagnoseSurprise(cmd, plan, before, after, isDir);
-      var naive := CoreNaiveMode(plan, before, isDir);
-      CorePathResult(
-        fs,
-        Spec.SpecSuccessStdout(cmd, path, before, after),
-        if surprise then Spec.SurpriseModeMessageSpec(path, after, naive) else [],
-        !surprise,
-        if surprise then CorePathSurprise(before, after, naive)
-        else if before == after then CorePathRetained(after)
-        else CorePathChanged(before, after)
-      )
-  }
-
-  method {:isolate_assertions} AppendSuccessfulChangeOutputCore(
-    cmd: Schema.ChmodCmd, plan: CoreModePlan, path: string, before: bv32, requested: bv32,
-    isDir: bool, postOk: bool, postMode: bv32, postErr: int, io: BenchIO.IO, output: Output
-  ) returns (ok: bool)
-    modifies output
-    ensures var result := SuccessfulChangeResultForPost(cmd, plan, path, before, requested, isDir,
-                                                        old(io.fs()), postOk, postMode, postErr);
-            output.stdout == old(output.stdout) + result.stdoutChunk &&
-            output.stderr == old(output.stderr) + result.stderrChunk && ok == result.ok
+  method Status(place: Place, follow: bool, io: BenchIO.IO, ghost env: Env) returns (status: IOResult<FileStatus>)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Now(io) == old(Now(io))
+    ensures Statted(env, Now(io), place, follow, status)
   {
     hide *;
-    reveal SuccessfulChangeResultForPost();
-    var after := requested;
-    if Spec.SpecPostChangeLookupNeeded(cmd, requested) {
-      if !postOk {
-        if !cmd.silent {
-          output.stderr := output.stderr + Spec.GettingNewAttributesMessageSpec(path, NativeErrnoTextCore(postErr, io));
+    reveal Current, Now, Uncounted, Statted, Proof.Reachable, Proof.IsOpen;
+    ghost var context := io.cwdContext();
+    ghost var cursor := io.statusCursor();
+    match place {
+      case Operand(path) =>
+        status := io.GetFileStatusAtCwd(path, follow);
+      case Member(directory, name) =>
+        assert C.DirectoryParentAnchorForContextRequestFields(io.fs(), context, directory, name) by {
+          reveal C.DirectoryParentAnchorForContextRequestFields;
         }
-        if cmd.verbose { output.stdout := output.stdout + Spec.RetainedMessageSpec(path, requested); }
-        var naive := CoreNaiveMode(plan, before, isDir);
-        var surprise := CoreDiagnoseSurprise(cmd, plan, before, requested, isDir);
-        if surprise { output.stderr := output.stderr + Spec.SurpriseModeMessageSpec(path, requested, naive); }
-        ok := !surprise;
+        status := io.GetFileStatusAtDir(directory, name, follow);
+    }
+    assert Uncounted(io.cwdContext()) == Uncounted(context) by {
+      reveal C.CwdContextReadStepFields;
+    }
+    assert Uncounted(context).(ordinal := context.ordinal) == context;
+    assert Now(io).context.(ordinal := context.ordinal) == context;
+    assert io.statusCursor() == cursor + 1 by {
+      reveal C.GetFileStatusAtCwdSpec, C.GetFileStatusAtDirSpec;
+    }
+    assert StattedAt(env, Now(io), place, follow, status, context.ordinal, cursor) by {
+      reveal StattedAt;
+    }
+    assert Statted(env, Now(io), place, follow, status) by {
+      reveal Statted;
+    }
+  }
+
+  method SetMode(place: Place, follow: bool, mode: bv32, io: BenchIO.IO, ghost env: Env) returns (err: int)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.fsRegion, io.directoryStateRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures ModeSet(env, old(Now(io)), place, follow, mode, Now(io), err)
+  {
+    hide *;
+    reveal Current, Now, Uncounted, ModeSet, Proof.Reachable, Proof.IsOpen;
+    ghost var fs := io.fs();
+    ghost var context := io.cwdContext();
+    var result: IOResult<Unit>;
+    match place {
+      case Operand(path) =>
+        result := io.SetFileModeAtCwd(path, follow, mode);
+        err := C.ResultErrno(result);
+        assert C.SetFileModeFromCwdTargetContractFields(
+            fs, context, env.now, io.fs(), io.cwdContext(),
+            C.ResolvePathAtCwdForMetadataFields(fs, context, path, follow), mode, err == 0, err) by {
+          reveal C.SetFileModeAtCwdSpec;
+        }
+        Proof.ModeKept(fs, context, env.now, io.fs(), io.cwdContext(),
+                       C.ResolvePathAtCwdForMetadataFields(fs, context, path, follow), mode, err);
+      case Member(directory, name) =>
+        assert C.DirectoryParentAnchorForContextRequestFields(io.fs(), context, directory, name) by {
+          reveal C.DirectoryParentAnchorForContextRequestFields;
+        }
+        result := io.SetFileModeAtDir(directory, name, follow, mode);
+        err := C.ResultErrno(result);
+        assert C.SetFileModeFromCwdTargetContractFields(
+            fs, context, env.now, io.fs(), io.cwdContext(),
+            C.ResolvePathAtDirContextForMetadataFields(fs, context, directory, name, follow), mode, err == 0, err) by {
+          reveal C.SetFileModeAtDirSpec;
+        }
+        Proof.ModeKept(fs, context, env.now, io.fs(), io.cwdContext(),
+                       C.ResolvePathAtDirContextForMetadataFields(fs, context, directory, name, follow), mode, err);
+    }
+    assert Uncounted(context).(ordinal := context.ordinal) == context;
+    assert old(Now(io)).context.(ordinal := context.ordinal) == context;
+    assert Proof.Kept(old(Now(io)), Now(io)) by {
+      reveal Proof.Kept;
+    }
+  }
+
+  method Open(place: Place, io: BenchIO.IO, ghost env: Env) returns (handle: int, err: int)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.directoryStateRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures Opened(env, old(Now(io)), place, Now(io), handle, err)
+    ensures err == 0 ==>
+              handle !in old(Now(io)).context.capabilities && handle in Now(io).context.capabilities &&
+              Now(io).context.capabilities ==
+              old(Now(io)).context.capabilities[handle := Now(io).context.capabilities[handle]] &&
+              Proof.Readable(Now(io), handle) && Proof.IsOpen(Now(io), handle)
+    ensures err != 0 ==> Now(io) == old(Now(io))
+  {
+    hide *;
+    reveal Current, Now, Uncounted, Opened, Proof.Reachable, Proof.IsOpen;
+    ghost var fs := io.fs();
+    ghost var context := io.cwdContext();
+    var result: IOResult<int>;
+    ghost var resolved: IOResult<CwdTarget>;
+    match place {
+      case Operand(path) =>
+        result := io.OpenDirAtCwd(path, false);
+        handle, err := C.ResultValue(result, 0), C.ResultErrno(result);
+        resolved := C.ResolvePathAtCwdForMetadataFields(fs, context, path, true);
+        assert C.OpenDirFromCwdTargetContractFields(fs, context, io.cwdContext(), resolved, false, err == 0, handle, err) by {
+          reveal C.OpenDirAtCwdSpec;
+        }
+      case Member(directory, name) =>
+        assert C.DirectoryParentAnchorForContextRequestFields(io.fs(), context, directory, name) by {
+          reveal C.DirectoryParentAnchorForContextRequestFields;
+        }
+        result := io.OpenDirAtDir(directory, name, false);
+        handle, err := C.ResultValue(result, 0), C.ResultErrno(result);
+        resolved := C.ResolvePathAtDirContextForMetadataFields(fs, context, directory, name, true);
+        assert C.OpenDirFromCwdTargetContractFields(fs, context, io.cwdContext(), resolved, false, err == 0, handle, err) by {
+          reveal C.OpenDirAtDirSpec;
+        }
+    }
+    Proof.OpenKept(fs, context, io.cwdContext(), resolved, handle, err);
+    assert Uncounted(context).(ordinal := context.ordinal) == context;
+    assert old(Now(io)).context.(ordinal := context.ordinal) == context;
+    assert Proof.Kept(old(Now(io)), Now(io)) &&
+           (err == 0 ==> Proof.Readable(Now(io), handle) && Proof.IsOpen(Now(io), handle)) by {
+      reveal Proof.Kept, Proof.Readable, Proof.IsOpen;
+    }
+  }
+
+  // One readdir() of an open directory whose names have not all been read.
+  method ReadName(handle: int, io: BenchIO.IO, ghost env: Env) returns (result: IOResult<DirectoryRead>)
+    requires Current(env, io) && Proof.Readable(Now(io), handle)
+    modifies io.directoryStateRegion
+    ensures Current(env, io) && Proof.Readable(Now(io), handle)
+    ensures Now(io).fs == old(Now(io)).fs && Now(io).context.topology == old(Now(io)).context.topology
+    ensures Now(io).context.capabilities.Keys == old(Now(io)).context.capabilities.Keys
+    ensures forall other | other in old(Now(io)).context.capabilities && other != handle ::
+              Now(io).context.capabilities[other] == old(Now(io)).context.capabilities[other]
+    ensures result.Ok? && result.v.DirectoryItem? ==>
+              |Now(io).context.capabilities[handle].remaining| < |old(Now(io)).context.capabilities[handle].remaining|
+    ensures result.Ok? <==> C.ResultErrno(result) == 0
+    ensures exists response: DirectoryResponse ::
+              DirectoryStep(env, old(Now(io)), DirectoryReadNext, handle, Now(io), response) &&
+              response.err == C.ResultErrno(result) && (result.Ok? ==> response.read == result.v)
+  {
+    hide *;
+    reveal Current, Now, Uncounted, Proof.Readable;
+    ghost var layer := io.directoryState();
+    ghost var fs := io.fs();
+    ghost var context := io.cwdContext();
+    ghost var cursor := io.statusCursor();
+    assert C.DirectoryOperationCapabilitiesCurrentFields(
+        io.directoryTopology(), io.directoryCapabilities(), DirectoryReadNext, handle, 0) by {
+      reveal C.DirectoryOperationCapabilitiesCurrentFields;
+    }
+    result := io.ReadDirectoryCapability(handle);
+    assert io.directoryState().model == layer.model;
+    assert io.directoryObservations() == env.directories;
+    ghost var request := C.DirectoryRequestForContextFields(fs, context, DirectoryReadNext, handle, 0, "", cursor);
+    ghost var response := env.directories(request);
+    assert result == C.DirectoryReadResultFields(response) by {
+      reveal C.DirectoryRequestForContextFields;
+    }
+    assert C.ResultErrno(result) == response.err && (result.Ok? ==> result.v == response.read) by {
+      reveal C.DirectoryReadResultFields, C.ResultErrno, C.IOErrorErrno;
+    }
+    assert Uncounted(context).(ordinal := context.ordinal) == context;
+    assert Proof.Readable(State(fs, context), handle) by {
+      reveal Proof.Readable;
+    }
+    Proof.ReadStep(fs, context, env.directories, handle, cursor, response, io.cwdContext());
+    assert Proof.Readable(Now(io), handle) by {
+      reveal Proof.Readable;
+    }
+    assert DirectoryStep(env, old(Now(io)), DirectoryReadNext, handle, Now(io), response) by {
+      reveal DirectoryStep;
+      assert old(Now(io)).context.(ordinal := context.ordinal) == context;
+    }
+  }
+
+  method ReadNames(handle: int, io: BenchIO.IO, ghost env: Env) returns (names: seq<string>, err: int)
+    requires Current(env, io) && Proof.Readable(Now(io), handle)
+    modifies io.directoryStateRegion
+    ensures Current(env, io) && Proof.Readable(Now(io), handle)
+    ensures Listed(env, old(Now(io)), handle, names, err, Now(io))
+    ensures Now(io).fs == old(Now(io)).fs && Now(io).context.topology == old(Now(io)).context.topology
+    ensures Now(io).context.capabilities.Keys == old(Now(io)).context.capabilities.Keys
+    ensures forall other | other in old(Now(io)).context.capabilities && other != handle ::
+              Now(io).context.capabilities[other] == old(Now(io)).context.capabilities[other]
+  {
+    hide *;
+    reveal Current, Proof.Readable;
+    ghost var start := Now(io);
+    ghost var states: seq<State> := [start];
+    names, err := [], 0;
+    while true
+      invariant Current(env, io) && Proof.Readable(Now(io), handle)
+      invariant Now(io).fs == start.fs && Now(io).context.topology == start.context.topology
+      invariant Now(io).context.capabilities.Keys == start.context.capabilities.Keys
+      invariant forall other | other in start.context.capabilities && other != handle ::
+                  Now(io).context.capabilities[other] == start.context.capabilities[other]
+      invariant |states| == |names| + 1 && states[0] == start && states[|names|] == Now(io)
+      invariant forall k | 0 <= k < |names| :: Gave(env, states[k], handle, names[k], states[k + 1])
+      decreases |Now(io).context.capabilities[handle].remaining|
+    {
+      ghost var before := Now(io);
+      var result := ReadName(handle, io, env);
+      ghost var response: DirectoryResponse :|
+        DirectoryStep(env, before, DirectoryReadNext, handle, Now(io), response) &&
+        response.err == C.ResultErrno(result) && (result.Ok? ==> response.read == result.v);
+      if result.Err? || result.v.DirectoryEnd? {
+        err := C.ResultErrno(result);
+        assert Listed(env, start, handle, names, err, Now(io)) by {
+          reveal Listed;
+          assert states[|names|] == before;
+        }
         return;
       }
-      after := postMode;
+      assert Gave(env, before, handle, result.v.name, Now(io)) by {
+        reveal Gave;
+      }
+      names := names + [result.v.name];
+      states := states + [Now(io)];
     }
-    output.stdout := output.stdout + Spec.SpecSuccessStdout(cmd, path, before, after);
-    var naive := CoreNaiveMode(plan, before, isDir);
-    var surprise := CoreDiagnoseSurprise(cmd, plan, before, after, isDir);
-    if surprise { output.stderr := output.stderr + Spec.SurpriseModeMessageSpec(path, after, naive); }
-    ok := !surprise;
   }
 
-  ghost function CoreModeSetFs(
-    fs: BenchWorld.FileSystem,
-    follow: bool,
-    target: BenchWorld.Path,
-    desired: bv32,
-    now: int
-  ): BenchWorld.FileSystem
-    requires BenchWorld.FsContainsPath(fs, target)
+  method Close(handle: int, io: BenchIO.IO, ghost env: Env)
+    requires Current(env, io)
+    modifies io.directoryStateRegion
+    ensures Current(env, io)
+    ensures Closed(env, old(Now(io)), handle, Now(io))
+    ensures Now(io).fs == old(Now(io)).fs && Now(io).context.topology == old(Now(io)).context.topology
+    ensures Now(io).context.capabilities == old(Now(io)).context.capabilities - {handle}
   {
-    if CoreModeSetSuppressed(fs, target, follow) then
-      fs
-    else
-      BenchWorld.FsSetPath(
-        fs,
-        target,
-        BenchWorld.WithNodeChangeTime(
-          BenchWorld.WithNodeMode(BenchWorld.FsNodeAt(fs, target), desired),
-          now,
-          0
-        )
-      )
+    hide *;
+    reveal Current, Now, Uncounted;
+    ghost var layer := io.directoryState();
+    ghost var fs := io.fs();
+    ghost var context := io.cwdContext();
+    ghost var cursor := io.statusCursor();
+    var _ := io.CloseDirectoryCapability(handle);
+    assert io.directoryState().model == layer.model;
+    assert io.directoryObservations() == env.directories;
+    ghost var request := C.DirectoryRequestForContextFields(fs, context, DirectoryClose, handle, 0, "", cursor);
+    ghost var response := env.directories(request);
+    Proof.CloseStep(fs, context, env.directories, handle, cursor, response, io.cwdContext());
+    assert Uncounted(context).(ordinal := context.ordinal) == context;
+    assert old(Now(io)).context.(ordinal := context.ordinal) == context;
+    assert DirectoryStep(env, old(Now(io)), DirectoryClose, handle, Now(io), response) by {
+      reveal DirectoryStep;
+    }
+    assert Closed(env, old(Now(io)), handle, Now(io)) by {
+      reveal Closed;
+    }
   }
 
-  ghost function CoreModeSetSuppressed(
-    fs: BenchWorld.FileSystem,
-    target: BenchWorld.Path,
-    follow: bool
-  ): bool
-    requires BenchWorld.FsContainsPath(fs, target)
+  // ---------------------------------------------------------------------------
+  // Diagnostics
+  // ---------------------------------------------------------------------------
+
+  method ErrorText(err: int, io: BenchIO.IO) returns (text: Bytes)
+    ensures text == Reason(err)
   {
-    !follow &&
-    match BenchWorld.FsNodeAt(fs, target)
-    case Symlink(_, _, _, _) => true
-    case _ => false
+    var message := io.GetCLocaleErrnoText(err);
+    text := Utf8.Encode(message);
   }
 
-  ghost function CoreNoDereferenceSymlink(
-    fs: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    follow: bool
-  ): bool
+  method CannotText(what: string, path: Path, err: int, io: BenchIO.IO) returns (text: Bytes)
+    ensures text == Cannot(what, path, err)
   {
-    !follow &&
-    match IOContract.ResolvePathForMetadataFields(fs, path, false)
-    case Err(_) => false
-    case Ok(target) =>
-      BenchWorld.FsContainsPath(fs, target) &&
-      match BenchWorld.FsNodeAt(fs, target)
-      case Symlink(_, _, _, _) => true
-      case _ => false
+    var reason := ErrorText(err, io);
+    text := Utf8.Encode("chmod: " + what + " ") + Quoted(path) + ": " + reason + "\n";
   }
 
-  ghost function CorePathAccessFailureResult(
-    cmd: Schema.ChmodCmd,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    actual: BenchWorld.Path,
-    follow: bool,
-    err: int
-  ): CorePathResult
+  method UnreadableParts(job: Job, path: Path, err: int, io: BenchIO.IO) returns (parts: seq<Part>)
+    ensures parts == Unreadable(job, path, err)
   {
-    CorePathResult(
-      fs,
-      if cmd.verbose then Spec.AccessFailureMessageSpec(path) else [],
-      if cmd.silent then []
-      else if Spec.SpecUsesExplicitPhysicalDereference(cmd) &&
-              CoreNoDereferenceSymlink(fs, actual, false) then
-        Spec.CannotDereferenceMessageSpec(path, err)
-      else if CorePathIsDanglingSymlinkFailure(fs, actual, follow, err) then
-        Spec.DanglingSymlinkMessageSpec(path)
-      else Spec.AccessErrorMessageSpec(path, Spec.ErrnoTextSpec(err)),
-      false,
-      CorePathAccessFailed(err)
-    )
+    var text := CannotText("cannot read directory", path, err, io);
+    parts := NotAccessed(job, path, text);
   }
 
-  ghost function CorePathStep(
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    cwd: BenchWorld.Path,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    now: int
-  ): CorePathResult
+  method UnfinishedParts(job: Job, path: Path, err: int, io: BenchIO.IO) returns (parts: seq<Part>)
+    ensures parts == Unfinished(job, path, err)
   {
-    var actual := Spec.MakeAbsolute(cwd, path);
-    var follow := Spec.ShouldDereference(cmd);
-    if Spec.SpecUsesPhysicalTopLevelMetadata(cmd) then
-      match IOContract.ResolvePathForMetadataFields(fs, actual, false)
-      case Err(_) =>
-        var err := IOContract.MetadataFailureErrFields(fs, actual, false);
-        CorePathAccessFailureResult(cmd, fs, path, actual, false, err)
-      case Ok(metadataTarget) =>
-        if !BenchWorld.FsContainsPath(fs, metadataTarget) then
-          var err := IOContract.MetadataFailureErrFields(fs, actual, false);
-          CorePathAccessFailureResult(cmd, fs, path, actual, false, err)
-        else
-          var node := BenchWorld.FsNodeAt(fs, metadataTarget);
-          var before := BenchWorld.NodeMode(node);
-          var isDir := Spec.SpecNodeIsDirectory(node);
-          var desired := CorePlannedMode(plan, before, isDir);
-          match IOContract.ResolvePathForMetadataFields(fs, actual, true)
-          case Err(_) =>
-            var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-            CorePathResult(
-              fs,
-              if cmd.verbose then Spec.FailedChangeMessageSpec(path, before, desired) else [],
-              if cmd.silent then []
-              else Spec.ChangeErrorMessageSpec(path, Spec.ErrnoTextSpec(err)),
-              false,
-              CorePathChangeFailed(before, desired, err)
-            )
-          case Ok(changeTarget) =>
-            if !BenchWorld.FsContainsPath(fs, changeTarget) then
-              var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-              CorePathResult(
-                fs,
-                if cmd.verbose then Spec.FailedChangeMessageSpec(path, before, desired) else [],
-                if cmd.silent then []
-                else Spec.ChangeErrorMessageSpec(path, Spec.ErrnoTextSpec(err)),
-                false,
-                CorePathChangeFailed(before, desired, err)
-              )
-            else
-              var fs2 := CoreModeSetFs(
-                           fs, true, changeTarget, desired, now
-                         );
-              var after := BenchWorld.NormalizeMode(desired);
-              CoreSuccessfulChangeResult(
-                cmd, plan, path, actual, true, before, after, isDir, fs2
-              )
-    else
-      match IOContract.ResolvePathForMetadataFields(fs, actual, follow)
-      case Err(_) =>
-        var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-        CorePathAccessFailureResult(cmd, fs, path, actual, follow, err)
-      case Ok(target) =>
-        if !BenchWorld.FsContainsPath(fs, target) then
-          var err := IOContract.MetadataFailureErrFields(fs, actual, follow);
-          CorePathAccessFailureResult(cmd, fs, path, actual, follow, err)
-        else
-          var before := BenchWorld.NodeMode(BenchWorld.FsNodeAt(fs, target));
-          if CoreNoDereferenceSymlink(fs, actual, follow) then
-            if Spec.SpecUsesFollowedTopLevelNoDereference(cmd) then
-              var followed := IOContract.ResolvePathForMetadataFields(fs, actual, true);
-              var followedOk :=
-                match followed
-                case Err(_) => false
-                case Ok(followedTarget) =>
-                  BenchWorld.FsContainsPath(fs, followedTarget);
-              var err := IOContract.MetadataFailureErrFields(fs, actual, true);
-              if !followedOk && err != Errno.ENOENT then
-                CorePathAccessFailureResult(cmd, fs, path, actual, true, err)
-              else
-                CorePathResult(
-                  fs,
-                  if cmd.verbose then Spec.NeitherChangedMessageSpec(path) else [],
-                  [],
-                  true,
-                  CorePathRetained(before)
-                )
-            else
-              CorePathResult(
-                fs,
-                if cmd.verbose then Spec.NeitherChangedMessageSpec(path) else [],
-                [],
-                true,
-                CorePathRetained(before)
-              )
-          else
-            var isDir := Spec.SpecNodeIsDirectory(BenchWorld.FsNodeAt(fs, target));
-            var desired := CorePlannedMode(plan, before, isDir);
-            var fs2 := CoreModeSetFs(fs, follow, target, desired, now);
-            var after :=
-              if CoreModeSetSuppressed(fs, target, follow) then before
-              else BenchWorld.NormalizeMode(desired);
-            CoreSuccessfulChangeResult(
-              cmd, plan, path, actual, follow, before, after, isDir, fs2
-            )
+    var reason := ErrorText(err, io);
+    parts := NotAccessed(job, path, "chmod: " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + reason + "\n");
   }
 
-  ghost function CoreRunFilesFrom(
-    files: seq<string>,
-    i: nat,
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    cwd: BenchWorld.Path,
-    fs: BenchWorld.FileSystem,
-    now: int
-  ): CoreBatchResult
-    requires i <= |files|
-    decreases |files| - i
+  // ---------------------------------------------------------------------------
+  // One name
+  // ---------------------------------------------------------------------------
+
+  method Examine(place: Place, follow: bool, io: BenchIO.IO, ghost env: Env) returns (found: Found)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Now(io) == old(Now(io))
+    ensures Examined(env, Now(io), place, follow, found)
+    ensures found.Present? ==> found.status.hostKey in Now(io).context.topology.objects
   {
-    if i == |files| then
-      CoreBatchResult(fs, [], [], true)
-    else
-      var step := CorePathStep(cmd, plan, cwd, fs, files[i], now);
-      var rest := CoreRunFilesFrom(
-                    files, i + 1, cmd, plan, cwd, step.fs, now
-                  );
-      CoreBatchResult(
-        rest.fs,
-        step.stdoutChunk + rest.stdoutChunk,
-        step.stderrChunk + rest.stderrChunk,
-        step.ok && rest.allOk
-      )
+    hide *;
+    reveal Current, Proof.Reachable, Examined;
+    var first := Status(place, follow, io, env);
+    if first.Ok? {
+      Proof.StatusKey(env, Now(io), place, follow, first);
+      return Present(first.v);
+    }
+    if follow && C.ResultErrno(first) == Errno.ENOENT {
+      var link := Status(place, false, io, env);
+      found := if link.Ok? then Dangling(link.v) else Unavailable(C.ResultErrno(link));
+      return;
+    }
+    found := Unavailable(C.ResultErrno(first));
   }
 
-  ghost function CoreRunFiles(
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    cwd: BenchWorld.Path,
-    fs: BenchWorld.FileSystem,
-    now: int
-  ): CoreBatchResult
+  method Compare(
+    job: Job, place: Place, path: Path, was: bv32, wanted: bv32, answer: Outcome, io: BenchIO.IO, ghost env: Env)
+    returns (outcome: Outcome, complaint: seq<Part>)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Now(io) == old(Now(io))
+    ensures Compared(job, env, place, path, was, wanted, Now(io), answer, outcome, complaint)
   {
-    CoreRunFilesFrom(cmd.files, 0, cmd, plan, cwd, fs, now)
+    hide *;
+    reveal Current, Proof.Reachable, Compared;
+    if job.raw.verbosity == Quiet || answer != Changed {
+      return answer, [];
+    }
+    if wanted & (Mode.SET_ID | Mode.STICKY) == 0 {
+      outcome := if (was ^ wanted) & Mode.MODE_BITS != 0 then Changed else Unchanged;
+      complaint := [];
+      return;
+    }
+    var again := Status(place, true, io, env);
+    if again.Err? {
+      var text := CannotText("getting new attributes of", path, C.ResultErrno(again), io);
+      outcome, complaint := Unchanged, Complaint(job.raw.silent, text);
+      return;
+    }
+    outcome := if (was ^ again.v.mode) & Mode.MODE_BITS != 0 then Changed else Unchanged;
+    complaint := [];
   }
 
-  lemma AppendAssociative<T>(a: seq<T>, b: seq<T>, c: seq<T>)
-    ensures (a + b) + c == a + (b + c)
+  method SurpriseParts(job: Job, path: Path, was: bv32, wanted: bv32, isDir: bool, outcome: Outcome)
+    returns (parts: seq<Part>)
+    ensures parts == Surprise(job, path, was, wanted, isDir, outcome)
   {
+    hide *;
+    reveal Surprise;
+    var naive := P.ComputeAdjusted(job.change, was, isDir, 0);
+    var surprising := Surprising(job, outcome, wanted, naive);
+    parts := if surprising then [Diag(SurpriseText(path, wanted, naive))] else [];
   }
 
-  ghost predicate CoreBatchOutcome(
-    cmd: Schema.ChmodCmd,
-    plan: CoreModePlan,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int,
-    now: int
-  )
+  method Apply(job: Job, place: Place, path: Path, top: bool, status: FileStatus, io: BenchIO.IO, ghost env: Env)
+    returns (parts: seq<Part>, failed: bool)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures Applied(job, env, place, path, top, status, old(Now(io)), Now(io), parts, failed)
   {
-    var result := CoreRunFiles(cmd, plan, cwd0, fs0, now);
-    fs2 == result.fs &&
-    stdout2 == stdout0 + result.stdoutChunk &&
-    stderr2 == stderr0 + result.stderrChunk &&
-    exit == (if result.allOk then 0 else 1)
+    hide *;
+    reveal Current, Applied;
+    ghost var start := Now(io);
+    var was := status.mode & Mode.MODE_BITS;
+    var isDir := status.kind == DirectoryKind;
+    var wanted := P.ComputeAdjusted(job.change, was, isDir, job.umask);
+    var links := Links(job.raw);
+    var follow := links == Referent || (links == Unstated && top);
+    var err := SetMode(place, follow, wanted, io, env);
+    ghost var changed := Now(io);
+    var answer := if err == 0 then Changed else if err == Errno.EOPNOTSUPP then NotApplied else Failed;
+    Proof.KeptReachable(start, changed, place);
+    var outcome, reread := Compare(job, place, path, was, wanted, answer, io, env);
+    var surprise := SurpriseParts(job, path, was, wanted, isDir, outcome);
+    var complaint := [];
+    if answer == Failed {
+      var text := CannotText("changing permissions of", path, err, io);
+      complaint := Complaint(job.raw.silent, text);
+    }
+    parts := complaint + reread + Description(job.raw.verbosity, path, outcome, was, wanted) + surprise;
+    failed := outcome == Failed || surprise != [];
+    Proof.AppliedFields(job, env, place, path, top, status, start, Now(io), parts, failed, err, outcome, reread,
+                        was, isDir, wanted, follow, answer, surprise, complaint);
+    assert Applied(job, env, place, path, top, status, start, Now(io), parts, failed) by {
+      reveal Applied;
+    }
   }
 
-  ghost predicate CoreReferenceFailure(
-    cmd: Schema.ChmodCmd,
-    fs: BenchWorld.FileSystem,
-    cwd: BenchWorld.Path
-  )
+  // process_file()
+  method Process(
+    job: Job, place: Place, path: Path, top: bool, seen: set<HostInodeKey>, found: Found, io: BenchIO.IO,
+    ghost env: Env)
+    returns (parts: seq<Part>, failed: bool)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures Processed(job, env, place, path, top, seen, found, old(Now(io)), Now(io), parts, failed)
   {
-    exists mode: bv32, err: int ::
-      IOContract.GetFileModeContractFields(
-        fs,
-        Spec.MakeAbsolute(cwd, cmd.referenceFile),
-        true,
-        false,
-        mode,
-        err
-      )
+    hide *;
+    reveal Current, Processed;
+    Proof.KeptSelf(Now(io));
+    var status: FileStatus;
+    match found {
+      case Unavailable(err) =>
+        var text := CannotText("cannot access", path, err, io);
+        return NotAccessed(job, path, text), true;
+      case Dangling(link) =>
+        if Links(job.raw) != Link {
+          return NotAccessed(job, path, "chmod: cannot operate on dangling symlink " + Quoted(path) + "\n"), true;
+        }
+        status := link;
+      case Present(present) =>
+        status := present;
+        if present.kind == SymlinkKind && Links(job.raw) == Referent {
+          var target := Status(place, true, io, env);
+          if target.Err? {
+            var text := CannotText("cannot dereference", path, C.ResultErrno(target), io);
+            return NotAccessed(job, path, text), true;
+          }
+          parts, failed := Guarding(job, place, path, top, target.v, io, env);
+          return;
+        }
+        if present.kind == DirectoryKind && present.hostKey in seen && Walk(job.raw) != FollowAll {
+          return [Diag(CycleText(path))], true;
+        }
+    }
+    parts, failed := Guarding(job, place, path, top, status, io, env);
   }
 
-  ghost predicate CoreReferenceFailureOutcome(
-    cmd: Schema.ChmodCmd,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int
-  )
+  method Guarding(job: Job, place: Place, path: Path, top: bool, status: FileStatus, io: BenchIO.IO, ghost env: Env)
+    returns (parts: seq<Part>, failed: bool)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures Guarded(job, env, place, path, top, status, old(Now(io)), Now(io), parts, failed)
   {
-    exists mode: bv32, err: int ::
-      IOContract.GetFileModeContractFields(
-        fs0,
-        Spec.MakeAbsolute(cwd0, cmd.referenceFile),
-        true,
-        false,
-        mode,
-        err
-      ) &&
-      fs2 == fs0 && stdout2 == stdout0 &&
-      stderr2 == stderr0 + Spec.ReferenceErrorMessageSpec(
-        cmd.referenceFile,
-        Spec.ErrnoTextSpec(err)
-      ) && exit == 1
+    hide *;
+    reveal Current, Guarded;
+    if job.root == Protected(status.hostKey) {
+      Proof.KeptSelf(Now(io));
+      return [Diag(RootText(path)), Diag("chmod: use --no-preserve-root to override this failsafe\n")], true;
+    }
+    parts, failed := Apply(job, place, path, top, status, io, env);
   }
 
-  ghost predicate CoreReferenceBatchOutcome(
-    cmd: Schema.ChmodCmd,
-    fs0: BenchWorld.FileSystem,
-    cwd0: BenchWorld.Path,
-    fs2: BenchWorld.FileSystem,
-    stdout0: BenchWorld.Bytes,
-    stdout2: BenchWorld.Bytes,
-    stderr0: BenchWorld.Bytes,
-    stderr2: BenchWorld.Bytes,
-    exit: int,
-    now: int
-  )
+  // ---------------------------------------------------------------------------
+  // The walk
+  // ---------------------------------------------------------------------------
+
+  method Visit(
+    job: Job, place: Place, path: Path, top: bool, seen: set<HostInodeKey>, io: BenchIO.IO, ghost env: Env,
+    ghost universe: set<HostInodeKey>)
+    returns (parts: seq<Part>, failed: bool, ghost visit: ChmodSpec.Visit)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    requires Now(io).context.topology.objects.Keys == universe
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures visit.before == old(Now(io)) && visit.after == Now(io) && visit.parts == parts && visit.failed == failed
+    ensures Visited(job, env, place, path, top, seen, visit)
+    decreases universe - seen, 0
   {
-    exists refMode: bv32 ::
-      IOContract.GetFileModeContractFields(
-        fs0,
-        Spec.MakeAbsolute(cwd0, cmd.referenceFile),
-        true,
-        true,
-        refMode,
-        0
-      ) &&
-      CoreBatchOutcome(
-        cmd,
-        CoreReferenceModePlan(refMode),
-        fs0,
-        cwd0,
-        fs2,
-        stdout0,
-        stdout2,
-        stderr0,
-        stderr2,
-        exit,
-        now
-      )
+    hide *;
+    reveal Current, Visited, Descends;
+    ghost var before := Now(io);
+    var follow := Walk(job.raw) == FollowAll || (Walk(job.raw) == FollowOperands && top);
+    var found := Examine(place, follow, io, env);
+    assert Examined(env, before, place, follow, found);
+    parts, failed := Process(job, place, path, top, seen, found, io, env);
+    ghost var applied := Now(io);
+    ghost var own, ownFailed := parts, failed;
+    if !Descends(job, found, seen) {
+      visit := ChmodSpec.Visit(before, applied, parts, failed, []);
+      return;
+    }
+    var key := found.status.hostKey;
+    Proof.KeptReachable(before, applied, place);
+    assert applied.context.topology.objects.Keys == universe by {
+      reveal Proof.Kept;
+    }
+    assert key in universe && key !in seen;
+    assert universe - (seen + {key}) < universe - seen;
+    parts, failed, visit := Enter(job, place, path, seen + {key}, before, parts, failed, io, env, universe);
+    assert Proof.Kept(before, Now(io)) by {
+      Proof.KeptChain(before, applied, Now(io));
+    }
   }
 
-  ghost predicate CoreExternalDomain(raw: Schema.ChmodCmdRaw)
+  method Enter(
+    job: Job, place: Place, path: Path, seen: set<HostInodeKey>, ghost before: State, own: seq<Part>,
+    ownFailed: bool, io: BenchIO.IO, ghost env: Env, ghost universe: set<HostInodeKey>)
+    returns (parts: seq<Part>, failed: bool, ghost visit: ChmodSpec.Visit)
+    requires Current(env, io) && Proof.Reachable(Now(io), place)
+    requires Now(io).context.topology.objects.Keys == universe
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures visit.before == before && visit.after == Now(io) && visit.parts == parts && visit.failed == failed
+    ensures Entered(job, env, place, path, seen, old(Now(io)), own, ownFailed, visit)
+    decreases universe - seen, 2
   {
-    var cmd := Schema.Command(raw);
-    Utf8.ValidExternalText(cmd.modeExpr) &&
-    Utf8.ValidExternalText(cmd.referenceFile) &&
-    forall i :: 0 <= i < |cmd.files| ==>
-                  Utf8.ValidExternalText(cmd.files[i])
+    hide *;
+    reveal Current, Entered;
+    ghost var applied := Now(io);
+    var handle, err := Open(place, io, env);
+    ghost var inside := Now(io);
+    if err != 0 {
+      var unreadable := UnreadableParts(job, path, err, io);
+      parts, failed := own + unreadable, true;
+      visit := ChmodSpec.Visit(before, inside, parts, failed, []);
+      return;
+    }
+    var names, readError := ReadNames(handle, io, env);
+    ghost var listed := Now(io);
+    if readError != 0 && names == [] {
+      var unreadable := UnreadableParts(job, path, readError, io);
+      Close(handle, io, env);
+      parts, failed := own + unreadable, true;
+      visit := ChmodSpec.Visit(before, Now(io), parts, failed, []);
+      assert Proof.Kept(applied, Now(io)) by {
+        reveal Proof.Kept;
+      }
+      return;
+    }
+    assert Proof.IsOpen(listed, handle) by {
+      reveal Proof.IsOpen, Proof.Readable, C.DirectoryCapabilityReadCurrentFields;
+    }
+    assert listed.context.topology.objects.Keys == universe by {
+      reveal Proof.Kept;
+    }
+    var childParts, childFailed, children := VisitNames(job, handle, path, names, seen, io, env, universe);
+    ghost var walked := Now(io);
+    Close(handle, io, env);
+    assert Proof.Kept(applied, Now(io)) by {
+      reveal Proof.Kept;
+    }
+    var unfinished: seq<Part> := [];
+    if readError != 0 {
+      unfinished := UnfinishedParts(job, path, readError, io);
+    }
+    parts := own + childParts + unfinished;
+    failed := ownFailed || childFailed || readError != 0;
+    visit := ChmodSpec.Visit(before, Now(io), parts, failed, children);
+    assert Members(job, env, handle, path, names, seen, listed, walked, visit) by {
+      reveal Members;
+    }
   }
 
-  twostate predicate CoreSummary(raw: Schema.ChmodCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  method VisitNames(
+    job: Job, handle: int, path: Path, names: seq<string>, seen: set<HostInodeKey>, io: BenchIO.IO,
+    ghost env: Env, ghost universe: set<HostInodeKey>)
+    returns (parts: seq<Part>, failed: bool, ghost children: seq<ChmodSpec.Visit>)
+    requires Current(env, io) && Proof.IsOpen(Now(io), handle)
+    requires Now(io).context.topology.objects.Keys == universe
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Proof.Kept(old(Now(io)), Now(io))
+    ensures |children| == |names| && Linked(old(Now(io)), Now(io), children)
+    ensures forall i | 0 <= i < |children| ::
+              Visited(job, env, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, children[i])
+    ensures parts == Printouts(children) && failed == AnyFailed(children)
+    decreases universe - seen, 1
   {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) + Spec.HelpTextSpec() &&
-      io.stderr() == old(io.stderr()) && exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) + Spec.VersionTextSpec() &&
-      io.stderr() == old(io.stderr()) && exit == 0
-    else if cmd.seenReference && cmd.diagnoseSurprises then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) &&
-      io.stderr() == old(io.stderr()) + Spec.CombineModeReferenceMessageSpec() && exit == 1
-    else if |cmd.files| == 0 then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) &&
-      io.stderr() == old(io.stderr()) + Spec.MissingOperandMessageSpec(cmd) && exit == 1
-    else if cmd.seenReference &&
-            CoreReferenceFailure(cmd, old(io.fs()), old(io.cwd())) then
-      CoreReferenceFailureOutcome(
-        cmd, old(io.fs()), old(io.cwd()), io.fs(),
-        old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(), exit
-      )
-    else if !cmd.seenReference && !Schema.IsValidModeExpr(cmd.modeExpr) then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) &&
-      io.stderr() == old(io.stderr()) + Spec.InvalidModeMessageSpec(cmd.modeExpr) && exit == 1
-    else if cmd.recursive then
-      io.fs() == old(io.fs()) && io.stdout() == old(io.stdout()) &&
-      io.stderr() == old(io.stderr()) + Spec.UnsupportedRecursiveMessageSpec() && exit == 1
-    else if cmd.seenReference then
-      CoreReferenceBatchOutcome(
-        cmd, old(io.fs()), old(io.cwd()), io.fs(),
-        old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(), exit,
-        old(io.now())
-      )
-    else
-      CoreBatchOutcome(
-        cmd,
-        CoreGeneralModePlan(
-          cmd.modeExpr,
-          IOContract.GetUmaskResultFields(old(io.props()))
-        ),
-        old(io.fs()),
-        old(io.cwd()),
-        io.fs(),
-        old(io.stdout()),
-        io.stdout(),
-        old(io.stderr()),
-        io.stderr(),
-        exit,
-        old(io.now())
-      )
+    hide *;
+    reveal Current, Linked;
+    ghost var start := Now(io);
+    Proof.KeptSelf(start);
+    children, parts, failed := [], [], false;
+    assert parts == Printouts(children) && failed == AnyFailed(children) by {
+      reveal Printouts, Sequences.Concat, AnyFailed;
+    }
+    for i := 0 to |names|
+      invariant Current(env, io) && Proof.Kept(start, Now(io))
+      invariant |children| == i && Linked(start, Now(io), children)
+      invariant forall j | 0 <= j < i ::
+          Visited(job, env, Member(handle, names[j]), ChildPath(path, names[j]), false, seen, children[j])
+      invariant parts == Printouts(children) && failed == AnyFailed(children)
+    {
+      ghost var here := Now(io);
+      Proof.KeptReachable(start, here, Member(handle, names[i])) by {
+        reveal Proof.Reachable;
+      }
+      assert here.context.topology.objects.Keys == universe by {
+        reveal Proof.Kept;
+      }
+      var childParts, childFailed, child :=
+        Visit(job, Member(handle, names[i]), ChildPath(path, names[i]), false, seen, io, env, universe);
+      Proof.KeptChain(start, here, Now(io));
+      Append(children, child);
+      children := children + [child];
+      parts := parts + childParts;
+      failed := failed || childFailed;
+    }
   }
 
-  method Flush(output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-               normalExit: int, io: BenchIO.IO) returns (exit: int)
+  lemma Append(visits: seq<ChmodSpec.Visit>, visit: ChmodSpec.Visit)
+    ensures Printouts(visits + [visit]) == Printouts(visits) + visit.parts
+    ensures AnyFailed(visits + [visit]) == (AnyFailed(visits) || visit.failed)
+  {
+    var all := visits + [visit];
+    var pieces := seq(|all|, i requires 0 <= i < |all| => all[i].parts);
+    assert pieces[..|pieces| - 1] == seq(|visits|, i requires 0 <= i < |visits| => visits[i].parts);
+    assert pieces[|pieces| - 1] == visit.parts;
+    assert all[|visits|] == visit;
+    assert forall i | 0 <= i < |visits| :: all[i] == visits[i];
+  }
+
+  // ---------------------------------------------------------------------------
+  // The run
+  // ---------------------------------------------------------------------------
+
+  method TrimOperand(operand: string) returns (path: Path)
+    ensures OperandPath(operand, path)
+  {
+    if |operand| <= 2 || operand[|operand| - 1] != '/' {
+      return operand;
+    }
+    var length := |operand|;
+    while length > 1 && operand[length - 2] == '/'
+      invariant 1 <= length <= |operand|
+      invariant operand[length - 1] == '/'
+      invariant forall i | length <= i < |operand| :: operand[i] == '/'
+    {
+      length := length - 1;
+    }
+    path := operand[..length];
+  }
+
+  method WalkOperands(job: Job, io: BenchIO.IO, ghost env: Env) returns (report: Report)
+    requires Current(env, io)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io)
+    ensures Walked(job, env, old(Now(io)), Now(io), report)
+  {
+    hide *;
+    reveal Current, Walked, Linked, Proof.Reachable;
+    ghost var start := Now(io);
+    ghost var universe := start.context.topology.objects.Keys;
+    ghost var visits: seq<ChmodSpec.Visit> := [];
+    var files := Files(job.raw);
+    var parts: seq<Part> := [];
+    var failed := false;
+    assert parts == Printouts(visits) && failed == AnyFailed(visits) by {
+      reveal Printouts, Sequences.Concat, AnyFailed;
+    }
+    Proof.KeptSelf(start);
+    for i := 0 to |files|
+      invariant Current(env, io) && Proof.Kept(start, Now(io))
+      invariant |visits| == i && Linked(start, Now(io), visits)
+      invariant forall j | 0 <= j < i ::
+          exists path: Path ::
+            OperandPath(files[j], path) && Visited(job, env, Operand(path), path, true, {}, visits[j])
+      invariant parts == Printouts(visits) && failed == AnyFailed(visits)
+    {
+      ghost var here := Now(io);
+      var path := TrimOperand(files[i]);
+      assert here.context.topology.objects.Keys == universe by {
+        reveal Proof.Kept;
+      }
+      var operandParts, operandFailed, visit := Visit(job, Operand(path), path, true, {}, io, env, universe);
+      Proof.KeptChain(start, here, Now(io));
+      Append(visits, visit);
+      visits := visits + [visit];
+      parts := parts + operandParts;
+      failed := failed || operandFailed;
+    }
+    report := Report(parts, if failed then 1 else 0);
+  }
+
+  method Choose(raw: ChmodCmdRaw, io: BenchIO.IO, ghost env: Env) returns (choice: Choice)
+    requires Current(env, io)
+    requires raw.reference.Some? || raw.modeOptions != [] || raw.operands != []
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Current(env, io) && Now(io) == old(Now(io))
+    ensures Chosen(env, raw, Now(io), choice)
+  {
+    hide *;
+    reveal Current, Chosen, Proof.Reachable;
+    match raw.reference {
+      case Some(file) =>
+        var status := Status(Operand(file), true, io, env);
+        if status.Err? {
+          var text := CannotText("failed to get attributes of", file, C.ResultErrno(status), io);
+          return Refused(text);
+        }
+        return Chose(Mode.Copied(status.v.mode));
+      case None =>
+        var text := ModeString(raw);
+        var parsed := P.ParseMode(text);
+        if parsed.None? {
+          MP.ParseNoneIsInvalid(text);
+          return Refused(InvalidModeText(text));
+        }
+        MP.ParseSomeDenotes(text);
+        return Chose(Mode.Stated(parsed.value));
+    }
+  }
+
+  method Run(raw: ChmodCmdRaw, change: Mode.Change, umask: bv32, io: BenchIO.IO, ghost env: Env)
+    returns (report: Report)
+    requires Current(env, io)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures Guard(env, raw, change, umask, old(Now(io)), Now(io), report)
+  {
+    hide *;
+    reveal Current, Guard, Proof.Reachable;
+    ghost var start := Now(io);
+    var root := Unprotected;
+    if raw.recursive && raw.preserveRoot {
+      var status := Status(Operand("/"), false, io, env);
+      if status.Err? {
+        var text := CannotText("failed to get attributes of", "/", C.ResultErrno(status), io);
+        return Rejected(text, 1);
+      }
+      root := Protected(status.v.hostKey);
+    }
+    report := WalkOperands(Job(raw, change, umask, root), io, env);
+  }
+
+  method Prepare(raw: ChmodCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide *;
+    reveal PreparedSpec, Ran, Current, Now;
+    ghost var env := Env(io.now(), io.trustedNativeFailures(), io.statusObservations(), io.directoryObservations());
+    ghost var start := Now(io);
+    ghost var mask := io.umask();
+    assert Ran(env, raw, mask, start, start, Printed(HelpText(), 0)) <== raw.mode == ModeHelp;
+    match raw.mode {
+      case ModeHelp => return Printed(HelpText(), 0);
+      case ModeVersion => return Printed(VersionText(), 0);
+      case ModeRun =>
+    }
+    if raw.recursive && Walk(raw) == FollowNone && raw.dereference == Referent {
+      return Rejected("chmod: -R --dereference requires either -H or -L\n", 1);
+    }
+    if raw.reference.Some? && raw.modeOptions != [] {
+      return Rejected("chmod: cannot combine mode and --reference options\n" + CliText.TryHelpText("chmod"), 1);
+    }
+    if Files(raw) == [] {
+      return Rejected(MissingOperandText(raw), 1);
+    }
+    assert raw.reference.Some? || raw.modeOptions != [] || raw.operands != [] by {
+      reveal Files;
+    }
+    var choice := Choose(raw, io, env);
+    if choice.Refused? {
+      return Rejected(choice.diagnostic, 1);
+    }
+    var umask := io.GetUmask();
+    assert umask == mask by {
+      reveal C.GetUmaskSpec;
+    }
+    report := Run(raw, choice.change, umask, io, env);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var committed: nat := 0;
-    var outErr := 0;
-    if |output| != 0 {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
       var result := io.WriteStdout(output);
-      committed := IOContract.WriteResultCommitted(result);
-      outErr := IOContract.ResultErrno(result);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var finalDiagnostics := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostics := diagnostics + Spec.WriteErrorText(reason);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert finalDiagnostics == diagnostics + (if outErr == 0 then []
-                                              else Spec.WriteErrorText(IOContract.CLocaleErrnoTextResult(outErr)));
-    var errCommitted: nat := 0;
-    var errErr := 0;
-    if |finalDiagnostics| != 0 {
-      var result := io.WriteStderr(finalDiagnostics);
-      errCommitted := IOContract.WriteResultCommitted(result);
-      errErr := IOContract.ResultErrno(result);
-      assert IOContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                        finalDiagnostics, errCommitted, errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-    assert Spec.EmissionOutcomeFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                      io.trustedStreams(), output, diagnostics, normalExit, exit, committed, outErr, errCommitted, errErr);
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  function NativeErrnoTextCore(err: int, io: BenchIO.IO): (reason: string)
-    ensures reason == IOContract.CLocaleErrnoTextResult(err)
+  method RunCore(raw: ChmodCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    IOContract.CLocaleErrnoTextResult(err)
-  } by method {
-    var nativeText := io.GetCLocaleErrnoText(err);
-    return nativeText;
-  }
-
-  ghost function SuccessfulChangeResultForPost(cmd: Schema.ChmodCmd, plan: CoreModePlan,
-                                               path: string, before: bv32,
-                                               requested: bv32, isDir: bool, fs: BenchWorld.FileSystem, postOk: bool, postMode: bv32, postErr: int): CorePathResult
-  {
-    if Spec.SpecPostChangeLookupNeeded(cmd, requested) && !postOk then
-      var naive := CoreNaiveMode(plan, before, isDir);
-      var surprise := CoreDiagnoseSurprise(cmd, plan, before, requested, isDir);
-      CorePathResult(fs,
-                     if cmd.verbose then Spec.RetainedMessageSpec(path, requested) else [],
-                     (if cmd.silent then [] else Spec.GettingNewAttributesMessageSpec(path,
-                                                                                      IOContract.CLocaleErrnoTextResult(postErr))) +
-                     (if surprise then Spec.SurpriseModeMessageSpec(path, requested, naive) else []),
-                     !surprise, CorePathRetained(requested))
-    else
-      var after := if Spec.SpecPostChangeLookupNeeded(cmd, requested) && postOk then postMode else requested;
-      var naive := CoreNaiveMode(plan, before, isDir);
-      var surprise := CoreDiagnoseSurprise(cmd, plan, before, after, isDir);
-      CorePathResult(fs, Spec.SpecSuccessStdout(cmd, path, before, after),
-                     if surprise then Spec.SurpriseModeMessageSpec(path, after, naive) else [], !surprise,
-                     if surprise then CorePathSurprise(before, after, naive)
-                     else if before == after then CorePathRetained(after) else CorePathChanged(before, after))
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

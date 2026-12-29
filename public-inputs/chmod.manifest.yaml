@@ -26,8 +26,8 @@ obligation:
   path: bench/utils/chmod/Impl/Chmod.dfy
   symbol: Chmod.ChmodBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: ChmodSchema.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
+    method RunCore(raw: S.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

@@ -63,7 +63,7 @@ project proofs; it does not claim these analysis-based release guarantees.
 
 ## Release requirements
 
-Manifests alone do not establish a valid release. Candidate dependencies block a release; Chmod specifications reach `Impl/ChmodDescriptorCore.dfy`.
+Manifests alone do not establish a valid release. Candidate dependencies block a release.
 Strict lock generation rejects candidate-path support. Move or split this
 support into public-support paths before generating a release lock. Missing or
 invalid locks block release.

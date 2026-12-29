@@ -1,74 +1,51 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/ChmodSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/ChmodSpec.dfy"
-include "ChmodDescriptorCore.dfy"
-include "../Spec/ChmodDescriptorPrincipalSpec.dfy"
+include "ChmodCore.dfy"
+include "../Proof/ChmodProof.dfy"
 
 module Chmod {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, ChmodBenchmarkItem._ctor, ChmodBenchmarkItem.Name
+    provides ChmodBenchmarkItem.Schema, ChmodBenchmarkItem.Decode, ChmodBenchmarkItem.EndsEarly
+    provides ChmodBenchmarkItem.RunCore
+    reveals ChmodBenchmarkItem
+
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import ChmodSchema
-  import Core = ChmodDescriptorCore
-  import CS = ChmodSpec
-  import Spec = ChmodDescriptorPrincipalSpec
+  import CliTypes
+  import S = ChmodSchema
+  import Core = ChmodCore
+  import Spec = ChmodSpec
+  import Proof = ChmodProof
 
-  class {:termination false} ChmodBenchmarkItem extends BenchItem.BenchmarkItemTwostate<ChmodSchema.ChmodCmdRaw> {
-    constructor()
-    {
-    }
+  class ChmodBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.ChmodCmdRaw> {
+    constructor() {}
 
-    method Name() returns (name: string)
-    {
+    method Name() returns (name: string) {
       name := "chmod";
     }
 
-    method Schema() returns (schema: CliTypes.CliSchema)
-    {
-      schema := ChmodSchema.Schema();
+    method Schema() returns (schema: CliTypes.CliSchema) {
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := ChmodSchema.ParserConfig();
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.ChmodCmdRaw) {
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: ChmodSchema.ChmodCmdRaw)
+    // --help and --version end the run where they stand.
+    method EndsEarly(raw: S.ChmodCmdRaw) returns (ends: bool)
     {
-      raw := ChmodSchema.Decode(parsed);
+      ends := raw.mode != S.ModeRun;
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := ChmodSchema.ChmodFormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<ChmodSchema.ChmodCmdRaw>)
-    {
-      plan := ChmodSchema.PlanParseFailure(err, argv);
-    }
-
-    ghost predicate ExternalDomain(raw: ChmodSchema.ChmodCmdRaw)
-    {
-      CS.SpecExternalDomain(raw)
-    }
-
-    method RunCore(raw: ChmodSchema.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
+    method RunCore(raw: S.ChmodCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.fsRegion, io.directoryStateRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
-  }
-
-  method RunCli(argv: seq<string>, io: BenchIO.IO) returns (exit: int)
-    modifies io.Footprint()
-    decreases *
-  {
-    var item := new ChmodBenchmarkItem();
-    exit := BenchItem.RunMain(item, argv, io);
   }
 }

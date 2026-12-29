@@ -2247,18 +2247,142 @@ def test_upstream_directory_setgid_rows(mode: str, expected_mode: int) -> None:
 
 
 # Verify each affected module and entry independently; builds do not verify dependencies.
+def _make_parity_tree(root: Path) -> None:
+    root.mkdir()
+    (root / "f").write_bytes(b"f")
+    os.chmod(root / "f", 0o666)
+    (root / "d" / "e").mkdir(parents=True)
+    (root / "d" / "g").write_bytes(b"g")
+    (root / "locked" / "in").mkdir(parents=True)
+    (root / "locked" / "in" / "a").write_bytes(b"a")
+    os.chmod(root / "locked" / "in", 0o000)
+    (root / "t").mkdir()
+    (root / "s").mkdir()
+    (root / "s" / "a").write_bytes(b"a")
+    (root / "t" / "b").write_bytes(b"b")
+    (root / "t" / "to-dir").symlink_to("../s")
+    (root / "t" / "to-file").symlink_to("../s/a")
+    (root / "t" / "dang").symlink_to("gone")
+    (root / "t" / "up").symlink_to(".")
+    (root / "top").symlink_to("t")
+    (root / "ld").symlink_to("d")
+    (root / "topdang").symlink_to("nothing")
+    (root / "loop").symlink_to("loop")
+
+
+def _tree_state(path: Path, name: str = ".") -> list[tuple[str, int, int, str]]:
+    """List every entry with its mode and link count, opening directories to read them."""
+    info = path.lstat()
+    target = os.readlink(path) if stat.S_ISLNK(info.st_mode) else ""
+    entries = [(name, info.st_mode, info.st_nlink, target)]
+    if stat.S_ISDIR(info.st_mode):
+        os.chmod(path, 0o700)
+        for child in sorted(path.iterdir()):
+            entries += _tree_state(child, f"{name}/{child.name}")
+    return entries
+
+
+def _run_parity(command: list[str] | None, args: list[str], cwd: Path, full: bool) -> tuple:
+    stdout = open("/dev/full", "wb") if full else subprocess.PIPE
+    try:
+        if command is None:
+            done = run_candidate(
+                BENCH_CHMOD_DLL,
+                args,
+                cwd=cwd,
+                check=False,
+                stdout=stdout,
+                stderr=subprocess.PIPE,
+                env=parity_env(),
+                timeout=BENCH_COMMAND_TIMEOUT_SEC,
+            )
+        else:
+            done = subprocess.run(
+                ["chmod", *args],
+                executable=command[0],
+                cwd=cwd,
+                check=False,
+                stdout=stdout,
+                stderr=subprocess.PIPE,
+                env=parity_env(),
+                timeout=BENCH_COMMAND_TIMEOUT_SEC,
+            )
+    finally:
+        if full:
+            stdout.close()
+    return done.stdout, done.stderr, done.returncode
+
+
+@pytest.mark.parametrize(
+    ("args", "full"),
+    [
+        # Repeated trailing slashes are trimmed to one and not doubled below the operand.
+        (["-Rv", "700", "d/"], False),
+        (["-Rv", "700", "d//"], False),
+        (["-v", "700", "d//", "f//", "missing//"], False),
+        (["-RvP", "700", "ld//"], False),
+        # An empty MODE is an operand.
+        ([""], False),
+        (["", "f"], False),
+        # -v and -c print the requested mode.
+        (["-v", "2755", "f", "d"], False),
+        (["-c", "u+s,g+s,o+t", "f", "d"], False),
+        (["-v", "a=X", "f", "d"], False),
+        # A lost stdout reports the reason only if the run ends on standard output.
+        (["-v", "-w", "f"], True),
+        (["-v", "600", "f"], True),
+        (["-v", "600", "missing", "f"], True),
+        # MODE given as an option, and the order of diagnostics.
+        (["-v", "-w", "f"], False),
+        (["-v", "-a+r", "-x", "f"], False),
+        (["-wR", "f"], False),
+        (["-Rw", "f"], False),
+        (["-v", "600", "missing", "topdang", "loop", "", "f/x", "f"], False),
+        (["-cf", "600", "missing", "f"], False),
+        # Trees and links.
+        (["-RvH", "750", "top"], False),
+        (["-RvL", "750", "top", "topdang"], False),
+        (["-RvP", "750", "top", "t"], False),
+        (["-Rvh", "750", "t"], False),
+        (["-Rv", "--dereference", "750", "t"], False),
+        (["-RvP", "--dereference", "750", "t"], False),
+        (["-Rv", "g+w", "locked"], False),
+        (["-Rv", "u+rwx", "locked"], False),
+        (["-Rv", "u-x", "d"], False),
+        (["-Rv", "000", "d"], False),
+        # --reference
+        (["-v", "--reference=ld", "f"], False),
+        (["--reference=loop", "f"], False),
+        (["--reference=f", "-w", "f"], False),
+        (["-R", "--preserve-root", "-v", "700", "d", "f"], False),
+    ],
+)
+def test_matches_gnu_and_leaves_the_same_tree(tmp_path: Path, args: list[str], full: bool) -> None:
+    # upstream: none - comparison with the pinned GNU chmod
+    roots = tmp_path / "gnu", tmp_path / "candidate"
+    previous = os.umask(0o022)
+    try:
+        for root in roots:
+            _make_parity_tree(root)
+        expected = _run_parity([str(COREUTILS_CHMOD)], args, roots[0], full)
+        actual = _run_parity(None, args, roots[1], full)
+    finally:
+        os.umask(previous)
+    assert actual == expected
+    assert _tree_state(roots[1]) == _tree_state(roots[0])
+
+
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize(
     "source_name",
     (
+        "Spec/ChmodSchema.dfy",
+        "Spec/ChmodModeSpec.dfy",
         "Spec/ChmodSpec.dfy",
+        "Impl/ChmodModeCore.dfy",
         "Impl/ChmodCore.dfy",
+        "Proof/ChmodModeProof.dfy",
         "Proof/ChmodProof.dfy",
-        "Spec/ChmodRecursiveSpec.dfy",
-        "Impl/ChmodRecursiveCore.dfy",
-        "Proof/ChmodRecursiveProof.dfy",
-        "ChmodRecursiveLeafRuntime.dfy",
-        "ChmodRecursiveRuntime.dfy",
         "Impl/Chmod.dfy",
         "Impl/ChmodCli.dfy",
     ),
