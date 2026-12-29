@@ -338,7 +338,7 @@ GNU's `cannot get the size of`. A failure does not stop the run.
 [`ReadSize`](../bench/utils/truncate/Spec/TruncateSpec.dfy) gives the modifier, sign and value of one
 size text, and `VerdictAt` says which texts GNU refuses. `WantedSize` is the arithmetic of the six
 modifiers. `FileDone` states one file as the open, the status and the truncate call with their results,
-and `FilesDone` chains the files through the file system and the status cursor.
+and `FilesDone` chains the files through the file system.
 [`ExtendChain`](../bench/utils/truncate/Proof/TruncateProof.dfy) adds one file to that chain as the
 loop goes on. Opening comes before sizing, so a later failure keeps a file that was created.
 

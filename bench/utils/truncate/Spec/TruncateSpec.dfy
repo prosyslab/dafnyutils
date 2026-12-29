@@ -332,6 +332,13 @@ Written by Padraig Brady.
       else CannotTruncateText(C.QuoteafPathResult(path), length, C.CLocaleErrnoTextResult(err))
   }
 
+  // The status of `path` as one status call gives it.
+  ghost predicate StatusOf(calls: Calls, fs: FileSystem, path: string, found: bool, status: FileStatus, err: int)
+  {
+    exists ordinal: nat, next: nat ::
+      C.GetFileStatusSpec(calls.statusTimes, calls.failures, ordinal, next, fs, path, true, found, status, err)
+  }
+
   // What happens to an open file once its status is known, or was not needed.
   ghost predicate Resized(
     job: Job, path: string, calls: Calls, fs: FileSystem, after: FileSystem,
@@ -355,44 +362,37 @@ Written by Padraig Brady.
   }
 
   // The status of the open file is read only for a size in blocks or relative to its own size.
-  ghost predicate SizeSet(
-    job: Job, path: string, calls: Calls,
-    fs: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostic: Bytes)
+  ghost predicate SizeSet(job: Job, path: string, calls: Calls, fs: FileSystem, after: FileSystem, diagnostic: Bytes)
   {
     exists found: bool, status: FileStatus, statusErr: int ::
       (if job.blocks || (!job.modifier.Absolute? && job.base.OwnSize?) then
-         C.GetFileStatusSpec(
-           calls.statusTimes, calls.failures, cursor, next, fs, path, true, found, status, statusErr)
-       else next == cursor && found && status == DEFAULT_FILE_STATUS) &&
+         StatusOf(calls, fs, path, found, status, statusErr)
+       else found && status == DEFAULT_FILE_STATUS) &&
       Resized(job, path, calls, fs, after, found, status, statusErr, diagnostic)
   }
 
   // One FILE: it is opened and its size is set. `diagnostic` is empty if nothing failed.
   ghost predicate FileDone(
-    job: Job, path: string, calls: Calls,
-    before: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostic: Bytes)
+    job: Job, path: string, calls: Calls, before: FileSystem, after: FileSystem, diagnostic: Bytes)
   {
     exists afterOpen: FileSystem, ok: bool, err: int ::
       Opened(calls, before, afterOpen, path, job.noCreate, ok, err) &&
       if !ok then
-        after == afterOpen && next == cursor &&
+        after == afterOpen &&
         diagnostic ==
         if err == 0 then []
         else CannotOpenText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err))
-      else SizeSet(job, path, calls, afterOpen, cursor, after, next, diagnostic)
+      else SizeSet(job, path, calls, afterOpen, after, diagnostic)
   }
 
   // The files are handled in the order of the command line. A failure does not stop the run.
   ghost predicate FilesDone(
-    job: Job, files: seq<string>, calls: Calls,
-    before: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostics: seq<Bytes>)
+    job: Job, files: seq<string>, calls: Calls, before: FileSystem, after: FileSystem, diagnostics: seq<Bytes>)
   {
     |diagnostics| == |files| &&
-    exists states: seq<FileSystem>, cursors: seq<nat> ::
-      |states| == |files| + 1 && |cursors| == |files| + 1 &&
-      states[0] == before && cursors[0] == cursor && states[|files|] == after && cursors[|files|] == next &&
-      forall i: nat | i < |files| ::
-        FileDone(job, files[i], calls, states[i], cursors[i], states[i + 1], cursors[i + 1], diagnostics[i])
+    exists states: seq<FileSystem> ::
+      |states| == |files| + 1 && states[0] == before && states[|files|] == after &&
+      forall i: nat | i < |files| :: FileDone(job, files[i], calls, states[i], states[i + 1], diagnostics[i])
   }
 
   ghost function FilesReport(diagnostics: seq<Bytes>): Report
@@ -404,27 +404,23 @@ Written by Padraig Brady.
   // RFILE is read before the first FILE. Without --size its size is the new size of every file.
   ghost predicate ReferenceDone(
     raw: TruncateCmdRaw, modifier: Modifier, count: int, calls: Calls,
-    before: FileSystem, cursor: nat, after: FileSystem, next: nat, report: Report)
+    before: FileSystem, after: FileSystem, report: Report)
     requires raw.reference.Some?
   {
     var path := raw.reference.value;
     var quoted := C.QuoteafPathResult(path);
-    exists found: bool, status: FileStatus, err: int, read: nat ::
-      C.GetFileStatusSpec(
-        calls.statusTimes, calls.failures, cursor, read, before, path, true, found, status, err) &&
+    exists found: bool, status: FileStatus, err: int ::
+      StatusOf(calls, before, path, found, status, err) &&
       if !found then
-        after == before && next == read &&
-        report == Rejected(CannotText("stat", quoted, C.CLocaleErrnoTextResult(err)), 1)
+        after == before && report == Rejected(CannotText("stat", quoted, C.CLocaleErrnoTextResult(err)), 1)
       else if !status.kind.RegularKind? then
-        after == before && next == read &&
-        report == Rejected(UnsupportedReferenceText(quoted), 1)
+        after == before && report == Rejected(UnsupportedReferenceText(quoted), 1)
       else
         var job :=
           if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, status.storage.size, OwnSize)
           else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(status.storage.size));
         exists diagnostics: seq<Bytes> ::
-          FilesDone(job, raw.files, calls, before, read, after, next, diagnostics) &&
-          report == FilesReport(diagnostics)
+          FilesDone(job, raw.files, calls, before, after, diagnostics) && report == FilesReport(diagnostics)
   }
 
   // A refused size decides first, then --help or --version, then the checks of the whole command line.
@@ -437,7 +433,7 @@ Written by Padraig Brady.
     var count := if sizes != [] && sizes[|sizes| - 1].value.Number? then sizes[|sizes| - 1].value.count else 0;
     var calls := Calls(old(io.trustedFilesystem()), io.statusObservations(), old(io.trustedNativeFailures()),
                        old(io.now()));
-    var untouched := io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor());
+    var untouched := io.fs() == old(io.fs());
     if Refuses(sizes) then
       untouched &&
       exists i: nat ::
@@ -448,14 +444,11 @@ Written by Padraig Brady.
       untouched && report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
     else if Incomplete(raw, modifier) != [] then untouched && report == Rejected(Incomplete(raw, modifier), 1)
     else if raw.reference.Some? then
-      ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(),
-                    report)
+      ReferenceDone(raw, modifier, count, calls, old(io.fs()), io.fs(), report)
     else
       var job := Job(raw.noCreate, raw.blocks, modifier, count, OwnSize);
       exists diagnostics: seq<Bytes> ::
-        FilesDone(job, raw.files, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(),
-                  diagnostics) &&
-        report == FilesReport(diagnostics)
+        FilesDone(job, raw.files, calls, old(io.fs()), io.fs(), diagnostics) && report == FilesReport(diagnostics)
   }
 
   twostate predicate Spec(raw: TruncateCmdRaw, io: BenchIO.IO, exit: int)

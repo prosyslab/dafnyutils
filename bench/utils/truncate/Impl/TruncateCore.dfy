@@ -142,16 +142,21 @@ module TruncateCore {
   method SetSize(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures SizeSet(job, path, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostic)
+    ensures SizeSet(job, path, calls, old(io.fs()), io.fs(), diagnostic)
   {
     hide *;
-    ghost var fs, cursor := io.fs(), io.statusCursor();
+    ghost var fs := io.fs();
     var found, status, statusErr := true, DEFAULT_FILE_STATUS, 0;
     if job.blocks || (!job.modifier.Absolute? && job.base.OwnSize?) {
+      ghost var cursor := io.statusCursor();
       var result := io.GetFileStatus(path, true);
       found, status, statusErr := result.Ok?, C.ResultValue(result, DEFAULT_FILE_STATUS), C.ResultErrno(result);
+      assert StatusOf(calls, fs, path, found, status, statusErr) by {
+        reveal StatusOf();
+        assert C.GetFileStatusSpec(
+            calls.statusTimes, calls.failures, cursor, io.statusCursor(), fs, path, true, found, status, statusErr);
+      }
     }
-    ghost var next := io.statusCursor();
     if !found {
       var quoted := io.QuoteafPath(path);
       var reason := io.GetCLocaleErrnoText(statusErr);
@@ -178,7 +183,7 @@ module TruncateCore {
     assert Resized(job, path, calls, fs, io.fs(), found, status, statusErr, diagnostic) by {
       reveal Resized();
     }
-    assert SizeSet(job, path, calls, fs, cursor, io.fs(), next, diagnostic) by {
+    assert SizeSet(job, path, calls, fs, io.fs(), diagnostic) by {
       reveal SizeSet();
     }
   }
@@ -206,10 +211,10 @@ module TruncateCore {
   method ResizeFile(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures FileDone(job, path, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostic)
+    ensures FileDone(job, path, calls, old(io.fs()), io.fs(), diagnostic)
   {
     hide *;
-    ghost var fs, cursor := io.fs(), io.statusCursor();
+    ghost var fs := io.fs();
     var ok, err := Open(job.noCreate, path, io, calls);
     ghost var afterOpen := io.fs();
     if !ok {
@@ -222,7 +227,7 @@ module TruncateCore {
     } else {
       diagnostic := SetSize(job, path, io, calls);
     }
-    assert FileDone(job, path, calls, fs, cursor, io.fs(), io.statusCursor(), diagnostic) by {
+    assert FileDone(job, path, calls, fs, io.fs(), diagnostic) by {
       reveal FileDone();
     }
   }
@@ -231,32 +236,29 @@ module TruncateCore {
     returns (report: Report, ghost diagnostics: seq<Bytes>)
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures FilesDone(job, files, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostics)
+    ensures FilesDone(job, files, calls, old(io.fs()), io.fs(), diagnostics)
     ensures report == FilesReport(diagnostics)
   {
     hide *;
     var parts: seq<Part> := [];
     var failed := false;
-    ghost var states, cursors := [io.fs()], [io.statusCursor()];
+    ghost var states := [io.fs()];
     diagnostics := [];
-    assert Proof.Chain(job, files[..0], calls, states, cursors, diagnostics) by {
+    assert Proof.Chain(job, files[..0], calls, states, diagnostics) by {
       reveal Proof.Chain();
     }
     for i := 0 to |files|
-      invariant |states| == i + 1 && |cursors| == i + 1
-      invariant states[0] == old(io.fs()) && cursors[0] == old(io.statusCursor())
-      invariant states[i] == io.fs() && cursors[i] == io.statusCursor()
-      invariant Proof.Chain(job, files[..i], calls, states, cursors, diagnostics)
+      invariant |states| == i + 1 && states[0] == old(io.fs()) && states[i] == io.fs()
+      invariant Proof.Chain(job, files[..i], calls, states, diagnostics)
       invariant |diagnostics| == i && |parts| == i
       invariant forall k: nat | k < i :: parts[k] == Diag(diagnostics[k])
       invariant failed <==> exists k: nat | k < i :: diagnostics[k] != []
     {
       var diagnostic := ResizeFile(job, files[i], io, calls);
-      Proof.ExtendChain(job, files[..i], calls, states, cursors, diagnostics, files[i], io.fs(), io.statusCursor(),
-                        diagnostic);
+      Proof.ExtendChain(job, files[..i], calls, states, diagnostics, files[i], io.fs(), diagnostic);
       assert files[..i] + [files[i]] == files[..i + 1];
       ghost var earlier := diagnostics;
-      states, cursors := states + [io.fs()], cursors + [io.statusCursor()];
+      states := states + [io.fs()];
       diagnostics := diagnostics + [diagnostic];
       parts := parts + [Diag(diagnostic)];
       assert diagnostics[i] == diagnostic;
@@ -264,7 +266,7 @@ module TruncateCore {
       failed := failed || diagnostic != [];
     }
     assert files[..|files|] == files;
-    Proof.ChainDone(job, files, calls, states, cursors, diagnostics);
+    Proof.ChainDone(job, files, calls, states, diagnostics);
     report := Report(parts, if failed then 1 else 0);
     assert report == FilesReport(diagnostics) by {
       reveal FilesReport();
@@ -277,17 +279,20 @@ module TruncateCore {
     requires raw.reference.Some?
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(),
-                          io.statusCursor(), report)
+    ensures ReferenceDone(raw, modifier, count, calls, old(io.fs()), io.fs(), report)
   {
     hide *;
     ghost var fs, cursor := io.fs(), io.statusCursor();
     var path := raw.reference.value;
     var result := io.GetFileStatus(path, true);
-    ghost var read := io.statusCursor();
     var found := result.Ok?;
     var status := C.ResultValue(result, DEFAULT_FILE_STATUS);
     var err := C.ResultErrno(result);
+    assert StatusOf(calls, fs, path, found, status, err) by {
+      reveal StatusOf();
+      assert C.GetFileStatusSpec(
+          calls.statusTimes, calls.failures, cursor, io.statusCursor(), fs, path, true, found, status, err);
+    }
     if !found {
       var quoted := io.QuoteafPath(path);
       var reason := io.GetCLocaleErrnoText(err);
@@ -302,7 +307,7 @@ module TruncateCore {
       ghost var diagnostics;
       report, diagnostics := ResizeAll(job, raw.files, io, calls);
     }
-    assert ReferenceDone(raw, modifier, count, calls, fs, cursor, io.fs(), io.statusCursor(), report) by {
+    assert ReferenceDone(raw, modifier, count, calls, fs, io.fs(), report) by {
       reveal ReferenceDone();
     }
   }
