@@ -371,6 +371,7 @@ LONG = "n" * 300
         pytest.param(["-s", "f", "d//"], id="symbolic-directory-with-slashes"),
         pytest.param(["-s", "", "x", "y", "d"], id="empty-source-in-a-batch"),
         pytest.param(["-s", "", "d"], id="empty-target-is-not-redirected"),
+        pytest.param(["-s", "/", "d"], id="source-of-slashes-only"),
         pytest.param(["-s", "a" * 4096, "d"], id="long-target-is-not-redirected"),
         pytest.param(["-s", LONG, "d"], id="long-name-inside-the-directory"),
         pytest.param(["-s", "a", LONG], id="long-name-shows-the-source"),
