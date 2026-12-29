@@ -83,5 +83,8 @@ Also different from GNU:
 
 - Standard output is never treated as a terminal. `QUOTING_STYLE`, `TZ`, `COLUMNS`, `TABSIZE`,
   `LS_COLORS` and the locale variables are not read.
+- A `-n` listing has no mark for an access control list. GNU writes `+` after the mode of a file that has
+  one, for a directory also when it has only a default list, and then gives the other lines listed with it
+  one more blank in that place. `ls` writes neither the mark nor the blank.
 - A directory that holds a name that is not valid UTF-8, or a link to such a path, ends with an error
   (docs/core-api.md). The limits of docs/core-api.md on streams apply.
