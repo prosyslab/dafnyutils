@@ -48,5 +48,8 @@ different functionality than that described here. Invoke it via
 Implemented: `-L`/`--logical`, `-P`/`--physical`, the environment variables `PWD` and
 `POSIXLY_CORRECT`, ignored operands, `--help` and `--version`.
 
-Not implemented: a working directory whose name is not valid UTF-8 has no string in the model.
-Reading such a name fails with `EILSEQ`, so the output is not GNU's.
+Not implemented: names that are not valid UTF-8, which have no string in the model. Reading one
+fails with `EILSEQ`, so the output is not GNU's. This applies to the name of the working directory
+and, when `getcwd` fails and `pwd` searches upwards, to every entry that it reads in a parent
+directory, also if all names on the path are valid. The search then ends with
+`reading directory`.
