@@ -765,8 +765,6 @@ module CpSpec {
     | Stopped(after: FileSystem, memory: Memory, parts: seq<Part>, ok: bool)
     | Ready(after: FileSystem, vacant: bool, backup: OptionalString, parts: seq<Part>)
 
-  // A hard link from `path` to the copy that was made of this source before. GNU overwrites a file that is there,
-  // which the benchmark leaves out.
   // The destination becomes another name of the copy at `path`. Where another file is in the way, GNU replaces it
   // through a temporary name, which the benchmark leaves out. A destination that is such a name already stays as it
   // is, which GNU reports as removing it.
