@@ -22,13 +22,15 @@ reads MODE into a syntax tree and computes the permissions.
 
 [`PreparedSpec`](../bench/utils/chmod/Spec/ChmodSpec.dfy) states the run as one tree of visits for
 each operand. `Visited`, `Entered` and `Members` say which calls a tree holds, `Examined` and
-`Applied` bind the calls of one entry to the status, mode and directory contracts and to its lines,
-and `Linked` connects the states. A state is the file system and the working context; the calls
-leave the numbering of the status observations open, so the relation does not count them.
+`Applied` bind the calls on one entry to the status and mode contracts and to its lines, `Opened`,
+`Listed` and `Closed` bind the calls on a directory, and `Linked` connects the states. A state is
+the file system and the working context; the calls leave the numbering of the status observations
+open, so the relation does not count them.
 [`ChmodModeSpec`](../bench/utils/chmod/Spec/ChmodModeSpec.dfy) defines MODE as a syntax tree, its
-text and its effect on the permissions; [`ChmodModeProof`](../bench/utils/chmod/Proof/ChmodModeProof.dfy)
-shows that the parser accepts exactly those texts. The recursion ends because every directory adds
-its identity to the set of its ancestors and a mode change adds no identity
+text and its effect on the permissions;
+[`ChmodModeProof`](../bench/utils/chmod/Proof/ChmodModeProof.dfy) shows that the parser accepts
+exactly those texts. The recursion ends because every directory adds its identity to the set of its
+ancestors and a mode change adds no identity
 ([`ChmodProof`](../bench/utils/chmod/Proof/ChmodProof.dfy)).
 
 ## cp

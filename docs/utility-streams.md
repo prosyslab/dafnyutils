@@ -83,15 +83,15 @@ This slice covers line numbers, not regular expressions or repeat counts.
 
 ### Proof idea
 
-[`PreparedSpec`](../bench/utils/csplit/Spec/CsplitSpec.dfy) relates the arguments, the files and the
-input to one report of everything that the run prints. `PatternsRead` and `Warned` describe the
-accepted patterns and the diagnostic of the first other one. `Split` cuts the data where lines start,
-by newline counts, and `Written` and `Removed` chain the file system through the writes and removals.
-`Buffer` says where the buffers of GNU start and how far it has read with each, which `Loses` needs for an
-input that is also an output.
-`Printing` gives the order of counts and diagnostics, which decides the reason that a full standard
-output gets. The [proof](../bench/utils/csplit/Proof/CsplitProof.dfy) has the facts about numerals,
-line starts and cuts that the loops of the core use.
+[`PreparedSpec`](../bench/utils/csplit/Spec/CsplitSpec.dfy) relates the arguments, the files and the input
+to one report of everything that the run prints. `PatternsRead` describes the accepted patterns and the
+diagnostic of the first other one, and `Warned` the warnings for a repeated number. `Split` cuts the data
+where lines start, by newline counts, and `Written` and `Removed` chain the file system through the writes
+and removals. `Buffer` says where the buffers of GNU start and how far it has read with each, which `Loses`
+needs for an input that is also an output. `Printing` gives the order of counts and diagnostics, which
+decides the reason that a full standard output gets. The
+[proof](../bench/utils/csplit/Proof/CsplitProof.dfy) has the facts about numerals, line starts and cuts that
+the loops of the core use.
 
 ## cut
 
@@ -114,15 +114,15 @@ the part that it has read, and [`Holds`](../bench/utils/cut/Proof/CutProof.dfy) 
 ### Implementation
 
 [`DdCore`](../bench/utils/dd/Impl/DdCore.dfy) receives the operand texts from the shared
-command-line reader. `ReadOperand` reads one operand as GNU does: its name, its number with
-suffixes and `x` factors, or its list of symbols. `Scan` stops at the first operand that GNU
-refuses and then looks for conflicts. After that `FindRefusal` names the first operand that the
-benchmark leaves out, and `Configure` takes each setting from the last operand that gives it.
-`Copy` moves standard input to standard output: one bounded read for each input block, or reads
-until the block is full with `iflag=fullblock`; then padding, case conversion and byte swapping,
-and the writes. A failed write ends the input. A closed standard input or output is also
-reported when GNU would fail to close it. With a byte count and a closed standard input the run
-ends before the copy, where GNU fails to set the flags of its input.
+command-line reader. `ReadOperand` reads one operand as GNU does: its name, its number with suffixes
+and `x` factors, or its list of symbols. `Scan` stops at the first operand that GNU refuses and then
+looks for conflicts. After that `FindRefusal` names the first operand that the benchmark leaves out.
+`Configure` takes the block sizes and the count from the last operand that gives each and collects
+the symbols of every `conv=` and `iflag=`. `Copy` moves standard input to standard output: one
+bounded read for each input block, or reads until the block is full with `iflag=fullblock`; then
+padding, case conversion and byte swapping, and the writes. A failed write ends the input. A closed
+standard input or output is also reported when GNU would fail to close it. With a byte count and a
+closed standard input the run ends before the copy, where GNU fails to set the flags of its input.
 
 ### Proof idea
 

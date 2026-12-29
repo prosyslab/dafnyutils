@@ -63,7 +63,7 @@ These notes describe the current source and its proof structure. They do not
 report a new Dafny verification run or GNU comparison run. Utilities implement
 the benchmark's supported slices; an omitted GNU option is not implicitly
 covered. Every `RunCore` and the methods it calls prove termination; only the
-shared runner and the `Main` or `RunCli` that calls it use `decreases *`. See
+shared runner and the `Main` that calls it use `decreases *`. See
 [implementation notes](implementation-notes.md) for contribution examples and
 [the core API guide](core-api.md) for the underlying contracts.
 

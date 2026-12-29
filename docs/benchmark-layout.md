@@ -89,7 +89,7 @@ decimal integers and defines the output relations `Answered` and `InvalidInput`.
 shape and passes the decoded values to RunCore. Typed preconditions are expressed by `Valid`.
 The CLI accepts no command arguments for these stdin-only problems. `RunCore` and
 `Solve` prove termination. Only the shared runner and the `Main`
-or `RunCli` that calls it use `decreases *`.
+that calls it use `decreases *`.
 
 ## Oracle capabilities
 

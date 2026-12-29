@@ -243,7 +243,7 @@ The false `PreparedSpec` relation and the failing assertions deliberately block
 verification. Replace them with the specified behavior and its proofs, not `true`, `assume`,
 or verification skips. `RunCore` and every method it calls must terminate, so none
 of them may use `decreases *`. Only the shared runner keeps it: the
-`BenchmarkItemTwostate` trait, `RunMain`, and the `Main` or `RunCli` that calls them. They
+`BenchmarkItemTwostate` trait, `RunMain`, and the `Main` that calls them. They
 dispatch through a trait with `{:termination false}`, and the clause stops a
 `RunCore` from calling back into the runner forever. Review
 help/version/parse-error plans separately.
