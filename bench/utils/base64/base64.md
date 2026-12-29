@@ -75,5 +75,6 @@ Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-
 
 - GNU reads the input of `-d` in pieces of 4096 bytes and stops at the piece that it rejects, so a next reader of
   a shared standard input gets what follows. The utility has read the whole input.
-- With standard output closed, GNU opens a named file on the free descriptor 1. If it then rejects that input
-  while decoding, it prints `base64: write error` without a reason; the utility adds `: Bad file descriptor`.
+- With standard output closed and standard input open, GNU opens a named file on the free descriptor 1. If it then
+  rejects that input after it has decoded 1 to 4096 bytes, it prints `base64: write error` without a reason; the
+  utility adds `: Bad file descriptor`.

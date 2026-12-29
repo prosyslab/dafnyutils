@@ -517,8 +517,8 @@ def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
     )
 
 
-# A closed standard output always gives a reason. GNU opens a named file on the free descriptor 1, so the
-# rejected input of `-d` is taken from standard input here (see base64.md).
+# A closed standard output always gives a reason. GNU opens a named file on the free descriptor 1, so the input
+# that `-d` rejects after it has decoded bytes is taken from standard input here (see base64.md).
 @pytest.mark.parametrize(
     "args,payload",
     [
@@ -529,12 +529,14 @@ def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
         (["-d"], b"!"),
         (["missing"], b""),
         (["empty"], b""),
+        (["-d", "none"], b""),
     ],
 )
 def test_closed_stdout_matches_coreutils(tmp_path: Path, args: list[str], payload: bytes) -> None:
     # upstream: coreutils/tests/misc/write-errors.sh
     (tmp_path / "a").write_bytes(b"YQ==")
     (tmp_path / "empty").write_bytes(b"")
+    (tmp_path / "none").write_bytes(b"!")
     assert_failing_stdout_matches_reference(
         COREUTILS_BASE64,
         BENCH_BASE64_DLL,
