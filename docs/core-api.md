@@ -187,11 +187,12 @@ in the `## Benchmark scope` sections.
   `echo: write error: Broken pipe`, and exits with its failure status. With `SIGPIPE` ignored, GNU prints the
   same, except `tee`, which differs (see `tee.md`).
 - More than 4096 bytes of output that cannot be written. The model has one standard output buffer without a size
-  limit and writes at the end; GNU writes each time its buffer of 4096 bytes is full, so it can notice the failure
-  before the end. Some programs check their writes and then stop, as `cut`, `expand`, `fold`, `nl`, `paste` and
-  `uniq` do: they read no further input and print no diagnostic of later work, while the utility prints them all.
-  A program that checks only at exit can have nothing left to write by then, so its last line has no reason: with
-  a long value, `printenv` says `printenv: write error` where the utility adds `: No space left on device`.
+  limit and writes at the end; GNU writes each time its buffer is full, so it can notice the failure before the
+  end. The buffer holds 4096 bytes for a file, a pipe or `/dev/full`, and 8192 bytes where standard output is
+  closed. Some programs check their writes and then stop, as `cut`, `expand`, `fold`, `nl`, `paste` and `uniq`
+  do: they read no further input and print no diagnostic of later work, while the utility prints them all. A
+  program that checks only at exit can have nothing left to write by then, so its last line has no reason: with a
+  long value, `printenv` says `printenv: write error` where the utility adds `: No space left on device`.
 - Both streams in one file or pipe (`2>&1`). The model keeps standard output and standard error as two streams
   and states no order between them. A utility that prints a `Report` writes all of its standard output first and
   then its diagnostics. Each stream holds GNU's bytes, but here the diagnostics come last, where GNU flushes
@@ -926,6 +927,10 @@ proof says nothing about a run that breaks one.
     open to the end exactly once, and no name that the directory never had since
     the open. This was observed on ext4, tmpfs and overlayfs while the directory
     grew, shrank and was copied up in the middle of a stream.
+11. A time that a command sets lies within the range and the resolution of the file system. The contract says that
+    the file then has exactly the requested time, but the kernel can store another one and still report success.
+    On ext4, `touch -d @99999999999 f` stores 15032385535, a time in the year 2446, and
+    `touch -d @-100000000000 f` stores -2147483648, a time in 1901, both with exit status 0.
 
 Reads of devices, FIFOs and terminals, the clock and access times are not
 assumptions: each call is its own observation.

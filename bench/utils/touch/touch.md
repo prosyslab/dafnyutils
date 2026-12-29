@@ -159,8 +159,5 @@ Not implemented:
 - When one of `-a` and `-m` gives a time that is not the current time, the other time of a FILE is read and
   written back instead of being left alone.
 
-A file system holds times only within a range. The kernel replaces a time outside it by the nearest end of the
-range and reports success. On ext4, `touch -d @99999999999 f` stores 15032385535, a time in the year 2446, and
-`touch -d @-100000000000 f` stores -2147483648, a time in 1901, both with exit status 0. The specification
-says that FILE then has the requested time, so it does not hold for such a run. The program and GNU store the
-same time.
+A time outside the range of the file system is not stored as requested, by this program or by GNU; see
+assumption 11 in [docs/core-api.md](../../../docs/core-api.md#assumptions-about-the-native-system).
