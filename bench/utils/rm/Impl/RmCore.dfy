@@ -119,13 +119,13 @@ module RmCore {
   }
 
   method Excise(
-    raw: RmCmdRaw, path: Path, directory: bool, listingError: int, missing: bool, io: BenchIO.IO,
+    raw: RmCmdRaw, path: Path, top: bool, directory: bool, listingError: int, missing: bool, io: BenchIO.IO,
     ghost context: Context)
     returns (parts: seq<Part>, failed: bool)
     requires Current(context, io)
     modifies io.fsRegion
     ensures Current(context, io)
-    ensures Excision(context, raw, directory, listingError, missing,
+    ensures Excision(context, raw, top, directory, listingError, missing,
                      Removal(path, old(io.fs()), io.fs(), parts, failed, failed, []))
     ensures Proof.HostKeys(io.fs()) <= Proof.HostKeys(old(io.fs()))
   {
@@ -142,7 +142,7 @@ module RmCore {
     }
     Proof.RemovalKeys(before, io.fs(), path, directory, io.now(), io.trustedFilesystem(), ok, err);
     var error := if err == Errno.EROFS && missing then Errno.ENOENT else err;
-    failed := !ok && !Ignored(raw, error);
+    failed := !ok && !Ignored(raw, top, error);
     parts := [];
     if ok {
       if raw.verbose {
@@ -152,7 +152,7 @@ module RmCore {
       var reason := io.GetCLocaleErrnoText(Reported(error, listingError));
       parts := [Diag("rm: cannot remove " + Quoted(path) + ": " + Utf8.Encode(reason) + "\n")];
     }
-    assert Excision(context, raw, directory, listingError, missing,
+    assert Excision(context, raw, top, directory, listingError, missing,
                     Removal(path, before, io.fs(), parts, failed, failed, []));
   }
 
@@ -176,7 +176,7 @@ module RmCore {
     var status := Look(path, io, context);
     if status.Err? || !status.v.isDir {
       var missing := status.Err? && C.ResultErrno(status) == Errno.ENOENT;
-      parts, failed := Excise(raw, path, false, 0, missing, io, context);
+      parts, failed := Excise(raw, path, top, false, 0, missing, io, context);
       blocks := failed;
       removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
       return;
@@ -199,7 +199,7 @@ module RmCore {
       return;
     }
     if !raw.recursive {
-      parts, failed := Excise(raw, path, true, 0, false, io, context);
+      parts, failed := Excise(raw, path, top, true, 0, false, io, context);
       blocks := failed;
       removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
       assert Entered(context, raw, top, scope, status.v, removal);
@@ -207,7 +207,8 @@ module RmCore {
     }
     var names, openError, readError := ReadDirectory(path, io, context);
     if openError != 0 || (readError != 0 && names == []) {
-      parts, failed := Excise(raw, path, true, if openError != 0 then openError else readError, false, io, context);
+      parts, failed :=
+        Excise(raw, path, top, true, if openError != 0 then openError else readError, false, io, context);
       blocks := failed;
       removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
       assert Entered(context, raw, top, scope, status.v, removal);
@@ -217,12 +218,12 @@ module RmCore {
     assert key in universe && key !in scope.seen;
     var below := Scope(scope.rootKey, if top then status.v.device else scope.rootDevice, scope.seen + {key});
     assert universe - below.seen < universe - scope.seen;
-    parts, failed, blocks, removal := Empty(raw, path, below, names, readError, io, context, universe);
+    parts, failed, blocks, removal := Empty(raw, path, top, below, names, readError, io, context, universe);
     assert Entered(context, raw, top, scope, status.v, removal);
   }
 
   method Empty(
-    raw: RmCmdRaw, path: Path, scope: Scope, names: seq<string>, readError: int, io: BenchIO.IO,
+    raw: RmCmdRaw, path: Path, top: bool, scope: Scope, names: seq<string>, readError: int, io: BenchIO.IO,
     ghost context: Context, ghost universe: set<HostInodeKey>)
     returns (parts: seq<Part>, failed: bool, blocks: bool, ghost removal: Removal)
     requires Current(context, io)
@@ -231,7 +232,7 @@ module RmCore {
     ensures Current(context, io)
     ensures removal.path == path && removal.before == old(io.fs()) && removal.after == io.fs()
     ensures removal.parts == parts && removal.failed == failed && removal.blocks == blocks
-    ensures Emptied(context, raw, scope, names, readError, removal)
+    ensures Emptied(context, raw, top, scope, names, readError, removal)
     ensures Proof.HostKeys(io.fs()) <= universe
     decreases universe - scope.seen, 1
   {
@@ -270,10 +271,11 @@ module RmCore {
     } else if anyBlocks {
       failed, blocks := true, true;
     } else {
-      var own, ownFailed := Excise(raw, path, true, 0, false, io, context);
+      var own, ownFailed := Excise(raw, path, top, true, 0, false, io, context);
       parts := parts + own;
       failed, blocks := anyFailed || ownFailed, ownFailed;
-      assert Excision(context, raw, true, 0, false, Removal(path, walked, io.fs(), own, ownFailed, ownFailed, []));
+      assert Excision(context, raw, top, true, 0, false,
+                      Removal(path, walked, io.fs(), own, ownFailed, ownFailed, []));
     }
     removal := Removal(path, start, io.fs(), parts, failed, blocks, children);
     assert Linked(removal.before, walked, removal.children);

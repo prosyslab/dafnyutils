@@ -166,10 +166,11 @@ module RmSpec {
     |parts| > 0 && parts[|parts| - 1] in {".", ".."}
   }
 
-  // With -f these errors say that the name does not exist.
-  predicate Ignored(raw: RmCmdRaw, err: int)
+  // With -f these errors say that the name does not exist. A listing gave every name below an operand, so where
+  // such a name is not found, rm has removed a part of the path to it, and that is a failure also with -f.
+  predicate Ignored(raw: RmCmdRaw, top: bool, err: int)
   {
-    raw.force && err in {Errno.ENOENT, Errno.ENOTDIR, Errno.EINVAL, Errno.EILSEQ}
+    raw.force && err in {Errno.ENOENT, Errno.ENOTDIR, Errno.EINVAL, Errno.EILSEQ} && (top || err != Errno.ENOENT)
   }
 
   // What the removal of a directory that rm could not list reports: the error of the listing explains
@@ -279,10 +280,10 @@ module RmSpec {
             C.CloseDirSpec(last, context.failures, context.handles, handle, closed, closeError)
   }
 
-  // One unlink or rmdir call. `listingError` is the error that kept rm from listing the directory (0 if
-  // none), and `missing` says that lstat did not find the name.
+  // One unlink or rmdir call. `top` marks an operand, `listingError` is the error that kept rm from listing
+  // the directory (0 if none), and `missing` says that lstat did not find the name.
   ghost predicate Excision(
-    context: Context, raw: RmCmdRaw, directory: bool, listingError: int, missing: bool, removal: Removal)
+    context: Context, raw: RmCmdRaw, top: bool, directory: bool, listingError: int, missing: bool, removal: Removal)
   {
     removal.children == [] &&
     exists ok: bool, err: int ::
@@ -291,7 +292,7 @@ module RmSpec {
        else C.UnlinkPathSpec(removal.before, context.now, context.trusted, removal.after, removal.path, ok, err)) &&
       // Linux says EROFS even for a name that does not exist; GNU then says ENOENT.
       var error := if err == Errno.EROFS && missing then Errno.ENOENT else err;
-      removal.failed == (!ok && !Ignored(raw, error)) && removal.blocks == removal.failed &&
+      removal.failed == (!ok && !Ignored(raw, top, error)) && removal.blocks == removal.failed &&
       removal.parts ==
       if ok then (if raw.verbose then [Out(RemovedText(removal.path, directory))] else [])
       else if removal.failed then [Diag(CannotRemoveText(removal.path, Reported(error, listingError)))]
@@ -363,7 +364,7 @@ module RmSpec {
     exists status: IOResult<FileTimeStatus> ::
       Looked(context, removal.before, removal.path, status) &&
       if status.Err? || !status.v.isDir then
-        Excision(context, raw, false, 0, status.Err? && C.ResultErrno(status) == Errno.ENOENT, removal)
+        Excision(context, raw, top, false, 0, status.Err? && C.ResultErrno(status) == Errno.ENOENT, removal)
       else
         var why := EarlyRefusal(raw, removal.path, top, scope, status.v);
         if why != NoRefusal then Refused(why, removal)
@@ -380,22 +381,23 @@ module RmSpec {
     context: Context, raw: RmCmdRaw, top: bool, scope: Scope, status: FileTimeStatus, removal: Removal)
     decreases removal, 1
   {
-    if !raw.recursive then Excision(context, raw, true, 0, false, removal)
+    if !raw.recursive then Excision(context, raw, top, true, 0, false, removal)
     else
       exists names: seq<string>, openError: int, readError: int ::
         Listing(context, removal.before, removal.path, names, openError, readError) &&
         if openError != 0 || (readError != 0 && names == []) then
-          Excision(context, raw, true, if openError != 0 then openError else readError, false, removal)
+          Excision(context, raw, top, true, if openError != 0 then openError else readError, false, removal)
         else
           var below := Scope(scope.rootKey, if top then status.device else scope.rootDevice,
                              scope.seen + {HostInodeKey(status.device, status.inode)});
-          Emptied(context, raw, below, names, readError, removal)
+          Emptied(context, raw, top, below, names, readError, removal)
   }
 
   // rm removes what is in the directory, in the order of the listing, and then the directory itself,
   // unless the listing failed or something below keeps it.
   ghost predicate Emptied(
-    context: Context, raw: RmCmdRaw, scope: Scope, names: seq<string>, readError: int, removal: Removal)
+    context: Context, raw: RmCmdRaw, top: bool, scope: Scope, names: seq<string>, readError: int,
+    removal: Removal)
     decreases removal, 0
   {
     var children := removal.children;
@@ -413,7 +415,7 @@ module RmSpec {
       else
         exists own: Removal ::
           own.path == removal.path && own.before == walked && own.after == removal.after &&
-          Excision(context, raw, true, 0, false, own) &&
+          Excision(context, raw, top, true, 0, false, own) &&
           removal.parts == Printouts(children) + own.parts &&
           removal.failed == (AnyFailed(children) || own.failed) && removal.blocks == own.blocks
   }

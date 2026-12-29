@@ -153,6 +153,10 @@ Not implemented:
 - Directory entry names that are not valid UTF-8. The model has no string for them: `rm -r` removes the names
   that the listing gives before such a name, reports `Invalid or incomplete multibyte or wide character` for the
   directory and keeps it and the directories above it. GNU removes everything.
+- A symbolic link or directory that the path of an operand goes through and that `rm -r` itself removes, such as
+  the link `d/up` to `d` in `rm -r d/up/`. That cuts the path: `rm` names every entry by its whole path, so each
+  entry that it reaches afterwards is kept and reported as `cannot remove 'PATH': No such file or directory`, also
+  with `-f`, and `rm` ends with status 1. GNU works from the directory that it has opened and removes the entries.
 - Trees that need paths of 4096 bytes or more, and concurrent renames or replacements: `rm` uses whole path
   strings, while GNU uses descriptor-relative calls, so `rm` reports `File name too long` in such a tree.
 - GNU's inode ordering in directories with more than 10,000 entries on some file system types: `fts.c` chooses

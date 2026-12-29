@@ -129,6 +129,29 @@ def test_empty_operand_continues(executables: tuple[Path, Path], tmp_path: Path)
     parity(executables, ["a", "", "b"], *roots)
 
 
+# The operand d/k/up/ leads to d through a link that rm removes on its way. GNU still removes k from
+# the open directory; rm names k by the whole path, which now leads nowhere, and keeps it with a
+# diagnostic, also with -f.
+@pytest.mark.parametrize("options", ["-r", "-rf"])
+def test_operand_through_removed_link(
+    executables: tuple[Path, Path], tmp_path: Path, options: str
+) -> None:
+    # upstream: none - The scope of this benchmark in rm.md.
+    reference, candidate = pair(tmp_path)
+    for root in (reference, candidate):
+        (root / "d/k").mkdir(parents=True)
+        (root / "d/k/up").symlink_to("..")
+    native, dll = executables
+    run_coreutils_utility(native, UTILITY, [options, "d/k/up/"], reference)
+    assert list((reference / "d").iterdir()) == []
+    actual = run_bench_utility(dll, [options, "d/k/up/"], candidate)
+    assert actual == (b"", b"rm: cannot remove 'd/k/up/k': No such file or directory\n", 1)
+    assert [path.relative_to(candidate).as_posix() for path in sorted(candidate.rglob("*"))] == [
+        "d",
+        "d/k",
+    ]
+
+
 # Without recursion, directories are rejected and their complete contents survive.
 def test_directory_rejection(executables: tuple[Path, Path], tmp_path: Path) -> None:
     # upstream: coreutils/tests/rm/dir-nonrecur.sh
