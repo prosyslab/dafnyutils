@@ -69,23 +69,34 @@ module PasteProof {
     }
   }
 
-  // Reading files leaves the bytes of standard input.
+  // Opening and reading files leaves the bytes of standard input.
   lemma FilesKeepStdin(
-    files: seq<Input>, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    files: seq<Input>, onStdin: seq<bool>, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
     before: InputState, after: InputState, results: seq<IOResult<Bytes>>
   )
-    requires InputsRead(files, fs, streams, before, after, results)
+    requires FilesOpened(files, onStdin, fs, streams, before, after, results)
     requires forall k | 0 <= k < |files| :: files[k].File?
     ensures after.bytes == before.bytes
   {
     var states: seq<InputState> :|
       |states| == |files| + 1 && states[0] == before && states[|files|] == after &&
-      forall i: nat | i < |files| :: InputRead(files[i], fs, streams, states[i], states[i + 1], results[i]);
+      forall i: nat | i < |files| ::
+        FileOpened(files[i], onStdin[i], fs, streams, states[i], states[i + 1], results[i]);
     for i := 0 to |files|
       invariant states[i].bytes == before.bytes
     {
-      assert InputRead(files[i], fs, streams, states[i], states[i + 1], results[i]);
+      assert FileOpened(files[i], onStdin[i], fs, streams, states[i], states[i + 1], results[i]);
     }
+  }
+
+  // The reads of standard input up to FILE operand `k` are among all of them.
+  lemma OnStdinMonotone(onStdin: seq<bool>, k: nat)
+    requires k < |onStdin|
+    ensures multiset(onStdin[..k + 1])[true] == multiset(onStdin[..k])[true] + if onStdin[k] then 1 else 0
+    ensures multiset(onStdin[..k + 1])[true] <= multiset(onStdin)[true]
+  {
+    assert onStdin[..k + 1] == onStdin[..k] + [onStdin[k]];
+    assert onStdin == onStdin[..k + 1] + onStdin[k + 1..];
   }
 
   twostate lemma ReportImpliesSpec(raw: PasteCmdRaw, io: BenchIO.IO, report: Report, exit: int)

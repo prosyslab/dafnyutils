@@ -125,3 +125,9 @@ Differences from GNU:
 
 - When an operand cannot be opened in parallel mode, the FILE operands before it have been read, where GNU
   has only opened them. This matters only for a pipe or a FIFO that is named as an operand: its data is gone.
+- A pipe or a terminal that is standard input and has two names among the operands, as with `- /dev/stdin`: in
+  parallel mode GNU reads it under each name when that name needs a line, and one read takes what is there, at
+  most 4096 bytes of a pipe or one line of a terminal. The utility gives each name, in operand order,
+  everything up to the next end of file. The output is the same when the first read of GNU takes all the data.
+- A terminal that is standard input is recognized by its device and inode numbers. `/dev/tty` has its own, so
+  in parallel mode it is read like any other FILE, before standard input and not in operand order.

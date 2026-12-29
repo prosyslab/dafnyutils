@@ -261,12 +261,14 @@ each one gives. The implementation keeps the next number in a variable; `NextNum
 ### Implementation
 
 [`Prepare`](../bench/utils/paste/Impl/PasteCore.dfy) splits the delimiter list into tokens and ends the run,
-before any input is read, if the list ends in an unfinished backslash. It then looks up whether standard input
-is open. In parallel mode it reads the FILE operands in order and stops at the first one that cannot be opened;
-standard input is not read in that case, nor if it is closed while the operands name both a file and `-`.
-Otherwise it reads standard input once for each `-` operand, gives the lines to these operands in turn and
-builds one output line for each line of the longest input. With `-s` it reads one operand after another and
-builds one output line for each operand that could be opened.
+before any input is read, if the list ends in an unfinished backslash. It then looks up what is behind standard
+input. In parallel mode it takes the FILE operands in order and stops at the first one that cannot be opened;
+standard input is not read in that case, nor if it is closed while the operands name both a file and `-`. A
+FILE operand beside `-` that a status call shows to be the pipe or terminal of standard input is only opened;
+every other one is read. Then it reads standard input once for each `-` operand and each such name, in operand
+order, gives the lines of the `-` operands to them in turn and builds one output line for each line of the
+longest input. With `-s` it reads one operand after another and builds one output line for each operand that
+could be opened.
 
 ### Proof idea
 
@@ -275,8 +277,10 @@ fixes the lines of some data by joining them back with their terminators, `Share
 input belong to one `-` operand and `Row` is one output line: a line of every input with the delimiters between
 them, which start again after the last one (`Joined`). `MergedReport` puts the read error of an input before
 the output line at which the input ends, because that order decides the last line after a failed write.
-`ParallelRun` and `SerialRun` say which inputs are read and what a closed standard input changes. The
-implementation builds each list with a loop whose invariant is the definition for the elements done so far.
+`ParallelRun` and `SerialRun` say which inputs are read and what a closed standard input changes;
+`NamesStdinStream` says when a FILE operand is standard input under another name and `InOperandOrder` which
+read each operand gets. The implementation builds each list with a loop whose invariant is the definition for
+the elements done so far.
 
 ## tail
 

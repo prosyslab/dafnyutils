@@ -140,29 +140,66 @@ module PasteCore {
     }
   }
 
-  // Reads the files in order up to the first one that cannot be opened.
-  method OpenFiles(files: seq<Input>, io: BenchIO.IO) returns (results: seq<IOResult<Bytes>>)
-    modifies io.stdinRegion
-    ensures |results| <= |files|
-    ensures InputsRead(files[..|results|], io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), results)
+  // Whether `file` names the stream behind standard input. That matters only beside "-".
+  method NamesStream(file: Input, dash: bool, stdinFile: IOResult<StandardFile>, io: BenchIO.IO)
+    returns (onStdin: bool)
+    requires file.File?
+    modifies io.statusObservationsRegion
+    ensures if dash then
+              NamesStdinStream(
+                io.statusObservations(), io.trustedNativeFailures(), io.fs(), stdinFile, file, onStdin)
+            else !onStdin
+  {
+    onStdin := false;
+    if dash && stdinFile.Ok? && stdinFile.v.position.Unseekable? {
+      var status := io.GetFileStatus(file.path, true);
+      onStdin := status.Ok? && status.v.hostKey == stdinFile.v.hostKey;
+    }
+  }
+
+  // Takes the files in order up to the first one that cannot be opened.
+  method OpenFiles(files: seq<Input>, dash: bool, stdinFile: IOResult<StandardFile>, io: BenchIO.IO)
+    returns (onStdin: seq<bool>, results: seq<IOResult<Bytes>>)
+    requires forall k | 0 <= k < |files| :: files[k].File?
+    modifies io.stdinRegion, io.statusObservationsRegion
+    ensures |onStdin| == |results| <= |files|
+    ensures forall k: nat | k < |results| ::
+              if dash then
+                NamesStdinStream(
+                  io.statusObservations(), io.trustedNativeFailures(), io.fs(), stdinFile, files[k], onStdin[k])
+              else !onStdin[k]
+    ensures FilesOpened(
+              files[..|results|], onStdin, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), results)
     ensures forall k: nat | k + 1 < |results| :: !OpenError(results[k])
     ensures |results| < |files| ==> results != [] && OpenError(results[|results| - 1])
   {
-    results := [];
+    onStdin, results := [], [];
     ghost var states := [io.stdin()];
     var failed := false;
     var i := 0;
     while i < |files| && !failed
-      invariant i <= |files| && |results| == i && |states| == i + 1
+      invariant i <= |files| && |results| == |onStdin| == i && |states| == i + 1
       invariant states[0] == old(io.stdin()) && states[i] == io.stdin()
       invariant forall j: nat | j < i ::
-                  InputRead(files[j], io.fs(), io.trustedStreams(), states[j], states[j + 1], results[j])
+                  if dash then
+                    NamesStdinStream(
+                      io.statusObservations(), io.trustedNativeFailures(), io.fs(), stdinFile, files[j], onStdin[j])
+                  else !onStdin[j]
+      invariant forall j: nat | j < i ::
+                  FileOpened(files[j], onStdin[j], io.fs(), io.trustedStreams(), states[j], states[j + 1], results[j])
       invariant forall k: nat | k + 1 < i :: !OpenError(results[k])
       invariant failed ==> i > 0 && OpenError(results[i - 1])
       invariant !failed && i > 0 ==> !OpenError(results[i - 1])
     {
-      var result := ReadInput(files[i], io);
+      var shared := NamesStream(files[i], dash, stdinFile, io);
+      var result;
+      if shared {
+        result := io.ProbeReadFile(files[i].path);
+      } else {
+        result := ReadInput(files[i], io);
+      }
       failed := OpenError(result);
+      onStdin := onStdin + [shared];
       results := results + [result];
       states := states + [io.stdin()];
       i := i + 1;
@@ -171,29 +208,50 @@ module PasteCore {
   }
 
   // The results in operand order.
-  method Order(inputs: seq<Input>, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>)
+  method Order(inputs: seq<Input>, onStdin: seq<bool>, files: seq<IOResult<Bytes>>, stdinReads: seq<IOResult<Bytes>>)
     returns (results: seq<IOResult<Bytes>>)
-    requires |files| == |FileInputs(inputs)| && |stdins| == multiset(inputs)[Stdin]
-    ensures InOperandOrder(inputs, files, stdins, results)
+    requires |onStdin| == |files| == |FileInputs(inputs)|
+    requires |stdinReads| == multiset(inputs)[Stdin] + multiset(onStdin)[true]
+    ensures InOperandOrder(inputs, onStdin, files, stdinReads, results)
   {
+    hide *;
+    reveal InOperandOrder, StdinBefore;
     results := [];
-    var f: nat, s: nat := 0, 0;
+    var f: nat, s: nat, t: nat := 0, 0, 0;
     assert inputs[..|inputs|] == inputs;
+    assert FileInputs(inputs[..0]) == [] by {
+      reveal FileInputs;
+    }
     for i := 0 to |inputs|
       invariant |results| == i && f + s == i && s == StdinBefore(inputs, i) && f == |FileInputs(inputs[..i])|
+      invariant f <= |files| && t == s + multiset(onStdin[..f])[true]
       invariant forall j: nat | j < i ::
-          var earlier := StdinBefore(inputs, j);
-          if inputs[j].Stdin? then earlier < |stdins| && results[j] == stdins[earlier]
-          else earlier <= j && j - earlier < |files| && results[j] == files[j - earlier]
+          var dashes := StdinBefore(inputs, j);
+          dashes <= j && j - dashes <= |files| &&
+          var file := j - dashes;
+          var turn := dashes + multiset(onStdin[..file])[true];
+          if inputs[j].Stdin? || (file < |files| && onStdin[file]) then
+            turn < |stdinReads| && results[j] == stdinReads[turn]
+          else file < |files| && results[j] == files[file]
     {
       OperandStep(inputs, i);
       OperandMonotone(inputs, i + 1, |inputs|);
       OperandCounts(inputs, i);
-      if inputs[i].Stdin? {
-        results := results + [stdins[s]];
-        s := s + 1;
+      if f < |files| {
+        OnStdinMonotone(onStdin, f);
       } else {
-        results := results + [files[f]];
+        assert onStdin[..f] == onStdin;
+      }
+      if inputs[i].Stdin? {
+        results := results + [stdinReads[t]];
+        s, t := s + 1, t + 1;
+      } else {
+        if onStdin[f] {
+          results := results + [stdinReads[t]];
+          t := t + 1;
+        } else {
+          results := results + [files[f]];
+        }
         f := f + 1;
       }
     }
@@ -391,50 +449,54 @@ module PasteCore {
   }
 
   method MergeReads(
-    raw: PasteCmdRaw, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>, delims: seq<Bytes>,
-    closing: Bytes, io: BenchIO.IO
+    raw: PasteCmdRaw, onStdin: seq<bool>, files: seq<IOResult<Bytes>>, stdinReads: seq<IOResult<Bytes>>,
+    delims: seq<Bytes>, closing: Bytes, io: BenchIO.IO
   ) returns (report: Report)
     requires delims != []
-    requires |files| == |FileInputs(InputsOf(raw.operands))|
-    requires |stdins| == multiset(InputsOf(raw.operands))[Stdin]
-    ensures Merged(raw, files, stdins, delims, closing, report)
+    requires |onStdin| == |files| == |FileInputs(InputsOf(raw.operands))|
+    requires |stdinReads| == multiset(InputsOf(raw.operands))[Stdin] + multiset(onStdin)[true]
+    ensures Merged(raw, onStdin, files, stdinReads, delims, closing, report)
   {
     var inputs := InputsOf(raw.operands);
     var end: RawByte := if raw.zeroTerminated then '\0' else '\n';
-    var results := Order(inputs, files, stdins);
-    var data := Concat(Texts(stdins));
+    var results := Order(inputs, onStdin, files, stdinReads);
+    var data := Concat(DashTexts(inputs, results));
     var shared := SplitLines(data, end);
-    var lines := MergeLines(inputs, results, shared, |stdins|, end);
+    var lines := MergeLines(inputs, results, shared, multiset(inputs)[Stdin], end);
     report := RenderMerged(inputs, results, lines, delims, end, closing, io);
   }
 
   method RunParallel(raw: PasteCmdRaw, delims: seq<Bytes>, stdinFile: IOResult<StandardFile>, io: BenchIO.IO)
     returns (report: Report)
     requires delims != []
-    modifies io.stdinRegion
-    ensures ParallelRun(raw, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), stdinFile, delims, report)
+    modifies io.stdinRegion, io.statusObservationsRegion
+    ensures ParallelRun(
+              raw, io.fs(), io.trustedStreams(), io.statusObservations(), io.trustedNativeFailures(), old(io.stdin()),
+              io.stdin(), stdinFile, delims, report)
   {
+    hide *;
+    reveal ParallelRun, OpenError, Closed;
     var inputs := InputsOf(raw.operands);
     var files := FileInputs(inputs);
     FilesAreFiles(inputs);
-    var opens := OpenFiles(files, io);
-    ghost var atStdin := io.stdin();
+    var onStdin, opens := OpenFiles(files, Stdin in inputs, stdinFile, io);
+    ghost var afterOpens := io.stdin();
     if |opens| > 0 && OpenError(opens[|opens| - 1]) {
-      FilesKeepStdin(files[..|opens|], io.fs(), io.trustedStreams(), old(io.stdin()), atStdin, opens);
+      FilesKeepStdin(files[..|opens|], onStdin, io.fs(), io.trustedStreams(), old(io.stdin()), afterOpens, opens);
       var diagnostic := Diagnose(files[|opens| - 1], opens[|opens| - 1], io);
       report := Rejected(diagnostic, 1);
       return;
     }
     assert files[..|opens|] == files;
     if files != [] && Stdin in inputs && Closed(stdinFile) {
-      FilesKeepStdin(files, io.fs(), io.trustedStreams(), old(io.stdin()), atStdin, opens);
+      FilesKeepStdin(files, onStdin, io.fs(), io.trustedStreams(), old(io.stdin()), afterOpens, opens);
       report := Rejected(ClosedStdinText, 1);
       return;
     }
-    var count := multiset(inputs)[Stdin];
-    var stdins := ReadAll(seq(count, _ => Stdin), io);
+    var count := multiset(inputs)[Stdin] + multiset(onStdin)[true];
+    var stdinReads := ReadAll(seq(count, _ => Stdin), io);
     var closing := Closing(inputs, stdinFile, io);
-    report := MergeReads(raw, opens, stdins, delims, closing, io);
+    report := MergeReads(raw, onStdin, opens, stdinReads, delims, closing, io);
   }
 
   method SplitAll(results: seq<IOResult<Bytes>>, end: RawByte) returns (lines: seq<seq<Bytes>>)
@@ -466,7 +528,7 @@ module PasteCore {
   }
 
   method Prepare(raw: PasteCmdRaw, io: BenchIO.IO) returns (report: Report)
-    modifies io.stdinRegion
+    modifies io.stdinRegion, io.statusObservationsRegion
     ensures PreparedSpec(raw, io, report)
   {
     hide HelpText, VersionText, Tokens, SerialRun, ParallelRun;
@@ -520,7 +582,7 @@ module PasteCore {
   }
 
   method RunCore(raw: PasteCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
-    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
+    modifies io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
     ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
     var prepared := Prepare(raw, io);

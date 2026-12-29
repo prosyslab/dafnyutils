@@ -8,7 +8,6 @@ module PasteSpec {
   import BenchIO
   import C = IOContract
   import Errnos
-  import Result = Results
   import StringEscaping
   import Utf8 = Utf8Semantics
   import opened BenchWorld
@@ -280,49 +279,106 @@ module PasteSpec {
     multiset(inputs[..i])[Stdin]
   }
 
-  // The results in operand order, from the results of the FILE operands and of the "-" operands.
-  ghost predicate InOperandOrder(
-    inputs: seq<Input>, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>, results: seq<IOResult<Bytes>>
+  // One stat of the FILE operand `file` says whether it names the stream behind standard input: the pipe, socket
+  // or terminal that `stdinFile` reports.
+  ghost predicate NamesStdinStream(
+    statuses: StatusTimeObservations, failures: NativeFailureRequest -> int, fs: FileSystem,
+    stdinFile: IOResult<StandardFile>, file: Input, onStdin: bool
   )
   {
-    |results| == |inputs| &&
-    forall i: nat | i < |inputs| ::
-      var earlier := StdinBefore(inputs, i);
-      if inputs[i].Stdin? then earlier < |stdins| && results[i] == stdins[earlier]
-      else earlier <= i && i - earlier < |files| && results[i] == files[i - earlier]
+    file.File? &&
+    if stdinFile.Ok? && stdinFile.v.position.Unseekable? then
+      exists ordinal: nat, ok: bool, status: FileStatus, err: int ::
+        C.ObservedNativeFileStatusContractFields(statuses, failures, ordinal, fs, file.path, true, ok, status, err) &&
+        onStdin == (ok && status.hostKey == stdinFile.v.hostKey)
+    else !onStdin
   }
 
-  // A parallel run whose FILE operands were all opened with the results `files`, and whose "-" operands gave
-  // `stdins`.
+  // A FILE operand before standard input is read: a name of its stream is only opened, another file is read.
+  ghost predicate FileOpened(
+    file: Input, onStdin: bool, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    before: InputState, after: InputState, result: IOResult<Bytes>
+  )
+  {
+    if onStdin then
+      file.File? && after == C.InputAfterFileRead(before) &&
+      result == C.ObservedOpenReadFileResultFields(fs, before, streams, file.path)
+    else InputRead(file, fs, streams, before, after, result)
+  }
+
+  ghost predicate FilesOpened(
+    files: seq<Input>, onStdin: seq<bool>, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    before: InputState, after: InputState, results: seq<IOResult<Bytes>>
+  )
+  {
+    |results| == |files| == |onStdin| &&
+    exists states: seq<InputState> ::
+      |states| == |files| + 1 && states[0] == before && states[|files|] == after &&
+      forall i: nat | i < |files| :: FileOpened(files[i], onStdin[i], fs, streams, states[i], states[i + 1], results[i])
+  }
+
+  // "-" and the names of its stream take from standard input, one read for each in operand order. `onStdin` and
+  // `files` have one element for each FILE operand; `stdinReads` has one for each operand that reads that stream.
+  ghost predicate InOperandOrder(
+    inputs: seq<Input>, onStdin: seq<bool>, files: seq<IOResult<Bytes>>, stdinReads: seq<IOResult<Bytes>>,
+    results: seq<IOResult<Bytes>>
+  )
+  {
+    |results| == |inputs| && |onStdin| == |files| &&
+    forall i: nat | i < |inputs| ::
+      var dashes := StdinBefore(inputs, i);
+      dashes <= i && i - dashes <= |files| &&
+      var file := i - dashes;
+      var turn := dashes + multiset(onStdin[..file])[true];
+      if inputs[i].Stdin? || (file < |files| && onStdin[file]) then
+        turn < |stdinReads| && results[i] == stdinReads[turn]
+      else file < |files| && results[i] == files[file]
+  }
+
+  // What the "-" operands got.
+  function DashTexts(inputs: seq<Input>, results: seq<IOResult<Bytes>>): seq<Bytes>
+    requires |inputs| == |results|
+  {
+    seq(|inputs|, i requires 0 <= i < |inputs| => if inputs[i].Stdin? then C.ReadResultData(results[i]) else [])
+  }
+
+  // A parallel run whose FILE operands were all opened with the results `files`, and whose reads of standard input
+  // gave `stdinReads`.
   ghost predicate Merged(
-    raw: PasteCmdRaw, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>, delims: seq<Bytes>,
-    closing: Bytes, report: Report
+    raw: PasteCmdRaw, onStdin: seq<bool>, files: seq<IOResult<Bytes>>, stdinReads: seq<IOResult<Bytes>>,
+    delims: seq<Bytes>, closing: Bytes, report: Report
   )
     requires delims != []
   {
     var inputs := InputsOf(raw.operands);
     var end: RawByte := if raw.zeroTerminated then '\0' else '\n';
     exists results: seq<IOResult<Bytes>>, shared: seq<Bytes>, lines: seq<seq<Bytes>> ::
-      InOperandOrder(inputs, files, stdins, results) &&
-      LinesOf(Concat(Texts(stdins)), end, shared) &&
+      InOperandOrder(inputs, onStdin, files, stdinReads, results) &&
+      LinesOf(Concat(DashTexts(inputs, results)), end, shared) &&
       |lines| == |inputs| &&
       (forall i: nat | i < |inputs| ::
-         if inputs[i].Stdin? then Share(shared, StdinBefore(inputs, i), |stdins|, lines[i])
+         if inputs[i].Stdin? then Share(shared, StdinBefore(inputs, i), multiset(inputs)[Stdin], lines[i])
          else LinesOf(C.ReadResultData(results[i]), end, lines[i])) &&
       MergedReport(inputs, results, lines, delims, end, closing, report)
   }
 
   // GNU opens all FILE operands before it reads anything, so it reads nothing if one of them cannot be opened.
+  // Beside "-", a FILE that names the stream of standard input takes from it in operand order.
   ghost predicate ParallelRun(
-    raw: PasteCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, before: InputState,
+    raw: PasteCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    statuses: StatusTimeObservations, failures: NativeFailureRequest -> int, before: InputState,
     after: InputState, stdinFile: IOResult<StandardFile>, delims: seq<Bytes>, report: Report
   )
     requires delims != []
   {
     var inputs := InputsOf(raw.operands);
     var files := FileInputs(inputs);
-    exists opens: seq<IOResult<Bytes>>, atStdin: InputState ::
-      |opens| <= |files| && InputsRead(files[..|opens|], fs, streams, before, atStdin, opens) &&
+    exists onStdin: seq<bool>, opens: seq<IOResult<Bytes>>, afterOpens: InputState ::
+      |opens| <= |files| && |onStdin| == |opens| &&
+      (forall k: nat | k < |opens| ::
+         if Stdin in inputs then NamesStdinStream(statuses, failures, fs, stdinFile, files[k], onStdin[k])
+         else !onStdin[k]) &&
+      FilesOpened(files[..|opens|], onStdin, fs, streams, before, afterOpens, opens) &&
       (forall k: nat | k + 1 < |opens| :: !OpenError(opens[k])) &&
       if |opens| > 0 && OpenError(opens[|opens| - 1]) then
         after.bytes == before.bytes &&
@@ -332,10 +388,12 @@ module PasteSpec {
         if files != [] && Stdin in inputs && Closed(stdinFile) then
           after.bytes == before.bytes && report == Rejected(ClosedStdinText, 1)
         else
-          exists stdins: seq<IOResult<Bytes>>, read: InputState ::
-            InputsRead(seq(multiset(inputs)[Stdin], _ => Stdin), fs, streams, atStdin, read, stdins) &&
+          exists stdinReads: seq<IOResult<Bytes>>, read: InputState ::
+            InputsRead(
+              seq(multiset(inputs)[Stdin] + multiset(onStdin)[true], _ => Stdin), fs, streams, afterOpens, read,
+              stdinReads) &&
             after.bytes == read.bytes &&
-            Merged(raw, opens, stdins, delims, ClosingText(inputs, stdinFile), report)
+            Merged(raw, onStdin, opens, stdinReads, delims, ClosingText(inputs, stdinFile), report)
   }
 
   // -s reads one operand after another.
@@ -372,8 +430,8 @@ module PasteSpec {
             SerialRun(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), stdinFile,
                       delims, report)
           else
-            ParallelRun(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), stdinFile,
-                        delims, report)
+            ParallelRun(raw, old(io.fs()), old(io.trustedStreams()), io.statusObservations(),
+                        old(io.trustedNativeFailures()), old(io.stdin()), io.stdin(), stdinFile, delims, report)
     else
       io.stdin().bytes == old(io.stdin()).bytes &&
       report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)

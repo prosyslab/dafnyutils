@@ -448,6 +448,24 @@ def test_stdin_position_after_run_matches_coreutils(tmp_path: Path, args: list[s
     assert seen[0] == seen[1]
 
 
+# Beside "-", another name of the standard input pipe takes from it in operand order.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-", "/dev/stdin"],
+        ["/dev/stdin", "-"],
+        ["-", "f", "/dev/fd/0", "-"],
+        ["-", "-", "/proc/self/fd/0"],
+        ["-d", ",", "-", "/dev/stdin", "f"],
+        ["-s", "-", "/dev/stdin"],
+    ],
+)
+def test_stdin_pipe_under_two_names_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Adds operands that name the pipe of standard input.
+    paste_files(tmp_path)
+    assert_paste_parity(args, tmp_path, input_data=b"a\nb\n")
+
+
 # A closed standard input gives one error for each "-" and one for closing it.
 @pytest.mark.parametrize(
     "args",
