@@ -88,7 +88,7 @@ The `realpath` command without options, operates like
 Implemented: `-n`, `-q`, `-s`, `-v`, `-z`, their long forms, `--help`, `--version` and the effect of
 `POSIXLY_CORRECT`.
 
-Not implemented: the canonicalize modes. A command line that uses one of them, without an earlier error
+Not implemented: the canonicalize modes. A command line that uses one of them, without a parse error
 and without `--help` or `--version`, fails with a message that names the option:
 
 - `-f`, `--canonicalize`
