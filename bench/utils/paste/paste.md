@@ -125,10 +125,18 @@ Differences from GNU:
 
 - When an operand cannot be opened in parallel mode, the FILE operands before it have been read, where GNU
   has only opened them. This matters only for a pipe or a FIFO that is named as an operand: its data is gone.
+- In parallel mode GNU opens all FILE operands before it reads and then takes a line of each in turn; the utility
+  reads each operand to its end before it opens the next one. So it can wait for ever where GNU finishes: for a
+  FIFO with two names among the FILE operands, as with `p p`, where the second open waits for another writer; and
+  for FIFOs or pipes that one writer feeds, if it waits for a later one to be opened or read before it closes an
+  earlier one, as a writer that opens `p` and `q` before it writes to them. If `-` is an operand too and the FIFO
+  is standard input, its names are only opened; then the utility waits only if the writer has closed the FIFO
+  before that open, which GNU makes sooner after its start.
 - A pipe or a terminal that is standard input and has two names among the operands, as with `- /dev/stdin`: in
   parallel mode GNU reads it under each name when that name needs a line, and one read takes what is there, at
   most 4096 bytes of a pipe or one line of a terminal. The utility gives each name, in operand order,
-  everything up to the next end of file. The output is the same when the first read of GNU takes all the data.
+  everything up to the next end of file. The output is the same when the first read of GNU takes all the data,
+  except that a FIFO without `-` among the operands makes the utility wait, as the item above says.
 - A terminal that is standard input is recognized by its device and inode numbers. `/dev/tty` has its own, so
   in parallel mode it is read like any other FILE, before standard input and not in operand order.
 - With several `-` operands on a terminal that delivers more lines after an end of file, GNU drops only the
