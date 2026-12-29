@@ -857,9 +857,7 @@ supplied as shared verified support. Implement any needed sequence algorithms
 and prove their properties in the utility's editable Core and Proof sources.
 Utility-specific path algorithms and their connecting proofs are task-local
 in `cp`, `mv`, `rm` and `rmdir`. Their mathematical relations remain fixed
-specifications; runtime helpers are candidate proof targets. Cp's decoder has
-a separate fixed CLI trim routine so it does not make the runtime PathCore
-file immutable.
+specifications; runtime helpers are candidate proof targets.
 
 ## Trust limits and API changes
 
