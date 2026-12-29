@@ -8,7 +8,6 @@ include "../../../core/StringEscaping.dfy"
 module SeqSpec {
   import BenchIO
   import CliText
-  import CliTypes
   import Decimal
   import Quote = StringEscaping
   import Utf8 = Utf8Semantics

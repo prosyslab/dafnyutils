@@ -145,8 +145,9 @@ Not implemented:
   reported as an unsupported operand. An infinite `LAST` needs a run that does not end.
 - GNU's floating point. seq computes with exact decimals; GNU computes with 80-bit floating point, except
   when it counts non-negative integers digit by digit. So the two can differ when a number of the run needs
-  more than 18 digits; GNU can print `-0.0` for a term that is zero after negative terms
-  (`seq -2.7 0.9 0.5`); and it rejects or rounds to zero numbers outside the range of its type, such as
-  `1e-4940`, or a number of thousands of digits.
+  more than 18 digits; GNU can print `-0.0` for a term that is zero, when it computes the term with a
+  rounding error (`seq -2.7 0.9 0.5`, `seq 0.9 -0.1 0`); it rejects numbers that are too large for its type,
+  such as `2e4932`; and it rounds to zero numbers that are too small for it, such as one written with 5000
+  zeros after the decimal point before its first other digit.
 - Output as it is produced: seq builds the whole output before it writes it. A run with very many numbers needs
   memory in proportion to its output, and prints nothing until it is complete.
