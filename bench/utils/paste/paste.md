@@ -131,3 +131,6 @@ Differences from GNU:
   everything up to the next end of file. The output is the same when the first read of GNU takes all the data.
 - A terminal that is standard input is recognized by its device and inode numbers. `/dev/tty` has its own, so
   in parallel mode it is read like any other FILE, before standard input and not in operand order.
+- With several `-` operands on a terminal that delivers more lines after an end of file, GNU drops only the
+  `-` operand that saw the end and gives the later lines to the others. The utility joins the text of all its
+  reads and deals it out to all `-` operands again.
