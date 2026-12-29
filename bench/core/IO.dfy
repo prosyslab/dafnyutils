@@ -24,7 +24,7 @@ module BenchIO {
     reveals CLocaleErrnoTextResult, QuoteafPathResult, QuoteArgumentResult
     provides IO.securityRegion, IO.security
     provides IO.umaskRegion, IO.umask
-    provides IO.fsRegion, IO.fs, IO.namespaceVersion
+    provides IO.fsRegion, IO.fs, IO.namespaceHistory
     provides IO.propsRegion, IO.props
     provides IO.cwd
     provides IO.envRegion, IO.env, IO.environ
@@ -84,10 +84,9 @@ module BenchIO {
   // The representation and its named constructor are not exported.
   class FsRegion {
     ghost var value: FileSystem
-    // Numbers the states of the directory entries, including those that `value`
-    // does not show, such as the entries of an unreachable directory. A call
-    // that modifies this region may change it unless its contract says otherwise.
-    ghost var namespaceVersion: nat
+    // The value after each call that may have added, removed or renamed a
+    // directory entry, in call order.
+    ghost var namespaceHistory: seq<InodeFileSystemData>
 
     ghost constructor Init(initial: FileSystem)
       ensures value == initial
@@ -353,9 +352,9 @@ module BenchIO {
       ensures context.ordinal == directoryOrdinal()
       ensures context.capabilities == directoryCapabilities()
       ensures context.legacyHandles == dirHandles() && context.legacyOrigins == directoryOrigins()
-      ensures context.namespaceVersion == namespaceVersion()
+      ensures context.namespaceHistory == namespaceHistory()
     {
-      C.DirectoryResourcesContextViewFields(fs(),dirHandlesRegion.resources).(namespaceVersion := namespaceVersion())
+      C.DirectoryResourcesContextViewFields(fs(),dirHandlesRegion.resources).(namespaceHistory := namespaceHistory())
     }
 
     ghost function directoryState(): (state: C.ValidDirectoryState)
@@ -409,12 +408,11 @@ module BenchIO {
       fsRegion.value
     }
 
-    // A live directory stream reads exact entries only while this stays what it
-    // was when the stream was opened.
-    ghost function namespaceVersion(): nat
+    // A live directory stream relates its entries to these states since its open.
+    ghost function namespaceHistory(): seq<InodeFileSystemData>
       reads fsRegion
     {
-      fsRegion.namespaceVersion
+      fsRegion.namespaceHistory
     }
 
     ghost function props(): map<string, string>
@@ -820,10 +818,12 @@ module BenchIO {
     // Attempts to create an empty file at the given path.
     method {:extern "NativeCreateFile"} {:axiom} NativeCreateFile(path: Path) returns (ok: bool, err: int)
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.CreateFileSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, ok, err)
 
     method CreateFile(path: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.CreateFileSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeCreateFile(path);
@@ -842,6 +842,7 @@ module BenchIO {
       returns (ok: bool, err: int, committed: nat, stage: FileWriteStage)
       requires (createMode & (511 as bv32)) == createMode
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.WriteFileSpec(
                 old(fs()),
                 old(umask()),
@@ -860,6 +861,7 @@ module BenchIO {
     method WriteFile(path: Path, data: Bytes, createMode: bv32 := CREATE_FILE_MODE) returns (result: IOResult<WriteReceipt>)
       requires (createMode & (511 as bv32)) == createMode
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.WriteFileSpec(
                 old(fs()),
                 old(umask()),
@@ -894,6 +896,7 @@ module BenchIO {
     method {:extern "NativeAppendFile"} {:axiom} NativeAppendFile(path: Path, data: Bytes)
       returns (ok: bool, err: int, committed: nat, stage: FileWriteStage)
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.AppendFileSpec(
                 old(fs()), old(umask()), old(now()), old(credentials()),
                 old(trustedFilesystem()), fs(), path, data, ok, err, committed, stage
@@ -901,6 +904,7 @@ module BenchIO {
 
     method AppendFile(path: Path, data: Bytes) returns (result: IOResult<WriteReceipt>)
       modifies fsRegion
+      ensures namespaceHistory() == old(namespaceHistory()) + [fs()]
       ensures C.AppendFileSpec(
                 old(fs()), old(umask()), old(now()), old(credentials()),
                 old(trustedFilesystem()), fs(), path, data, result.Ok?, C.ResultErrno(result), C.WriteResultCommitted(result), C.WriteResultStage(result)
@@ -924,12 +928,12 @@ module BenchIO {
     // Attempts to create a symbolic link at path with the given raw target.
     method {:extern "NativeCreateSymlink"} {:axiom} NativeCreateSymlink(path: Path, target: Path) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.CreateSymlinkSpec(old(fs()), old(now()), old(credentials()), old(trustedNativeFailures()), fs(), path, target, ok, err)
 
     method CreateSymlink(path: Path, target: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.CreateSymlinkSpec(old(fs()), old(now()), old(credentials()), old(trustedNativeFailures()), fs(), path, target, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeCreateSymlink(path, target);
@@ -946,12 +950,12 @@ module BenchIO {
     // Attempts to delete a non-directory filesystem entry without following a terminal symlink.
     method {:extern "NativeDeletePath"} {:axiom} NativeDeletePath(path: Path) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.DeletePathSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), path, ok, err)
 
     method DeletePath(path: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.DeletePathSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), path, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeDeletePath(path);
@@ -969,7 +973,7 @@ module BenchIO {
     method {:extern "NativeCreateDirectory"} {:axiom} NativeCreateDirectory(path: Path, mode: bv32)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.CreateDirectorySpec(
                 old(fs()),
                 old(now()),
@@ -984,7 +988,7 @@ module BenchIO {
 
     method CreateDirectory(path: Path, mode: bv32) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.CreateDirectorySpec(
                 old(fs()),
                 old(now()),
@@ -1012,12 +1016,12 @@ module BenchIO {
     method {:extern "NativeRemoveDirectory"} {:axiom} NativeRemoveDirectory(path: Path)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.RemoveDirectorySpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, ok, err)
 
     method RemoveDirectory(path: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.RemoveDirectorySpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeRemoveDirectory(path);
@@ -1035,7 +1039,7 @@ module BenchIO {
     method {:extern "NativeCreateHardLink"} {:axiom} NativeCreateHardLink(source: Path, target: Path, followSource: bool)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.CreateHardLinkSpec(
                 old(fs()),
                 old(now()),
@@ -1049,7 +1053,7 @@ module BenchIO {
 
     method CreateHardLink(source: Path, target: Path, followSource: bool := false) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.CreateHardLinkSpec(
                 old(fs()),
                 old(now()),
@@ -1076,12 +1080,12 @@ module BenchIO {
     method {:extern "NativeUnlinkPath"} {:axiom} NativeUnlinkPath(path: Path)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.UnlinkPathSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, ok, err)
 
     method UnlinkPath(path: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.UnlinkPathSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeUnlinkPath(path);
@@ -1099,12 +1103,12 @@ module BenchIO {
     method {:extern "NativeTruncateFile"} {:axiom} NativeTruncateFile(path: Path, size: nat)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.TruncateFileSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, size, ok, err)
 
     method TruncateFile(path: Path, size: nat) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.TruncateFileSpec(old(fs()), old(now()), old(trustedFilesystem()), fs(), path, size, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeTruncateFile(path, size);
@@ -1127,7 +1131,7 @@ module BenchIO {
       minor: nat
     ) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.CreateSpecialNodeSpec(
                 old(fs()),
                 old(now()),
@@ -1151,7 +1155,7 @@ module BenchIO {
       minor: nat
     ) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.CreateSpecialNodeSpec(
                 old(fs()),
                 old(now()),
@@ -1199,7 +1203,7 @@ module BenchIO {
     method {:extern "NativeSetFileTimesNow"} {:axiom} NativeSetFileTimesNow(path: Path, followSymlink: bool)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileTimesNowSpec(
                 old(fs()),
                 old(now()),
@@ -1213,7 +1217,7 @@ module BenchIO {
 
     method SetFileTimesNow(path: Path, followSymlink: bool) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileTimesNowSpec(
                 old(fs()),
                 old(now()),
@@ -1240,7 +1244,7 @@ module BenchIO {
     method {:extern "NativeSetFileAccessTimeNow"} {:axiom} NativeSetFileAccessTimeNow(path: Path, followSymlink: bool)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileAccessTimeNowSpec(
                 old(fs()),
                 old(now()),
@@ -1254,7 +1258,7 @@ module BenchIO {
 
     method SetFileAccessTimeNow(path: Path, followSymlink: bool) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileAccessTimeNowSpec(
                 old(fs()),
                 old(now()),
@@ -1281,7 +1285,7 @@ module BenchIO {
     method {:extern "NativeSetFileModificationTimeNow"} {:axiom} NativeSetFileModificationTimeNow(path: Path, followSymlink: bool)
       returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileModificationTimeNowSpec(
                 old(fs()),
                 old(now()),
@@ -1295,7 +1299,7 @@ module BenchIO {
 
     method SetFileModificationTimeNow(path: Path, followSymlink: bool) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileModificationTimeNowSpec(
                 old(fs()),
                 old(now()),
@@ -1345,7 +1349,7 @@ module BenchIO {
       mtimeNsec: int
     ) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileTimesSpec(
                 old(fs()),
                 old(now()),
@@ -1370,7 +1374,7 @@ module BenchIO {
       mtimeNsec: int
     ) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileTimesSpec(
                 old(fs()),
                 old(now()),
@@ -1739,12 +1743,12 @@ module BenchIO {
 
     method {:extern "NativeSetFileMode"} {:axiom} NativeSetFileMode(path: Path, followSymlink: bool, mode: bv32) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileModeSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), path, followSymlink, mode, ok, err)
 
     method SetFileMode(path: Path, followSymlink: bool, mode: bv32) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory())
       ensures C.SetFileModeSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), path, followSymlink, mode, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeSetFileMode(path, followSymlink, mode);
@@ -1975,12 +1979,12 @@ module BenchIO {
     // Renames a filesystem entry, moving directory subtrees as a unit.
     method {:extern "NativeRenamePath"} {:axiom} NativeRenamePath(source: Path, target: Path) returns (ok: bool, err: int)
       modifies fsRegion
-      ensures !ok ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if ok then [fs()] else [])
       ensures C.RenamePathSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), source, target, ok, err)
 
     method RenamePath(source: Path, target: Path) returns (result: IOResult<Unit>)
       modifies fsRegion
-      ensures !result.Ok? ==> namespaceVersion() == old(namespaceVersion())
+      ensures namespaceHistory() == old(namespaceHistory()) + (if result.Ok? then [fs()] else [])
       ensures C.RenamePathSpec(old(fs()), old(now()), old(trustedNativeFailures()), fs(), source, target, result.Ok?, C.ResultErrno(result))
     {
       var ok, err := NativeRenamePath(source, target);
@@ -2045,21 +2049,21 @@ module BenchIO {
     }
 
     method {:extern "NativeOpenParentDirectory"} {:axiom} NativeOpenParentDirectory() returns (response: DirectoryResponse)
-      requires C.DirectoryRequestFields(DirectoryRequest(DirectoryOpenParent,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),0,0,"",statusCursor(),dirHandles().Keys,namespaceVersion()))
+      requires C.DirectoryRequestFields(DirectoryRequest(DirectoryOpenParent,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),0,0,"",statusCursor(),dirHandles().Keys,namespaceHistory()))
       modifies directoryStateRegion
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
-      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion())), old(directoryObservations()), response, directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
+      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory())), old(directoryObservations()), response, directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
 
     method OpenParentDirectory() returns (result: IOResult<int>)
       modifies directoryStateRegion
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
-      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion())), old(directoryObservations()), old(directoryObservations())(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion()))), directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
-      ensures result == C.DirectoryHandleResultFields(old(directoryObservations())(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion()))))
+      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory())), old(directoryObservations()), old(directoryObservations())(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory()))), directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
+      ensures result == C.DirectoryHandleResultFields(old(directoryObservations())(DirectoryRequest(DirectoryOpenParent,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),0,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory()))))
       ensures result.Ok? <==> C.ResultErrno(result) == 0
     {
-      C.DirectoryStateAdmitsRequest(directoryStateRegion.resources.live,fs(),DirectoryOpenParent,0,0,"",statusCursor(),dirHandles().Keys,namespaceVersion());
+      C.DirectoryStateAdmitsRequest(directoryStateRegion.resources.live,fs(),DirectoryOpenParent,0,0,"",statusCursor(),dirHandles().Keys,namespaceHistory());
       var response := NativeOpenParentDirectory();
       if response.err == 0 {
         result := Result.Ok(response.handle);
@@ -2100,7 +2104,7 @@ module BenchIO {
       requires exists handle | handle in directoryCapabilities() :: directoryCapabilities()[handle].descriptor == [fd]
       requires C.DirectoryRequestFields(DirectoryRequest(DirectoryFchdir,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),0,fd,"",statusCursor(),dirHandles().Keys))
       modifies directoryStateRegion, fsRegion
-      ensures cwdContext().namespaceVersion == old(cwdContext()).namespaceVersion
+      ensures cwdContext().namespaceHistory == old(cwdContext()).namespaceHistory
       ensures directoryTopology() == old(directoryTopology())
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
@@ -2112,7 +2116,7 @@ module BenchIO {
                                                              directoryCapabilities(),DirectoryFchdir,0,fd)
       requires exists handle | handle in directoryCapabilities() :: directoryCapabilities()[handle].descriptor == [fd]
       modifies directoryStateRegion, fsRegion
-      ensures cwdContext().namespaceVersion == old(cwdContext()).namespaceVersion
+      ensures cwdContext().namespaceHistory == old(cwdContext()).namespaceHistory
       ensures directoryTopology() == old(directoryTopology())
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
@@ -2138,7 +2142,7 @@ module BenchIO {
     method {:extern "NativeChdirParent"} {:axiom} NativeChdirParent() returns (response: DirectoryResponse)
       requires C.DirectoryRequestFields(DirectoryRequest(DirectoryChdirParent,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),0,0,"",statusCursor(),dirHandles().Keys))
       modifies directoryStateRegion, fsRegion
-      ensures cwdContext().namespaceVersion == old(cwdContext()).namespaceVersion
+      ensures cwdContext().namespaceHistory == old(cwdContext()).namespaceHistory
       ensures directoryTopology() == old(directoryTopology())
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
@@ -2147,7 +2151,7 @@ module BenchIO {
 
     method ChdirParent() returns (result: IOResult<Unit>)
       modifies directoryStateRegion, fsRegion
-      ensures cwdContext().namespaceVersion == old(cwdContext()).namespaceVersion
+      ensures cwdContext().namespaceHistory == old(cwdContext()).namespaceHistory
       ensures directoryTopology() == old(directoryTopology())
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
@@ -2204,11 +2208,11 @@ module BenchIO {
     method {:extern "NativeReadDirectoryCapability"} {:axiom} NativeReadDirectoryCapability(handle: int) returns (response: DirectoryResponse)
       requires C.DirectoryOperationCapabilitiesCurrentFields(directoryTopology(),
                                                              directoryCapabilities(),DirectoryReadNext,handle,0)
-      requires C.DirectoryRequestFields(DirectoryRequest(DirectoryReadNext,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),handle,0,"",statusCursor(),dirHandles().Keys,namespaceVersion()))
+      requires C.DirectoryRequestFields(DirectoryRequest(DirectoryReadNext,directoryOrdinal(),fs(),directoryTopology(),directoryPosition(),directoryCapabilities(),handle,0,"",statusCursor(),dirHandles().Keys,namespaceHistory()))
       modifies directoryStateRegion
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
-      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion())), old(directoryObservations()), response, directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
+      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory())), old(directoryObservations()), response, directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
 
     method ReadDirectoryCapability(handle: int) returns (result: IOResult<DirectoryRead>)
       requires C.DirectoryOperationCapabilitiesCurrentFields(directoryTopology(),
@@ -2216,15 +2220,15 @@ module BenchIO {
       modifies directoryStateRegion
       ensures dirHandles() == old(dirHandles()) && directoryOrigins() == old(directoryOrigins())
       ensures directoryModel() == old(directoryModel())
-      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion())), old(directoryObservations()), old(directoryObservations())(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion()))), directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
-      ensures result == C.DirectoryReadResultFields(old(directoryObservations())(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceVersion()))))
+      ensures C.DirectoryOperationSpec(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory())), old(directoryObservations()), old(directoryObservations())(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory()))), directoryPosition(),directoryCapabilities(),directoryOrdinal(),statusCursor())
+      ensures result == C.DirectoryReadResultFields(old(directoryObservations())(DirectoryRequest(DirectoryReadNext,old(directoryOrdinal()),old(fs()),old(directoryTopology()),old(directoryPosition()),old(directoryCapabilities()),handle,0,"",old(statusCursor()),old(dirHandles()).Keys,old(namespaceHistory()))))
       ensures result.Ok? <==> C.ResultErrno(result) == 0
       ensures C.ContextOperationSpec(old(fs()),old(cwdContext()),old(directoryObservations()),
                                      DirectoryReadNext,handle,0,"",old(statusCursor()),statusCursor(),
                                      old(directoryObservations())(C.DirectoryRequestForContextFields(old(fs()),old(cwdContext()),
                                                                                                      DirectoryReadNext,handle,0,"",old(statusCursor()))),cwdContext())
     {
-      C.DirectoryStateAdmitsRequest(directoryStateRegion.resources.live,fs(),DirectoryReadNext,handle,0,"",statusCursor(),dirHandles().Keys,namespaceVersion());
+      C.DirectoryStateAdmitsRequest(directoryStateRegion.resources.live,fs(),DirectoryReadNext,handle,0,"",statusCursor(),dirHandles().Keys,namespaceHistory());
       var response := NativeReadDirectoryCapability(handle);
       if response.err == 0 {
         result := Result.Ok(response.read);

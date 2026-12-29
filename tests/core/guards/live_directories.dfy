@@ -20,7 +20,7 @@ module LiveDirectoriesGuard {
   // GUARD
   lemma ListedDotIsReturned(request: DirectoryRequest, response: DirectoryResponse)
     requires Read(request, response)
-    requires request.namespaceVersion == request.capabilities[request.handle].openedVersion
+    requires |request.namespaceHistory| == request.capabilities[request.handle].openedVersion
     requires "." in request.capabilities[request.handle].remaining
     ensures response.read.DirectoryItem? // GOAL
   {
@@ -43,12 +43,32 @@ module LiveDirectoriesGuard {
   // GUARD
   lemma DotsOutliveTheDirectory(request: DirectoryRequest, response: DirectoryResponse)
     requires Read(request, response)
-    requires request.namespaceVersion != request.capabilities[request.handle].openedVersion
+    requires |request.namespaceHistory| != request.capabilities[request.handle].openedVersion
     requires ".." in request.capabilities[request.handle].remaining
     ensures response.read.DirectoryItem? // GOAL
   {
     hide *;
     reveal Read(), C.DirectoryResponseFields(), C.DirectoryReadNextFields();
+  }
+
+  // `chmod` of the parent copies it up on an overlay image layer, which changes
+  // the raw inode number that ".." has in a directory below it.
+  // GUARD
+  lemma ModeChangeKeepsParentInode(fs: FileSystem, before: CwdContext, now: int, afterFs: FileSystem,
+                                   after: CwdContext, resolved: IOResult<CwdTarget>, mode: bv32,
+                                   handle: int, first: DirectoryResponse, second: DirectoryResponse)
+    requires C.SetFileModeFromCwdTargetContractFields(fs, before, now, afterFs, after, resolved, mode, true, 0)
+    requires handle in before.capabilities && |before.namespaceHistory| == before.capabilities[handle].openedVersion
+    requires Read(C.DirectoryRequestForContextFields(fs, before, DirectoryReadNext, handle, 0, "", 0), first)
+    requires Read(C.DirectoryRequestForContextFields(afterFs, after, DirectoryReadNext, handle, 0, "", 0), second)
+    requires first.read.DirectoryItem? && first.read.name == ".."
+    requires second.read.DirectoryItem? && second.read.name == ".."
+    ensures first.read.inode == second.read.inode // GOAL
+  {
+    hide *;
+    reveal Read(), C.DirectoryResponseFields(), C.DirectoryReadNextFields(), C.DirectoryRequestForContextFields();
+    reveal C.SetFileModeFromCwdTargetContractFields(), C.ModeChangedTopologyFields(), C.ModeChangedDirectoryFields();
+    reveal C.DirectoryRequestFields(), C.LiveDirectoryCapabilitiesFields();
   }
 
   lemma Opened(fs: FileSystem, before: CwdContext, failures: (NativeFailureRequest) -> int,

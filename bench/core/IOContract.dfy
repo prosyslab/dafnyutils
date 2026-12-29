@@ -86,7 +86,7 @@ module IOContract {
     reveals CwdStatusObservationPathFields, AtDirContextStatusObservationPathFields, CwdResolvedModeCanSucceedFields
     reveals CwdResolvedOpenFailureErrFields, GetFileStatusAtCwdStructureContractFields, GetFileStatusAtDirContextStructureContractFields, SetFileModeFromCwdTargetContractFields, CwdOpenedTopologyFields
     reveals CwdOpenedPositionFields, OpenDirFromCwdTargetContractFields, GetOpenDirectoryCapabilityResultFields, DirectoryRequestForContextFields, ContextOperationSpec
-    reveals DirectoryReadNextFields, DirectoryResourcesContextViewFields, DirectoryResourcesAdvanceFields, DirectoryResourcesOpenedFields, DirectoryResourcesModeFields, CwdContextFields
+    reveals FsHasEntryFields, DirectoryEntryKeptFields, DirectoryNameSeenFields, DirectoryReadNextFields, DirectoryResourcesContextViewFields, DirectoryResourcesAdvanceFields, DirectoryResourcesOpenedFields, DirectoryResourcesModeFields, CwdContextFields
     reveals CwdTargetFields, CwdTargetRecordFields, CwdTargetNamedPathFields, CwdNamedResultFields, ResolveLiveDirectorySegmentsFields
     reveals ResolvePathAtCwdForMetadataFields, GetFileStatusFromCwdContextResultFields, ReadLinkFromCwdContextResultFields
     provides BuiltSegmentsFields, CanonicalPathFields, CwdModeContextValidityFields, DirectoryStateAdmitsRequest
@@ -4991,9 +4991,6 @@ module IOContract {
        node.status.kind == DirectoryKind && node.parent in topology.nodes &&
        (position != topology.root ==> topology.nodes[node.parent].depth < node.depth) &&
        (node.selfRawInode != 0 ==> node.selfRawInode == node.status.hostKey.inode) &&
-       (!node.parentMountBoundary && node.parentRawInode != 0 &&
-        node.status.hostKey.device == topology.nodes[node.parent].status.hostKey.device ==>
-          node.parentRawInode == topology.nodes[node.parent].status.hostKey.inode) &&
        LiveRecordStatusFields(topology.objects, node.status) &&
        topology.objects[node.status.hostKey].node.Directory? &&
        |node.pathname| <= 1 &&
@@ -5105,12 +5102,46 @@ module IOContract {
     (if request.fs.cwd == "" then [] else [request.fs.cwd])
   }
 
-  // The answer of one successful read. It is exact while the number of the entry
-  // states is the one of the open.
-  opaque ghost predicate DirectoryReadNextFields(namespaceVersion: nat, read: DirectoryRead,
+  // In `fs`, the directory object `directory` has the entry `name` for the object `child`.
+  ghost predicate FsHasEntryFields(fs: InodeFileSystemData, directory: HostInodeKey, name: string,
+                                   child: HostInodeKey)
+  {
+    ValidInodeFileSystemData(fs) &&
+    exists path: Path ::
+      FsContainsPath(fs,path) && fs.inodes[FsIdAt(fs,path)].hostKey == directory &&
+      FsContainsPath(fs,AppendPath(path,name)) && fs.inodes[FsIdAt(fs,AppendPath(path,name))].hostKey == child
+  }
+
+  // `name` was listed at the open and has named the same object after every call
+  // since then that could have changed an entry.
+  ghost predicate DirectoryEntryKeptFields(history: seq<InodeFileSystemData>,
+                                           capability: DirectoryCapabilityState, name: string)
+  {
+    capability.position in capability.anchorTopology.nodes &&
+    var atOpen := capability.anchorTopology.nodes[capability.position];
+    name in atOpen.entries &&
+    forall version | capability.openedVersion <= version < |history| ::
+      FsHasEntryFields(history[version],atOpen.status.hostKey,name,atOpen.entries[name].status.hostKey)
+  }
+
+  // The directory has had the name at some time since the open.
+  ghost predicate DirectoryNameSeenFields(history: seq<InodeFileSystemData>,
+                                          capability: DirectoryCapabilityState, name: string)
+  {
+    capability.position in capability.anchorTopology.nodes &&
+    var atOpen := capability.anchorTopology.nodes[capability.position];
+    name in atOpen.entries ||
+    exists version, child: HostInodeKey | capability.openedVersion <= version < |history| ::
+      FsHasEntryFields(history[version],atOpen.status.hostKey,name,child)
+  }
+
+  // The answer of one successful read. The raw inode number of ".." is free:
+  // on an overlay image layer it changes when the parent is copied up, for
+  // example by chmod.
+  opaque ghost predicate DirectoryReadNextFields(history: seq<InodeFileSystemData>, read: DirectoryRead,
                                                  capability: DirectoryCapabilityState, node: LiveDirectoryNode)
   {
-    if namespaceVersion == capability.openedVersion then
+    if |history| == capability.openedVersion then
       // No entry has been added, removed or renamed since the open. A
       // directory without a name and without entries may have been removed
       // before the open; its stream then ends at once, dots included.
@@ -5121,24 +5152,30 @@ module IOContract {
          capability.includeDots && read.kind == DirectoryDirentKind &&
          read.inode == node.selfRawInode
        else if read.name == ".." then
-         capability.includeDots && read.kind == DirectoryDirentKind &&
-         read.inode == node.parentRawInode
+         capability.includeDots && read.kind == DirectoryDirentKind && 0 <= read.inode
        else read.name in node.entries &&
             var entry := node.entries[read.name];
             read.kind == entry.kind && read.inode == entry.rawInode)
     else
-    // POSIX leaves open whether an entry that was added or removed after
-    // the open is reported, so nothing relates the names to `remaining`.
-    // A directory that still has a name reports its dots before the end.
+    // An entry that has kept its name and object since the open is returned
+    // once, before the end. POSIX leaves open whether one that was added,
+    // removed or renamed is reported. A directory that still has a name
+    // reports its dots before the end.
     if read.DirectoryEnd? then
-      node.pathname == [] || capability.remaining !! {".", ".."}
+      (node.pathname == [] || capability.remaining !! {".", ".."}) &&
+      forall name | name in capability.remaining :: !DirectoryEntryKeptFields(history,capability,name)
     else
       0 <= read.inode &&
       if read.name == "." || read.name == ".." then
         capability.includeDots && read.name in capability.remaining &&
         read.kind == DirectoryDirentKind &&
         (read.name == "." ==> read.inode == node.selfRawInode)
-      else InodeChildNameValid(read.name)
+      else
+        InodeChildNameValid(read.name) && DirectoryNameSeenFields(history,capability,read.name) &&
+        (DirectoryEntryKeptFields(history,capability,read.name) ==>
+           read.name in capability.remaining &&
+           var entry := capability.anchorTopology.nodes[capability.position].entries[read.name];
+           read.kind == entry.kind && read.inode == entry.rawInode)
   }
 
   ghost predicate DirectoryResponseFields(request: DirectoryRequest, response: DirectoryResponse)
@@ -5172,7 +5209,7 @@ module IOContract {
              request.topology.nodes[request.capabilities[handle].position].status,response.status)
        case DirectoryReadNext =>
          request.handle in request.capabilities &&
-         DirectoryReadNextFields(request.namespaceVersion,response.read,request.capabilities[request.handle],
+         DirectoryReadNextFields(request.namespaceHistory,response.read,request.capabilities[request.handle],
                                  request.topology.nodes[request.capabilities[request.handle].position])
        case DirectoryEntryLstat =>
          request.name in request.topology.nodes[request.position].entries &&
@@ -5450,14 +5487,14 @@ module IOContract {
   lemma DirectoryStateAdmitsRequest(state: ValidDirectoryState, fs: FileSystem,
                                     operation: DirectoryOperation, handle: int, fd: int, name: string,
                                     statusOrdinal: nat, occupiedLegacyHandles: set<int> := {},
-                                    namespaceVersion: nat := 0)
+                                    namespaceHistory: seq<InodeFileSystemData> := [])
     requires occupiedLegacyHandles !! state.capabilities.Keys
     requires operation == DirectoryEntryLstat ==> InodeChildNameValid(name)
     requires DirectoryOperationCapabilitiesCurrentFields(state.model.views(fs),
                                                          state.capabilities,operation,handle,fd)
     ensures DirectoryRequestFields(DirectoryRequest(operation,state.ordinal,fs,
                                                     state.model.views(fs),state.position,state.capabilities,handle,fd,name,statusOrdinal,occupiedLegacyHandles,
-                                                    namespaceVersion))
+                                                    namespaceHistory))
   {
     reveal DirectoryStateFields(), DirectoryModelFields();
     reveal DirectoryRequestFields(), LiveDirectoryCapabilitiesFields();
@@ -5570,7 +5607,7 @@ module IOContract {
       var parent := request.topology.nodes[request.position].parent;
       request.capabilities[response.handle := DirectoryCapabilityState(
         parent,request.topology.nodes[parent].entries.Keys,[],request.fs,request.topology,
-        openedVersion := request.namespaceVersion)]
+        openedVersion := |request.namespaceHistory|)]
     else if request.operation == DirectoryGetDescriptor then
       request.capabilities[request.handle :=
       request.capabilities[request.handle].(descriptor := [response.fd])]
@@ -6466,9 +6503,6 @@ module IOContract {
               node.status.kind == DirectoryKind && node.parent in after.nodes &&
               (position != after.root ==> after.nodes[node.parent].depth < node.depth) &&
               (node.selfRawInode != 0 ==> node.selfRawInode == node.status.hostKey.inode) &&
-              (!node.parentMountBoundary && node.parentRawInode != 0 &&
-               node.status.hostKey.device == after.nodes[node.parent].status.hostKey.device ==>
-                 node.parentRawInode == after.nodes[node.parent].status.hostKey.inode) &&
               LiveRecordStatusFields(after.objects, node.status) &&
               after.objects[node.status.hostKey].node.Directory? &&
               |node.pathname| <= 1 &&
@@ -6708,7 +6742,7 @@ module IOContract {
           after == before.(topology := topology,ordinal := before.ordinal+1,
           capabilities := before.capabilities[handle :=
           DirectoryCapabilityState(position,DirectoryCapabilityNamesFields(topology,position,dots),
-                                   [],fs,topology,dots,before.namespaceVersion)]))
+                                   [],fs,topology,dots,|before.namespaceHistory|)]))
   }
 
   ghost function GetOpenDirectoryCapabilityResultFields(fs: FileSystem, context: CwdContext,
@@ -6728,10 +6762,10 @@ module IOContract {
                                                   statusOrdinal: nat): DirectoryRequest
   {
     // Only the answers of these two operations depend on the entry states.
-    var version := if operation == DirectoryReadNext || operation == DirectoryOpenParent
-                   then context.namespaceVersion else 0;
+    var history := if operation == DirectoryReadNext || operation == DirectoryOpenParent
+                   then context.namespaceHistory else [];
     DirectoryRequest(operation,context.ordinal,fs,context.topology,context.position,
-                     context.capabilities,handle,fd,name,statusOrdinal,context.legacyHandles.Keys,version)
+                     context.capabilities,handle,fd,name,statusOrdinal,context.legacyHandles.Keys,history)
   }
 
   ghost predicate ContextOperationSpec(fs: FileSystem, before: CwdContext,
@@ -6742,7 +6776,7 @@ module IOContract {
     DirectoryOperationSpec(DirectoryRequestForContextFields(fs,before,operation,handle,fd,name,beforeStatus),
                            observations,response,after.position,after.capabilities,after.ordinal,afterStatus) &&
     after.topology == before.topology && after.legacyHandles == before.legacyHandles &&
-    after.legacyOrigins == before.legacyOrigins && after.namespaceVersion == before.namespaceVersion
+    after.legacyOrigins == before.legacyOrigins && after.namespaceHistory == before.namespaceHistory
   }
 
   lemma CwdTargetRecordIsObservedFields(fs: FileSystem,context: CwdContext,target: CwdTarget)

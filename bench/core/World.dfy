@@ -1553,14 +1553,15 @@ module BenchWorld {
     ghost objects: map<HostInodeKey, InodeRecord>)
   // The position of the working directory in the live topology. Operations use it
   // for a directory without a name, and for descriptor-relative movement.
-  // `namespaceVersion` numbers the states of the directory entries: a call that
-  // may add, remove or rename an entry is free to change it.
+  // `namespaceHistory` holds, in call order, the file system after each call that
+  // may have added, removed or renamed a directory entry. Its element type has no
+  // validity constraint: a sequence of `FileSystem` costs the solver much more.
   datatype CwdContext = CwdContext(
     topology: LiveDirectoryTopology, position: DirectoryPosition,
     ordinal: nat, ghost capabilities: map<int,DirectoryCapabilityState> := map[],
     ghost legacyHandles: map<int,DirHandleState> := map[],
     ghost legacyOrigins: map<int,FileSystem> := map[],
-    ghost namespaceVersion: nat := 0)
+    ghost namespaceHistory: seq<InodeFileSystemData> := [])
   datatype CwdTarget =
     CwdNamedTarget(path: Path) |
     CwdDirectoryTarget(position: DirectoryPosition) |
@@ -1569,6 +1570,7 @@ module BenchWorld {
   // Each filesystem snapshot has its own additive live view. Namespace mutation
   // therefore does not require weakening or rewriting the old filesystem type.
   type LiveDirectoryViews = (FileSystem) -> LiveDirectoryTopology
+  // `openedVersion` is the length of the namespace history at the open.
   datatype DirectoryCapabilityState = DirectoryCapabilityState(
     position: DirectoryPosition, remaining: set<string>, descriptor: seq<int>,
     anchorFs: FileSystem, anchorTopology: LiveDirectoryTopology,
@@ -1582,7 +1584,7 @@ module BenchWorld {
     topology: LiveDirectoryTopology, position: DirectoryPosition,
     capabilities: map<int, DirectoryCapabilityState>, handle: int,
     fd: int, name: string, statusOrdinal: nat,
-    ghost occupiedLegacyHandles: set<int> := {}, ghost namespaceVersion: nat := 0)
+    ghost occupiedLegacyHandles: set<int> := {}, ghost namespaceHistory: seq<InodeFileSystemData> := [])
   datatype DirectoryResponse = DirectoryResponse(
     err: int, path: Path, status: FileStatus, handle: int, fd: int,
     read: DirectoryRead, ghost remainingAfterReadError: set<string>)

@@ -215,7 +215,7 @@ Direct access to `*Region` field is not allowed.
 | `env()`, `props()` | Environment, process properties |
 | `environ()` | Environment block in its order |
 | `cwdContext()` | Authenticated current directory context and operation ordinal |
-| `namespaceVersion()` | Number of the current directory entry states, read from `fsRegion` ([live reads](#live-capabilities-and-physical-cwd-recovery)) |
+| `namespaceHistory()` | File system after each call that may have changed a directory entry, read from `fsRegion` ([live reads](#live-capabilities-and-physical-cwd-recovery)) |
 | `directoryState()`, `directoryModel()` | Validated live state; FS-indexed model and immutable response provider |
 | `directoryTopology()`, `directoryPosition()` | Current full-record directory view and position token |
 | `directoryCapabilities()`, `directoryOrdinal()`, `directoryObservations()` | Owned live capabilities, next occurrence, immutable responses |
@@ -744,34 +744,42 @@ has a constructive initial resource witness.
 | `CloseDirectoryCapability(handle)` | `DirectoryClose`; consumes on both outcomes | `directoryStateRegion` |
 | `GetOpenDirectoryCapabilityStatus(handle)` | Exact live opened libc `statx` status, including a returned ENOSYS | `directoryStateRegion`, `statusObservationsRegion` |
 
-`ReadDirectoryCapability` is exact only while `io.namespaceVersion()` is what it
-was when the capability was opened. The number stands for the states of all
-directory entries, so a call that may add, remove or rename an entry is free to
-change it. Calls that change only a mode, a time, a size or the working
-directory keep it, and so do the failed calls of the single-step namespace
-methods (`CreateDirectory`, `RemoveDirectory`, `CreateHardLink`, `UnlinkPath`,
-`CreateSymlink`, `CreateSpecialNode`, `DeletePath` and `RenamePath`).
+`io.namespaceHistory()` holds the file system after each call that may have
+added, removed or renamed a directory entry, and `openedVersion` of a capability
+is its length at the open. Calls that change only a mode, a time, a size or the
+working directory keep it, and so do the failed calls of the single-step
+namespace methods (`CreateDirectory`, `RemoveDirectory`, `CreateHardLink`,
+`UnlinkPath`, `CreateSymlink`, `CreateSpecialNode`, `DeletePath` and
+`RenamePath`). `ReadDirectoryCapability` relates its answer to these states:
 
-- Unchanged: each name in `remaining` is returned once, with its kind and raw
-  inode, and `DirectoryEnd` comes when none is left. One exception: a directory
-  without a name and without entries may have been removed before the open. Its
-  stream may also end at once, with the dots still in `remaining`; `ls -a` in a
-  removed directory prints nothing.
-- Changed: POSIX leaves open whether an entry that was added or removed after the
-  open is reported. A read may return any valid name, whether or not it is in
-  `remaining`, with any kind and inode, and `DirectoryEnd` may come at any point.
-  Only the dots are still bounded: they are in `remaining` when returned, and a
-  directory that still has a name returns them before the end.
+- Unchanged (`|io.namespaceHistory()| == openedVersion`): each name in
+  `remaining` is returned once, with its kind and raw inode, and `DirectoryEnd`
+  comes when none is left. `..` comes with any inode number: on an overlay image
+  layer it changes when the parent is copied up, for example by `chmod`. One
+  exception: a directory without a name and without entries may have been removed
+  before the open. Its stream may also end at once, with the dots still in
+  `remaining`; `ls -a` in a removed directory prints nothing.
+- Changed: an entry that was listed at the open and has named the same object
+  after every later state (`C.DirectoryEntryKeptFields`) is still returned once,
+  with its kind and raw inode, and `DirectoryEnd` does not come before it. POSIX
+  leaves open whether a name that was added, removed or renamed is reported. A
+  read may return any name that the directory has had since the open
+  (`C.DirectoryNameSeenFields`), with any kind and inode and more than once, and
+  the end may come while such names are in `remaining`. The dots are bounded as
+  before: they are in `remaining` when returned, and a directory that still has a
+  name returns them before the end.
 
-After a change, `remaining` therefore neither lists the names to come nor bounds
-a loop. A loop over a directory keeps
-`io.namespaceVersion() == io.directoryCapabilities()[handle].openedVersion` in
+A loop that changes no entry keeps
+`|io.namespaceHistory()| == io.directoryCapabilities()[handle].openedVersion` in
 its invariant, and each method that modifies `fsRegion` inside the loop states
-that it keeps the number. Requests of `ReadDirectoryCapability` and
-`OpenParentDirectory` carry the number as their last argument. The number is one
-for all directories, so a change anywhere counts. The relation of a successful
-read is the opaque `C.DirectoryReadNextFields`: a proof that needs its facts
-reveals it together with `C.DirectoryResponseFields`.
+that it keeps the history. A change in another directory keeps every entry of
+the stream too, once the contract of the changing call shows that the later file
+system still has them (`C.FsHasEntryFields`). After a removal or rename in the
+directory itself, `remaining` no longer lists only names to come, and it does not
+bound a loop. Requests of `ReadDirectoryCapability` and `OpenParentDirectory` carry the history
+as their last argument. The relation of a successful read is the opaque
+`C.DirectoryReadNextFields`: a proof that needs its facts reveals it together
+with `C.DirectoryResponseFields`.
 
 The first nine operations use `DirectoryOperationSpec`; the context-form
 `ContextOperationSpec` binds the same request and full before/after context.
@@ -869,8 +877,9 @@ proof says nothing about a run that breaks one.
 5. No parent directory has a default ACL.
 6. A file in a lower layer of overlayfs has one name: changing a lower-layer hard
    link copies only that name up, which turns one file into two. Overlayfs also
-   keeps inode numbers across copy-up (its layers are on one file system, or it
-   uses `xino`).
+   keeps the inode number that `stat` reports across copy-up (its layers are on
+   one file system, or it uses `xino`). The raw `d_ino` of `..` is not kept, and
+   the read contract leaves it open.
 7. The kernel adds ` (deleted)` to the `/proc/self/fd` name of a removed
    directory and refuses to list it with `ENOENT`. The adapter uses the name, and
    the listing where there is no `/proc` or the name is too long for it, to tell
@@ -885,6 +894,10 @@ proof says nothing about a run that breaks one.
    directory only. No mount shows or covers a symbolic link.
 9. Command-line arguments and the environment are valid UTF-8. The .NET runtime
    replaces invalid bytes before the adapter sees them.
+10. A directory stream returns each entry that keeps its name and object from the
+    open to the end exactly once, and no name that the directory never had since
+    the open. This was observed on ext4, tmpfs and overlayfs while the directory
+    grew, shrank and was copied up in the middle of a stream.
 
 Reads of devices, FIFOs and terminals, the clock and access times are not
 assumptions: each call is its own observation.
