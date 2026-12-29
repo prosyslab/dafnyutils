@@ -1257,15 +1257,18 @@ module CpSpec {
     else !untouched
   }
 
-  // A relative name of the source leads to it only from the directory of the destination, unless the two
-  // cannot be compared.
+  // Whether a relative name of the source is right for the link: GNU takes it to be unless it can tell "." apart from
+  // the directory of the link. GNU still finds "." in a removed working directory, which the file model does not, so
+  // there every directory that is found is another one.
   ghost predicate InPlace(context: Observed, job: Job, fs: FileSystem, here: bool)
   {
     if Rooted(job.src) then here
     else
       exists dot: Lookup, parent: Lookup ::
         Looked(context, fs, ".", true, dot) && Looked(context, fs, DirName(job.dst), true, parent) &&
-        here == !(dot.Found? && parent.Found? && dot.status.hostKey != parent.status.hostKey)
+        here ==
+        !(parent.Found? &&
+            if dot.Found? then dot.status.hostKey != parent.status.hostKey else dot.err == Errno.ENOENT)
   }
 
   // -s: a symbolic link to the source. A relative name of the source is only right in the current directory.

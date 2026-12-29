@@ -1063,7 +1063,8 @@ module CpCore {
     if !S.Rooted(job.src) {
       var dot := Stat(".", true, io, context);
       var parent := Stat(S.DirName(job.dst), true, io, context);
-      here := !(dot.Found? && parent.Found? && dot.status.hostKey != parent.status.hostKey);
+      here := !(parent.Found? &&
+                if dot.Found? then dot.status.hostKey != parent.status.hostKey else dot.err == Errno.ENOENT);
     }
     assert S.InPlace(context, job, before, here);
     if !here {

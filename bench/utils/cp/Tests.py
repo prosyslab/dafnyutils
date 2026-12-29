@@ -5,6 +5,7 @@ import stat
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -474,6 +475,45 @@ def assert_tree_parity(
     assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
     assert snapshot(candidate_tree) == snapshot(reference_tree)
     return actual
+
+
+def enter_removed_directory(directory: Path) -> None:
+    """Start the child in a directory that no longer has a name."""
+    os.chdir(directory)
+    os.rmdir(directory)
+
+
+# A relative symbolic link from a removed working directory to another directory is refused.
+def test_symbolic_link_from_removed_directory(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: src/copy.c "can make relative symbolic links only in current directory".
+    (tmp_path / "source").write_bytes(b"x")
+    results = []
+    for run in ("reference", "candidate"):
+        (tmp_path / "gone").mkdir()
+        (tmp_path / run).mkdir()
+        args = ["-sv", "../source", f"../{run}/link"]
+        enter = partial(enter_removed_directory, tmp_path / "gone")
+        if run == "reference":
+            done = subprocess.run(
+                [UTILITY, *args],
+                executable=str(executables[0]),
+                env=parity_env(),
+                check=False,
+                capture_output=True,
+                preexec_fn=enter,
+                timeout=60,
+            )
+        else:
+            done = run_candidate(
+                executables[1], args, cwd=tmp_path, env=parity_env(), preexec_fn=enter
+            )
+        outputs = [output.replace(run.encode(), b"into") for output in (done.stdout, done.stderr)]
+        results.append((*outputs, done.returncode))
+        assert list((tmp_path / run).iterdir()) == []
+    assert results[1] == results[0]
+    assert results[0][2] == 1
 
 
 # The -v line of a new parent directory writes the names as UTF-8 without quotes.
