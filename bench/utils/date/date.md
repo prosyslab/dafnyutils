@@ -37,18 +37,30 @@ is not set. TZ Variable,, Specifying the Time Zone with
 
 ## Benchmark scope
 
-Implemented: `-r`/`--reference`, `-d`/`--date` through the trusted gnulib date parser, the UTC
-spellings, `-I`/`--iso-8601`, `-R`/`--rfc-email`, `--rfc-3339`, and formats made of literal
-characters, the plain `strftime` directives and the UTC forms `%:z`, `%::z` and `%:::z`. The
-environment is GNU/Linux with glibc, the C locale and `TZ=UTC0`. This is a bounded expansion of
-the required minimum, not full GNU `date` equivalence.
+Implemented: `-r`/`--reference`, `-d`/`--date`, the spellings of `-u`, `-I`/`--iso-8601`,
+`-R`/`--rfc-email`, `--rfc-3339`, `--help`, `--version`, and formats made of literal characters,
+the plain `strftime` directives and the UTC forms `%:z`, `%::z` and `%:::z`. Options and errors
+are read as GNU reads them. The environment is GNU/Linux with glibc, the C locale and
+`TZ=UTC0`.
 
-Not implemented:
+Which `-d` texts name a time, and which time, is what the pinned gnulib parser answers. The
+specification does not restate it. The text is resolved against the clock in whole seconds, so a
+result that depends on the current fraction of a second shows zeros there.
 
-- Current-time nanoseconds: `Now` observes whole seconds only, so formats that need the `%N` of
-  the current time are outside scope. Reference and parsed instants keep their nanoseconds.
-- `--resolution` (clock resolution), `--debug` (parser diagnostic trace), `--set` and the legacy
-  numeric clock-setting operand (system clock mutation), and locale or non-UTC formatting.
-- Format flags, widths and the `E` and `O` modifiers, and `--file` batch conversion. These are
-  implementation and proof work, not `IO.dfy` gaps.
-- Long option aliases that share a prefix: the fixed parser's ambiguity rule applies.
+With standard input closed, a path that names it, as in `-r /dev/stdin`, finds a file that the
+.NET runtime has opened on that number, where GNU reports that there is no such file.
+
+The following is refused with a diagnostic that says it is not supported by this benchmark, and
+exit status 1:
+
+- The options `-f`/`--file`, `-s`/`--set`, `--debug` and `--resolution`.
+- Setting the clock: an operand without `+`, without `-d` or `-r`, of the form
+  `MMDDhhmm[[CC]YY][.ss]`, with month 01-12, day 01-31, hour 00-23, minute 00-59 and seconds
+  00-60. It is refused also if its day does not exist in that month, where GNU reports an
+  invalid date.
+- A format with a flag (`-`, `_`, `0`, `+`, `^`, `#`), a field width or the modifier `E` or `O`
+  in a directive.
+- `%N` of the current time, which the clock observation does not give. This includes
+  `--iso-8601=ns` and `--rfc-3339=ns` without `-d` or `-r`.
+
+Time zones other than UTC and locales other than C are outside the scope.

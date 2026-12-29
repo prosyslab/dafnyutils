@@ -1,17 +1,15 @@
 include "../Spec/DateSpec.dfy"
-include "../Impl/DateCore.dfy"
 
 module DateProof {
   import BenchIO
-  import Schema = DateSchema
-  import Core = DateCore
-  import Spec = DateSpec
+  import opened Emission
+  import opened DateSchema
+  import opened DateSpec
 
-  twostate lemma CoreSummaryImpliesSpec(
-    raw: Schema.DateCmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
-    ensures Spec.Spec(raw, io, exit)
+  twostate lemma ReportImpliesSpec(raw: DateCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(raw, io, report)
+    requires Emitted(io, report, OnWriteError, exit)
+    ensures Spec(raw, io, exit)
   {
-
   }
 }

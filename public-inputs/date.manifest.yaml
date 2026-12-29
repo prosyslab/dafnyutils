@@ -27,7 +27,7 @@ obligation:
   symbol: Date.DateBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: S.DateCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion
+          modifies io.nowRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

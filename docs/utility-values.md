@@ -25,25 +25,29 @@ The loop invariants of `LastComponent` give that split, so no lemma is needed.
 
 ### Implementation
 
-[`Select` and `TimeOutput`](../bench/utils/date/Impl/DateCore.dfy) select an explicit
-reference-file timestamp or a parsed instant, then convert epoch seconds into
-UTC calendar fields locally. [`DateCalendar`](../bench/utils/date/Proof/DateCalendar.dfy)
-uses 400-year Gregorian eras and bounded year/month searches. The renderer
-partitions the format into literals and supported directives, including ISO
-week dates and C-locale composite fields. GNU format modifiers, batch input,
-clock mutation and non-UTC locales are outside
-[the declared scope](../bench/utils/date/date.md).
+[`Prepare`](../bench/utils/date/Impl/DateCore.dfy) finds the first refused
+argument of `-I` or `--rfc-3339`, then makes the checks of the command line.
+`FindSource` reads the time of the reference file, parses the date text against
+the clock, or takes the clock. `Render` refuses a format with flags, widths or
+modifiers and `%N` of the current time. `Show` converts epoch seconds into UTC
+calendar fields. [`DateCalendar`](../bench/utils/date/Proof/DateCalendar.dfy) uses
+400-year Gregorian eras and bounded year and month searches, and
+[`DateFormat`](../bench/utils/date/Proof/DateFormat.dfy) partitions the format into
+literals and directives. `Print` writes the report.
 
 ### Proof idea
 
-[`Calendar` and `NumberText`](../bench/utils/date/Spec/DateModel.dfy) characterize the
-epoch equation, leap-year/month bounds and positional decimal output. Local
-lemmas prove the era conversion and rendering against these relations.
-[`DateSpec`](../bench/utils/date/Spec/DateSpec.dfy) requires exact directive meanings,
-format/output partitions, timestamp selection and stream outcomes. The final
-entry directly ensures `Spec`. File metadata and the existing gnulib date parser
-remain trusted observations; calendar conversion and formatting are utility
-proof obligations.
+[`DateSpec`](../bench/utils/date/Spec/DateSpec.dfy) states the run as one relation:
+a refused argument, help or version, a command-line error, or the source of the
+time (`SourceOf`) followed by the rendered report. What a date text means is left
+to the pinned gnulib parser, whose answer is an observation.
+[`Calendar` and `NumberText`](../bench/utils/date/Spec/DateModel.dfy) characterize
+the epoch equation, leap-year and month bounds and positional decimal output, and
+`Formatted` states the format and output partitions. Local lemmas prove the era
+conversion and the rendering against these relations. `ReportImpliesSpec` closes
+the entry, which ensures `Spec`. File times and the parser stay trusted
+observations; calendar conversion and formatting are proof obligations of the
+utility.
 
 ## dirname
 

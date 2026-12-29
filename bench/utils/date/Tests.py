@@ -1,5 +1,6 @@
 """Strict GNU date comparisons and separate Dafny proof checks."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -134,7 +135,16 @@ def test_negative_locale_date_regression(executables: tuple[Path, Path]) -> None
 # C-locale composites preserve libc's modulo short year and unpadded signed full year.
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "date", ["@-62198755200", "@-62924601600", "@-62167219200", "@-62135596800", "@-30641760000"]
+    "date",
+    [
+        "@-62198755200",
+        "@-62924601600",
+        "@-62167219200",
+        "@-62135596800",
+        "@-30641760000",
+        "@67768036191676799",
+        "@67767976246665600",
+    ],
 )
 def test_locale_composite_years(executables: tuple[Path, Path], date: str) -> None:
     # upstream: coreutils/tests/date/date.pl
@@ -151,6 +161,16 @@ def test_iso_week_boundaries(executables: tuple[Path, Path], date: str) -> None:
     # upstream: coreutils/tests/date/date.pl
     # Adapt V92-1, V92-2 and V92-3's ISO-week boundary relation.
     assert_parity(executables, ["--date=" + date, "+%Y %G %g %V %U %W %u %w"])
+
+
+# The short ISO year of the last days before a negative century year follows GNU, which prints 01 there.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "date", ["@-65291443200", "@-68447116800", "@-65259907200", "@-67768016973724800"]
+)
+def test_short_iso_year(executables: tuple[Path, Path], date: str) -> None:
+    # upstream: none - Regression derived from gnulib strftime.c case 'g'.
+    assert_parity(executables, ["--date=" + date, "+%g|%G|%V"])
 
 
 # RFC and ISO shortcuts select the same fixed UTC format and nanosecond precision as GNU.
@@ -268,6 +288,110 @@ def test_full_stdout(executables: tuple[Path, Path]) -> None:
         )
     assert expected.returncode == actual.returncode == 1
     assert expected.stderr == actual.stderr
+
+
+# getopt_long order, unambiguous abbreviations and the arguments of -I and --rfc-3339.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--u", "--date=@0"],
+        ["--uni", "-d@0"],
+        ["--date=@0", "--iso-8601", "seconds"],
+        ["--date=@0", "-Ix", "--bogus"],
+        ["--date=@0", "--bogus", "-Ix"],
+        ["-Ix", "-Iy"],
+        ["-Ix", "--help"],
+        ["--help", "-Ix"],
+        ["--help", "extra"],
+        ["--he"],
+        ["-Ix", "--debug"],
+        ["--date=@0", "--rfc"],
+        ["--date=@0", "-I="],
+        ["--date=@0", "-R", "-Iseconds"],
+        ["--date=@0", "-Iseconds", "-R"],
+        ["--date=@0", "-d", "@1", "+%s"],
+        ["--date=@0", "+", "-u"],
+        ["--date=@0", "--", "-I"],
+        ["-r", "bench/utils/date/benchmark.yaml", "extra"],
+        ["13000000"],
+        ["00010000"],
+        ["01012400"],
+        ["01010000.1"],
+        ["0101000000.61"],
+        ["not-a-time"],
+        [""],
+        ["-I", "x"],
+    ],
+)
+def test_option_order(executables: tuple[Path, Path], args: list[str]) -> None:
+    # upstream: none - Checks the reading order of GNU date.c against the specification.
+    assert_parity(executables, args)
+
+
+# POSIXLY_CORRECT ends the options at the first operand.
+@pytest.mark.integration
+@pytest.mark.parametrize("args", [["+%s", "--date=@0"], ["--date=@0", "+%s", "-I"]])
+def test_posixly_correct(
+    executables: tuple[Path, Path], args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # upstream: none - GNU getopt_long reads this variable.
+    monkeypatch.setenv("POSIXLY_CORRECT", "1")
+    assert_parity(executables, args)
+
+
+# Each form that the benchmark leaves out has one diagnostic and no output.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args, feature",
+    [
+        (["--date=@0", "+%-d"], "a flag, width or modifier in format '%-d'"),
+        (["--date=@0", "+%5Y"], "a flag, width or modifier in format '%5Y'"),
+        (["--date=@0", "+x%Ey"], "a flag, width or modifier in format 'x%Ey'"),
+        (["--date=@0", "+%%%^a"], "a flag, width or modifier in format '%%%^a'"),
+        (["+%N"], "'%N' of the current time"),
+        (["--iso-8601=ns"], "'%N' of the current time"),
+        (["--debug", "--date=@0"], "option '--debug'"),
+        (["-f", "bench/utils/date/benchmark.yaml"], "option '-f'"),
+        (["--resolution"], "option '--resolution'"),
+        (["--set=@0"], "option '--set'"),
+        (["-s", "@0"], "option '-s'"),
+        (["01010000"], "setting the clock"),
+        (["010100002030.59"], "setting the clock"),
+    ],
+)
+def test_unsupported(executables: tuple[Path, Path], args: list[str], feature: str) -> None:
+    # upstream: none - The declared scope. The reference is not run: some forms would set the clock.
+    _, candidate = executables
+    expected = f"date: {feature} is not supported by this benchmark\n".encode()
+    assert run_bench_utility(candidate, args, ROOT) == (b"", expected, 1)
+
+
+# A format that only looks like a left-out directive is printed as GNU prints it.
+@pytest.mark.integration
+@pytest.mark.parametrize("format", ["%%-d", "%%%%N", "%:-z", "%::-z", "a-_0^#EO5", "%", "%J-"])
+def test_literal_directive_text(executables: tuple[Path, Path], format: str) -> None:
+    # upstream: none - Bounds of the refused directives.
+    assert_parity(executables, ["--date=@0", "+" + format])
+
+
+# The reference file may be a link, and its name is quoted in the diagnostic.
+@pytest.mark.integration
+def test_reference_targets(executables: tuple[Path, Path], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/date/reference.sh
+    # Adapt the file selection to links, a loop and names that need quoting.
+    reference, candidate = executables
+    target = tmp_path / "target"
+    target.write_bytes(b"x")
+    os.utime(target, ns=(123456789_000000000, 123456789_987654321))
+    (tmp_path / "link").symlink_to("target")
+    (tmp_path / "dangling").symlink_to("missing")
+    (tmp_path / "loop").symlink_to("loop")
+    for name in ["link", "dangling", "loop", "", "target/", "sp ace", "it's"]:
+        args = ["-r", name, "+%s.%N"]
+        expected = run_coreutils_utility(reference, UTILITY, args, tmp_path)
+        actual = run_bench_utility(candidate, args, tmp_path)
+        assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
 
 
 # Check the direct entry contract and every task-owned executable/proof helper.

@@ -3,146 +3,185 @@ include "../Proof/DateCalendar.dfy"
 include "../Proof/DateFormat.dfy"
 
 module DateCore {
-  import IO = BenchIO
-  import W = BenchWorld
+  import BenchIO
   import C = IOContract
-  import U = Utf8Semantics
-  import S = DateSchema
-  import Spec = DateSpec
+  import CliText
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened DateSchema
+  import opened DateSpec
   import Calendar = DateCalendar
   import Format = DateFormat
-  import SE = StringEscaping
 
-  method ArgumentError(kind: Spec.ErrorKind, value: string, io: IO.IO) returns (diagnostic: W.Bytes)
-    ensures diagnostic == Spec.ErrorText(kind, C.QuoteArgumentResult(U.Encode(value)))
+  // The index of the first argument of -I or --rfc-3339 that GNU refuses, or the length.
+  method ScanShortcuts(shortcuts: seq<Shortcut>) returns (refused: nat)
+    ensures refused <= |shortcuts|
+    ensures refused < |shortcuts| ==> FirstRefused(shortcuts, refused)
+    ensures forall j: nat | j < refused :: Accepted(shortcuts[j])
   {
-    var quote := io.QuoteArgument(U.Encode(value));
-    diagnostic := Spec.ErrorText(kind, quote);
+    refused := 0;
+    while refused < |shortcuts| && Accepted(shortcuts[refused])
+      invariant refused <= |shortcuts|
+      invariant forall j: nat | j < refused :: Accepted(shortcuts[j])
+    {
+      refused := refused + 1;
+    }
   }
 
-  method FileError(path: string, errno: int, io: IO.IO) returns (diagnostic: W.Bytes)
-    ensures diagnostic == Spec.ErrorText(Spec.FileFailure, SE.SpecQuoteFBytes(U.Encode(path)), C.CLocaleErrnoTextResult(errno))
+  method FindDirective(format: string, characters: set<char>) returns (found: bool)
+    ensures found == HasDirective(format, characters)
   {
-    var quote := SE.SpecQuoteFBytes(U.Encode(path));
-    var reason := io.GetCLocaleErrnoText(errno);
-    diagnostic := Spec.ErrorText(Spec.FileFailure, quote, reason);
+    var at := 0;
+    while at + 1 < |format|
+      invariant 0 <= at <= |format|
+      invariant HasDirective(format, characters) == HasDirective(format[at..], characters)
+    {
+      if format[at] != '%' {
+        assert format[at..][1..] == format[at + 1..];
+        at := at + 1;
+      } else if format[at + 1] in characters {
+        return true;
+      } else {
+        assert format[at..][2..] == format[at + 2..];
+        at := at + 2;
+      }
+    }
+    return false;
   }
 
-  method EarlyPlan(raw: S.DateCmdRaw, io: IO.IO) returns (stdout: W.Bytes, stderr: W.Bytes, code: int)
-    requires Spec.Early(raw)
-    ensures Spec.EarlyPlan(raw, stdout, stderr, code)
-  {
-    stdout := [];
-    stderr := [];
-    code := 1;
-    if raw.mode == S.Help { stdout := Spec.HelpText(); code := 0; }
-    else if raw.mode == S.Version { stdout := Spec.VersionText(); code := 0; }
-    else if raw.mode == S.InvalidIso || raw.mode == S.InvalidRfc {
-      var quote := io.QuoteArgument(U.Encode(raw.invalidValue));
-      stderr := Spec.InvalidFormatText(raw.mode == S.InvalidIso, quote, raw.invalidValue == "");
-    } else if raw.date.Some? && raw.reference.Some? { stderr := Spec.ErrorText(Spec.Exclusive); }
-    else if |raw.operands| > 1 { stderr := ArgumentError(Spec.ExtraOperand, raw.operands[1], io); }
-    else if |raw.operands| == 1 && (|raw.operands[0]| == 0 || raw.operands[0][0] != '+') {
-      stderr := ArgumentError(if raw.date.Some? || raw.reference.Some? then Spec.LeadingPlus else Spec.InvalidDate, raw.operands[0], io);
-    } else { stderr := Spec.ErrorText(Spec.MultipleFormats); }
-  }
-
-  method Select(raw: S.DateCmdRaw, io: IO.IO) returns (selection: Spec.Selection)
-    ensures Spec.Selected(raw, io.fs(), io.now(), io.trustedTimeParses(), io.trustedFilesystem(), selection)
+  method FindSource(raw: DateCmdRaw, io: BenchIO.IO) returns (source: Source)
+    requires raw.date.None? || raw.reference.None?
+    modifies io.nowRegion, io.statusObservationsRegion
+    ensures SourceOf(
+              raw,
+              Calls(io.statusObservations(), io.trustedNativeFailures(), io.trustedTimeParses(), old(io.now())),
+              io.fs(), source)
   {
     if raw.reference.Some? {
       var result := io.GetFileTimes(raw.reference.value, true);
-      if result.Ok? {
-        selection := Spec.Instant(result.v.mtimeSec, result.v.mtimeNsec);
+      if result.Err? {
+        var reason := io.GetCLocaleErrnoText(C.ResultErrno(result));
+        source := Failed(ReferenceText(raw.reference.value, reason));
       } else {
-        var diagnostic := FileError(raw.reference.value, C.ResultErrno(result), io);
-        selection := Spec.SelectionError(diagnostic);
+        source := Found(Instant(result.v.mtimeSec, result.v.mtimeNsec));
       }
-      assert Spec.Times(result) == C.ResultValue(result, W.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0));
+      assert C.FileTimesResultFields(
+          io.statusObservations(), io.trustedNativeFailures(), io.fs(), raw.reference.value, true, result);
     } else {
       var now := io.Now();
+      reveal C.NowSpec();
       if raw.date.Some? {
         var result := io.ParseDate(raw.date.value, now, 0);
-        if result.Ok? { selection := Spec.Instant(result.v.sec, result.v.nsec); }
-        else {
-          var diagnostic := ArgumentError(Spec.InvalidDate, raw.date.value, io);
-          selection := Spec.SelectionError(diagnostic);
+        if result.Ok? {
+          source := Found(Instant(result.v.sec, result.v.nsec));
+        } else {
+          var quoted := io.QuoteArgument(Utf8.Encode(raw.date.value));
+          source := Failed(InvalidDateText(quoted));
         }
-      } else { selection := Spec.Instant(now, 0); }
+      } else {
+        source := Found(Instant(now, 0));
+      }
     }
   }
 
-  method TimeOutput(format: string, seconds: int, nanos: int, io: IO.IO)
-    returns (stdout: W.Bytes, stderr: W.Bytes, code: int)
-    ensures Spec.TimeOutput(format, seconds, nanos, stdout, stderr, code)
+  method Show(format: string, instant: Instant, io: BenchIO.IO) returns (report: Report)
+    ensures Shown(format, instant, report)
   {
-    var civil := Calendar.Convert(seconds);
-    var iso := Calendar.Convert(Spec.IsoThursday(seconds));
+    var civil := Calendar.Convert(instant.sec);
+    var iso := Calendar.Convert(IsoThursday(instant.sec));
     if -2147481748 <= civil.year <= 2147485547 {
-      var text := Format.Render(format, seconds, nanos, civil, iso);
-      stdout := U.Encode(text + "\n");
-      stderr := [];
-      code := 0;
+      var text := Format.Render(format, instant.sec, instant.nsec, civil, iso);
+      report := Printed(Utf8.Encode(text + "\n"), 0);
     } else {
-      var text := Calendar.Number(seconds, 1);
-      stderr := ArgumentError(Spec.Range, text, io);
-      stdout := "\n";
-      code := 1;
+      var digits := Calendar.Number(instant.sec, 1);
+      var quoted := io.QuoteArgument(Utf8.Encode(digits));
+      report := Report([Diag("date: time " + quoted + " is out of range\n"), Out("\n")], 1);
     }
   }
 
-  method Prepare(raw: S.DateCmdRaw, io: IO.IO) returns (stdout: W.Bytes, stderr: W.Bytes, code: int)
-    ensures Spec.Plan(raw, io.fs(), io.now(), io.trustedTimeParses(), io.trustedFilesystem(), stdout, stderr, code)
+  method Render(raw: DateCmdRaw, format: string, instant: Instant, io: BenchIO.IO) returns (report: Report)
+    ensures Rendered(raw, format, instant, report)
   {
-    if Spec.Early(raw) { stdout, stderr, code := EarlyPlan(raw, io); }
-    else {
-      var selection := Select(raw, io);
-      match selection
-      case SelectionError(diagnostic) => stdout, stderr, code := [], diagnostic, 1;
-      case Instant(seconds, nanos) => stdout, stderr, code := TimeOutput(Spec.OutputFormat(raw), seconds, nanos, io);
+    var modified := FindDirective(format, ModifierStarts);
+    if modified {
+      var quoted := io.QuoteArgument(Utf8.Encode(format));
+      return Rejected(CliText.NotSupportedText("date", "a flag, width or modifier in format " + quoted), 1);
+    }
+    var nanoseconds := FindDirective(format, {'N'});
+    if raw.date.None? && raw.reference.None? && nanoseconds {
+      return Rejected(CliText.NotSupportedText("date", "'%N' of the current time"), 1);
+    }
+    report := Show(format, instant, io);
+  }
+
+  method Prepare(raw: DateCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.nowRegion, io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    var refused := ScanShortcuts(raw.shortcuts);
+    if refused < |raw.shortcuts| {
+      var shortcut := raw.shortcuts[refused];
+      assert shortcut in raw.shortcuts;
+      return Rejected(RefusalText(shortcut), 1);
+    }
+    assert forall shortcut | shortcut in raw.shortcuts :: Accepted(shortcut);
+    if !raw.mode.ModeRun? {
+      return Printed(Utf8.Encode(if raw.mode.ModeHelp? then HelpText else VersionText), 0);
+    }
+    if raw.date.Some? && raw.reference.Some? {
+      return Rejected(UsageText("the options to specify dates for printing are mutually exclusive"), 1);
+    }
+    if |raw.operands| > 1 {
+      var quoted := io.QuoteArgument(Utf8.Encode(raw.operands[1]));
+      return Rejected(UsageText("extra operand " + quoted), 1);
+    }
+    if HasFormatOperand(raw.operands) && raw.shortcuts != [] {
+      return Rejected("date: multiple output formats specified\n", 1);
+    }
+    if |raw.operands| == 1 && !HasFormatOperand(raw.operands) {
+      var quoted := io.QuoteArgument(Utf8.Encode(raw.operands[0]));
+      return Rejected(OperandText(raw, quoted), 1);
+    }
+    var source := FindSource(raw, io);
+    match source {
+      case Failed(diagnostic) => report := Rejected(diagnostic, 1);
+      case Found(instant) => report := Render(raw, OutputFormat(raw), instant, io);
     }
   }
 
-  method Emit(io: IO.IO, stdout: W.Bytes, stderr: W.Bytes, code: int) returns (exit: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.Emitted(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(), io.trustedStreams(), stdout, stderr, code, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outResult := io.WriteStdout(stdout);
-    assert io.trustedStreams()(W.StreamWriteStdout(old(io.stdout()), stdout)) ==
-           W.StreamWriteResult(C.WriteResultCommitted(outResult), io.stdout(), C.ResultErrno(outResult)) by {
-      reveal C.WriteStdoutSpec(), C.TrustedWriteStdoutWithOutcomeContractFields(), C.TrustedWriteWithOutcomeFields();
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var diagnostic := stderr;
-    if outResult.Err? {
-      var reason := io.GetCLocaleErrnoText(C.ResultErrno(outResult));
-      diagnostic := diagnostic + Spec.ErrorText(Spec.WriteFailure, [], reason);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert diagnostic == stderr + (if C.ResultErrno(outResult) == 0 then []
-                                   else Spec.ErrorText(Spec.WriteFailure, [], C.CLocaleErrnoTextResult(C.ResultErrno(outResult))));
-    var errResult := io.WriteStderr(diagnostic);
-    assert io.trustedStreams()(W.StreamWriteStderr(old(io.stderr()), diagnostic)) ==
-           W.StreamWriteResult(C.WriteResultCommitted(errResult), io.stderr(), C.ResultErrno(errResult)) by {
-      reveal C.WriteStderrSpec(), C.TrustedWriteStderrWithOutcomeContractFields(), C.TrustedWriteWithOutcomeFields();
-    }
-    exit := if outResult.Ok? && errResult.Ok? then code else 1;
-    assert io.trustedStreams()(W.StreamWriteStdout(old(io.stdout()), stdout)).StreamWriteResult?;
-    assert io.trustedStreams()(W.StreamWriteStderr(old(io.stderr()), diagnostic)).StreamWriteResult?;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(
+        old(io.stderr()), io.trustedStreams(), io.stderr(),
+        ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+        errCommitted, errErr);
   }
 
-  twostate predicate CoreSummary(raw: S.DateCmdRaw, io: IO.IO, exit: int)
-    reads io.fsRegion, io.nowRegion, io.trustedTimeParsesRegion, io.trustedFilesystemRegion,
-          io.trustedStreamsRegion, io.stdoutRegion, io.stderrRegion
+  method RunCore(raw: DateCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.nowRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    exists stdout: W.Bytes, stderr: W.Bytes, code: int ::
-      Spec.Plan(raw, io.fs(), io.now(), io.trustedTimeParses(), io.trustedFilesystem(), stdout, stderr, code) &&
-      Spec.Emitted(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(), io.trustedStreams(), stdout, stderr, code, exit)
-  }
-
-  method RunCore(raw: S.DateCmdRaw, io: IO.IO) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
-  {
-    var stdout, stderr, code := Prepare(raw, io);
-    exit := Emit(io, stdout, stderr, code);
+    var prepared := Prepare(raw, io);
+    report := prepared;
+    exit := Print(prepared, io);
   }
 }

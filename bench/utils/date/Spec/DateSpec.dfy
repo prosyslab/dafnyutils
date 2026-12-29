@@ -1,281 +1,366 @@
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 include "DateSchema.dfy"
 include "DateModel.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/StringEscaping.dfy"
 
 module DateSpec {
-  import IO = BenchIO
-  import W = BenchWorld
+  import BenchIO
   import C = IOContract
-  import Cli = CliTypes
-  import U = Utf8Semantics
-  import S = DateSchema
+  import CliText
+  import Quote = StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened DateSchema
   import M = DateModel
-  import SE = StringEscaping
 
-  datatype Atom = Numeric(value: int, width: nat, pad: char) | Text(text: string)
-  datatype Selection = Instant(seconds: int, nanoseconds: int) | SelectionError(diagnostic: W.Bytes)
-  datatype ErrorKind = FileFailure | InvalidDate | ExtraOperand | LeadingPlus | Exclusive | MultipleFormats | Range | WriteFailure
+  const HelpText: string := @"Usage: date [OPTION]... [+FORMAT]
+  or:  date [OPTION]... MMDDhhmm[[CC]YY][.ss]
+Display date and time in the given FORMAT.
+With -s, or with MMDDhhmm[[CC]YY][.ss], set the date and time first.
 
-  function ErrorText(kind: ErrorKind, quoted: W.Bytes := [], reason: string := ""): W.Bytes
+Mandatory arguments to long options are mandatory for short options too.
+  -d, --date=STRING
+         display time described by STRING, not 'now'
+      --debug
+         annotate the parsed date,
+         and warn about questionable usage to standard error
+  -f, --file=DATEFILE
+         like --date; once for each line of DATEFILE;
+         if DATEFILE is -, read names from standard input
+  -I[FMT], --iso-8601[=FMT]
+         output date/time in ISO 8601 format.
+         FMT='date' (default), 'hours', 'minutes', 'seconds', or 'ns'
+         for date and time to the indicated precision.
+         Example: 2006-08-14T02:34:56-06:00
+      --resolution
+         output the available resolution of timestamps.
+         Example: 0.000000001
+  -R, --rfc-email
+         output date and time in RFC 5322 format.
+         Example: Mon, 14 Aug 2006 02:34:56 +0000
+      --rfc-3339=FMT
+         output date/time in RFC 3339 format.
+         FMT='date', 'seconds', or 'ns'
+         for date and time to the indicated precision.
+         Example: 2006-08-14 02:34:56-06:00
+  -r, --reference=FILE
+         display the last modification time of FILE
+  -s, --set=STRING
+         set time described by STRING
+  -u, --utc, --universal
+         print or set Coordinated Universal Time (UTC)
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+All options that specify the date to display are mutually exclusive.
+I.e.: --date, --file, --reference, --resolution.
+
+FORMAT controls the output.  Interpreted sequences are:
+
+  %%   a literal %
+  %a   locale's abbreviated weekday name (e.g., Sun)
+  %A   locale's full weekday name (e.g., Sunday)
+  %b   locale's abbreviated month name (e.g., Jan)
+  %B   locale's full month name (e.g., January)
+  %c   locale's date and time (e.g., Thu Mar  3 23:05:25 2005)
+  %C   century; like %Y, except omit last two digits (e.g., 20)
+  %d   day of month (e.g., 01)
+  %D   date (ambiguous); same as %m/%d/%y
+  %e   day of month, space padded; same as %_d
+  %F   full date; like %+4Y-%m-%d
+  %g   last two digits of year of ISO week number (ambiguous; 00-99); see %G
+  %G   year of ISO week number; normally useful only with %V
+  %h   same as %b
+  %H   hour (00..23)
+  %I   hour (01..12)
+  %j   day of year (001..366)
+  %k   hour, space padded ( 0..23); same as %_H
+  %l   hour, space padded ( 1..12); same as %_I
+  %m   month (01..12)
+  %M   minute (00..59)
+  %n   a newline
+  %N   nanoseconds (000000000..999999999)
+  %p   locale's equivalent of either AM or PM; blank if not known
+  %P   like %p, but lower case
+  %q   quarter of year (1..4)
+  %r   locale's 12-hour clock time (e.g., 11:11:04 PM)
+  %R   24-hour hour and minute; same as %H:%M
+  %s   seconds since the Epoch (1970-01-01 00:00 UTC)
+  %S   second (00..60)
+  %t   a tab
+  %T   time; same as %H:%M:%S
+  %u   day of week (1..7); 1 is Monday
+  %U   week number of year, with Sunday as first day of week (00..53)
+  %V   ISO week number, with Monday as first day of week (01..53)
+  %w   day of week (0..6); 0 is Sunday
+  %W   week number of year, with Monday as first day of week (00..53)
+  %x   locale's date (can be ambiguous; e.g., 12/31/99)
+  %X   locale's time representation (e.g., 23:13:48)
+  %y   last two digits of year (ambiguous; 00..99)
+  %Y   year
+  %z   +hhmm numeric time zone (e.g., -0400)
+  %:z  +hh:mm numeric time zone (e.g., -04:00)
+  %::z  +hh:mm:ss numeric time zone (e.g., -04:00:00)
+  %:::z  numeric time zone with : to necessary precision (e.g., -04, +05:30)
+  %Z   alphabetic time zone abbreviation (e.g., EDT)
+
+By default, date pads numeric fields with zeroes.
+The following optional flags may follow '%':
+
+  -  (hyphen) do not pad the field
+  _  (underscore) pad with spaces
+  0  (zero) pad with zeros
+  +  pad with zeros, and put '+' before future years with >4 digits
+  ^  use upper case if possible
+  #  use opposite case if possible
+
+After any flags comes an optional field width, as a decimal number;
+then an optional modifier, which is either
+E to use the locale's alternate representations if available, or
+O to use the locale's alternate numeric symbols if available.
+
+Examples:
+Convert seconds since the Epoch (1970-01-01 UTC) to a date
+  $ date --date='@2147483647'
+
+Show the time on the west coast of the US (use tzselect(1) to find TZ)
+  $ TZ='America/Los_Angeles' date
+
+Show the local time for 9AM next Friday on the west coast of the US
+  $ date --date='TZ=""America/Los_Angeles"" 09:00 next Fri'
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/date>
+or available locally via: info '(coreutils) date invocation'
+"
+
+  const VersionText: string := @"date (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by David MacKenzie.
+"
+
+  const OnWriteError := OutputFailure("date: write error", 1, AtExit)
+
+  datatype Precision = Hours | Minutes | Days | Seconds | Nanoseconds
+
+  // The arguments of --iso-8601 and of --rfc-3339, in the order in which GNU lists them.
+  const IsoWords: seq<(string, Precision)> := [
+    ("hours", Hours), ("minutes", Minutes), ("date", Days), ("seconds", Seconds), ("ns", Nanoseconds)]
+  const Rfc3339Words: seq<(string, Precision)> := [("date", Days), ("seconds", Seconds), ("ns", Nanoseconds)]
+
+  predicate Accepted(shortcut: Shortcut)
   {
-    if kind == FileFailure then "date: " + quoted + ": " + U.Encode(reason) + "\n"
-    else if kind == InvalidDate then "date: invalid date " + quoted + "\n"
-    else if kind == ExtraOperand then "date: extra operand " + quoted + "\n" + TryHelp()
-    else if kind == LeadingPlus then "date: the argument " + quoted + " lacks a leading '+';\n" +
-                                     "when using an option to specify date(s), any non-option\n" +
-                                     "argument must be a format string beginning with '+'\n" + TryHelp()
-    else if kind == Exclusive then "date: the options to specify dates for printing are mutually exclusive\n" + TryHelp()
-    else if kind == MultipleFormats then "date: multiple output formats specified\n"
-    else if kind == Range then "date: time " + quoted + " is out of range\n"
-    else "date: write error: " + U.Encode(reason) + "\n"
+    match shortcut
+    case Iso(word) => word.None? || CliText.MatchWord(word.value, IsoWords).WordMatched?
+    case Rfc3339(word) => CliText.MatchWord(word, Rfc3339Words).WordMatched?
+    case Email => true
   }
 
-  function TryHelp(): W.Bytes { "Try 'date --help' for more information.\n" }
-
-  function HelpText(): W.Bytes
+  // GNU judges each argument when it reads it, so the first refused one ends the run.
+  predicate FirstRefused(shortcuts: seq<Shortcut>, i: nat)
   {
-    "Usage: date [OPTION]... [+FORMAT]\n" +
-    "  or:  date [OPTION]... MMDDhhmm[[CC]YY][.ss]\n" +
-    "Display date and time in the given FORMAT.\n" +
-    "With -s, or with MMDDhhmm[[CC]YY][.ss], set the date and time first.\n" +
-    "\n" +
-    "Mandatory arguments to long options are mandatory for short options too.\n" +
-    "  -d, --date=STRING\n" +
-    "         display time described by STRING, not 'now'\n" +
-    "      --debug\n" +
-    "         annotate the parsed date,\n" +
-    "         and warn about questionable usage to standard error\n" +
-    "  -f, --file=DATEFILE\n" +
-    "         like --date; once for each line of DATEFILE;\n" +
-    "         if DATEFILE is -, read names from standard input\n" +
-    "  -I[FMT], --iso-8601[=FMT]\n" +
-    "         output date/time in ISO 8601 format.\n" +
-    "         FMT='date' (default), 'hours', 'minutes', 'seconds', or 'ns'\n" +
-    "         for date and time to the indicated precision.\n" +
-    "         Example: 2006-08-14T02:34:56-06:00\n" +
-    "      --resolution\n" +
-    "         output the available resolution of timestamps.\n" +
-    "         Example: 0.000000001\n" +
-    "  -R, --rfc-email\n" +
-    "         output date and time in RFC 5322 format.\n" +
-    "         Example: Mon, 14 Aug 2006 02:34:56 +0000\n" +
-    "      --rfc-3339=FMT\n" +
-    "         output date/time in RFC 3339 format.\n" +
-    "         FMT='date', 'seconds', or 'ns'\n" +
-    "         for date and time to the indicated precision.\n" +
-    "         Example: 2006-08-14 02:34:56-06:00\n" +
-    "  -r, --reference=FILE\n" +
-    "         display the last modification time of FILE\n" +
-    "  -s, --set=STRING\n" +
-    "         set time described by STRING\n" +
-    "  -u, --utc, --universal\n" +
-    "         print or set Coordinated Universal Time (UTC)\n" +
-    "      --help\n" +
-    "         display this help and exit\n" +
-    "      --version\n" +
-    "         output version information and exit\n" +
-    "\n" +
-    "All options that specify the date to display are mutually exclusive.\n" +
-    "I.e.: --date, --file, --reference, --resolution.\n" +
-    "\n" +
-    "FORMAT controls the output.  Interpreted sequences are:\n" +
-    "\n" +
-    "  %%   a literal %\n" +
-    "  %a   locale's abbreviated weekday name (e.g., Sun)\n" +
-    "  %A   locale's full weekday name (e.g., Sunday)\n" +
-    "  %b   locale's abbreviated month name (e.g., Jan)\n" +
-    "  %B   locale's full month name (e.g., January)\n" +
-    "  %c   locale's date and time (e.g., Thu Mar  3 23:05:25 2005)\n" +
-    "  %C   century; like %Y, except omit last two digits (e.g., 20)\n" +
-    "  %d   day of month (e.g., 01)\n" +
-    "  %D   date (ambiguous); same as %m/%d/%y\n" +
-    "  %e   day of month, space padded; same as %_d\n" +
-    "  %F   full date; like %+4Y-%m-%d\n" +
-    "  %g   last two digits of year of ISO week number (ambiguous; 00-99); see %G\n" +
-    "  %G   year of ISO week number; normally useful only with %V\n" +
-    "  %h   same as %b\n" +
-    "  %H   hour (00..23)\n" +
-    "  %I   hour (01..12)\n" +
-    "  %j   day of year (001..366)\n" +
-    "  %k   hour, space padded ( 0..23); same as %_H\n" +
-    "  %l   hour, space padded ( 1..12); same as %_I\n" +
-    "  %m   month (01..12)\n" +
-    "  %M   minute (00..59)\n" +
-    "  %n   a newline\n" +
-    "  %N   nanoseconds (000000000..999999999)\n" +
-    "  %p   locale's equivalent of either AM or PM; blank if not known\n" +
-    "  %P   like %p, but lower case\n" +
-    "  %q   quarter of year (1..4)\n" +
-    "  %r   locale's 12-hour clock time (e.g., 11:11:04 PM)\n" +
-    "  %R   24-hour hour and minute; same as %H:%M\n" +
-    "  %s   seconds since the Epoch (1970-01-01 00:00 UTC)\n" +
-    "  %S   second (00..60)\n" +
-    "  %t   a tab\n" +
-    "  %T   time; same as %H:%M:%S\n" +
-    "  %u   day of week (1..7); 1 is Monday\n" +
-    "  %U   week number of year, with Sunday as first day of week (00..53)\n" +
-    "  %V   ISO week number, with Monday as first day of week (01..53)\n" +
-    "  %w   day of week (0..6); 0 is Sunday\n" +
-    "  %W   week number of year, with Monday as first day of week (00..53)\n" +
-    "  %x   locale's date (can be ambiguous; e.g., 12/31/99)\n" +
-    "  %X   locale's time representation (e.g., 23:13:48)\n" +
-    "  %y   last two digits of year (ambiguous; 00..99)\n" +
-    "  %Y   year\n" +
-    "  %z   +hhmm numeric time zone (e.g., -0400)\n" +
-    "  %:z  +hh:mm numeric time zone (e.g., -04:00)\n" +
-    "  %::z  +hh:mm:ss numeric time zone (e.g., -04:00:00)\n" +
-    "  %:::z  numeric time zone with : to necessary precision (e.g., -04, +05:30)\n" +
-    "  %Z   alphabetic time zone abbreviation (e.g., EDT)\n" +
-    "\n" +
-    "By default, date pads numeric fields with zeroes.\n" +
-    "The following optional flags may follow '%':\n" +
-    "\n" +
-    "  -  (hyphen) do not pad the field\n" +
-    "  _  (underscore) pad with spaces\n" +
-    "  0  (zero) pad with zeros\n" +
-    "  +  pad with zeros, and put '+' before future years with >4 digits\n" +
-    "  ^  use upper case if possible\n" +
-    "  #  use opposite case if possible\n" +
-    "\n" +
-    "After any flags comes an optional field width, as a decimal number;\n" +
-    "then an optional modifier, which is either\n" +
-    "E to use the locale's alternate representations if available, or\n" +
-    "O to use the locale's alternate numeric symbols if available.\n" +
-    "\n" +
-    "Examples:\n" +
-    "Convert seconds since the Epoch (1970-01-01 UTC) to a date\n" +
-    "  $ date --date='@2147483647'\n" +
-    "\n" +
-    "Show the time on the west coast of the US (use tzselect(1) to find TZ)\n" +
-    "  $ TZ='America/Los_Angeles' date\n" +
-    "\n" +
-    "Show the local time for 9AM next Friday on the west coast of the US\n" +
-    "  $ date --date='TZ=\"America/Los_Angeles\" 09:00 next Fri'\n" +
-    "\n" +
-    "Report bugs to: bug-coreutils@gnu.org\n" +
-    "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n" +
-    "General help using GNU software: <https://www.gnu.org/gethelp/>\n" +
-    "Report any translation bugs to <https://translationproject.org/team/>\n" +
-    "Full documentation <https://www.gnu.org/software/coreutils/date>\n" +
-    "or available locally via: info '(coreutils) date invocation'\n"
+    i < |shortcuts| && !Accepted(shortcuts[i]) && forall j: nat | j < i :: Accepted(shortcuts[j])
   }
 
-  function VersionText(): W.Bytes
+  function RefusalText(shortcut: Shortcut): Bytes
+    requires !Accepted(shortcut)
   {
-    "date (GNU coreutils) 9.10.13-2cf49\n" +
-    "Copyright (C) 2026 Free Software Foundation, Inc.\n" +
-    "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n" +
-    "This is free software: you are free to change and redistribute it.\n" +
-    "There is NO WARRANTY, to the extent permitted by law.\n" +
-    "\n" +
-    "Written by David MacKenzie.\n"
+    match shortcut
+    case Iso(word) => CliText.InvalidWordText("date", "--iso-8601", word.value, IsoWords)
+    case Rfc3339(word) => CliText.InvalidWordText("date", "--rfc-3339", word, Rfc3339Words)
   }
 
-  function LongOptions(): seq<string>
-  { ["date", "debug", "file", "iso-8601", "reference", "resolution", "rfc-email", "rfc-822", "rfc-2822", "rfc-3339", "set", "uct", "utc", "universal", "help", "version"] }
-
-  function ParseMessage(kind: Cli.ParseErrorKind, raw: string, short: char, name: string, possibilities: string): W.Bytes
+  function ShortcutFormat(shortcut: Shortcut): string
+    requires Accepted(shortcut)
   {
-    U.Encode(if kind == Cli.Ambiguous then "date: option '" + raw + "' is ambiguous; possibilities:" + possibilities + "\n"
-             else if kind == Cli.MissingValue then
-               (if |raw| > 2 && raw[..2] == "--" then "date: option '" + raw + "' requires an argument\n"
-                else "date: option requires an argument -- '" + [short] + "'\n")
-             else if kind == Cli.UnexpectedValue then "date: option '" + name + "' doesn't allow an argument\n"
-             else if |raw| > 2 && raw[..2] == "--" then "date: unrecognized option '" + raw + "'\n"
-             else "date: invalid option -- '" + [short] + "'\n") + TryHelp()
+    match shortcut
+    case Email => "%a, %d %b %Y %H:%M:%S %z"
+    case Iso(word) =>
+      (match if word.None? then Days else CliText.MatchWord(word.value, IsoWords).meaning
+       case Hours => "%Y-%m-%dT%H%:z"
+       case Minutes => "%Y-%m-%dT%H:%M%:z"
+       case Days => "%Y-%m-%d"
+       case Seconds => "%Y-%m-%dT%H:%M:%S%:z"
+       case Nanoseconds => "%Y-%m-%dT%H:%M:%S,%N%:z")
+    case Rfc3339(word) =>
+      (match CliText.MatchWord(word, Rfc3339Words).meaning
+       case Days => "%Y-%m-%d"
+       case Seconds => "%Y-%m-%d %H:%M:%S%:z"
+       case _ => "%Y-%m-%d %H:%M:%S.%N%:z")
   }
 
-  function Possibility(name: string): string { " '--" + name + "'" }
-
-  function Shortcut(format: S.Format): string
+  predicate HasFormatOperand(operands: seq<string>)
   {
-    match format
-    case Default => "%a %b %e %H:%M:%S %Z %Y"
-    case IsoDate => "%Y-%m-%d"
-    case IsoHours => "%Y-%m-%dT%H%:z"
-    case IsoMinutes => "%Y-%m-%dT%H:%M%:z"
-    case IsoSeconds => "%Y-%m-%dT%H:%M:%S%:z"
-    case IsoNs => "%Y-%m-%dT%H:%M:%S,%N%:z"
-    case RfcEmail => "%a, %d %b %Y %H:%M:%S %z"
-    case RfcDate => "%Y-%m-%d"
-    case RfcSeconds => "%Y-%m-%d %H:%M:%S%:z"
-    case RfcNs => "%Y-%m-%d %H:%M:%S.%N%:z"
+    |operands| == 1 && operands[0] != "" && operands[0][0] == '+'
   }
 
-  function OutputFormat(raw: S.DateCmdRaw): string
+  // The +FORMAT operand, else that of the last -I, -R or --rfc-3339, else the default of the C locale.
+  function OutputFormat(raw: DateCmdRaw): string
+    requires forall shortcut | shortcut in raw.shortcuts :: Accepted(shortcut)
   {
-    if |raw.operands| == 1 && |raw.operands[0]| > 0 && raw.operands[0][0] == '+'
-    then raw.operands[0][1..] else Shortcut(raw.format)
+    if HasFormatOperand(raw.operands) then raw.operands[0][1..]
+    else if raw.shortcuts != [] then ShortcutFormat(raw.shortcuts[|raw.shortcuts| - 1])
+    else "%a %b %e %H:%M:%S %Z %Y"
   }
 
-  function Early(raw: S.DateCmdRaw): bool
+  predicate IsDigits(text: string)
   {
-    raw.mode != S.Run || (raw.date.Some? && raw.reference.Some?) ||
-    |raw.operands| > 1 ||
-    (|raw.operands| == 1 &&
-     ((|raw.operands[0]| == 0 || raw.operands[0][0] != '+') || raw.optionFormat))
+    forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
   }
 
-  ghost predicate EarlyPlan(raw: S.DateCmdRaw, stdout: W.Bytes, stderr: W.Bytes, code: int)
+  // The value of the two digits of `text` at `at`.
+  function Pair(text: string, at: nat): int
+    requires at + 2 <= |text|
   {
-    if raw.mode == S.Help then stdout == HelpText() && stderr == [] && code == 0
-    else if raw.mode == S.Version then stdout == VersionText() && stderr == [] && code == 0
-    else
-      stdout == [] && code == 1 &&
-      (if raw.mode == S.InvalidIso || raw.mode == S.InvalidRfc then
-         stderr == InvalidFormatText(raw.mode == S.InvalidIso,
-                                     C.QuoteArgumentResult(U.Encode(raw.invalidValue)), raw.invalidValue == "")
-       else if raw.date.Some? && raw.reference.Some? then stderr == ErrorText(Exclusive)
-       else if |raw.operands| > 1 then
-         stderr == ErrorText(ExtraOperand, C.QuoteArgumentResult(U.Encode(raw.operands[1])))
-       else if |raw.operands| == 1 && (|raw.operands[0]| == 0 || raw.operands[0][0] != '+') then
-         stderr == ErrorText(if raw.date.Some? || raw.reference.Some? then LeadingPlus else InvalidDate,
-                             C.QuoteArgumentResult(U.Encode(raw.operands[0])))
-       else stderr == ErrorText(MultipleFormats))
+    (text[at] as int - '0' as int) * 10 + (text[at + 1] as int - '0' as int)
   }
 
-  function InvalidFormatText(iso: bool, quoted: W.Bytes, ambiguous: bool := false): W.Bytes
+  // MMDDhhmm[[CC]YY][.ss], the operand with which GNU sets the clock.
+  predicate ClockOperand(text: string)
   {
-    (if ambiguous then "date: ambiguous argument " else "date: invalid argument ") + quoted + (if iso then " for '--iso-8601'\n" else " for '--rfc-3339'\n") +
-    "Valid arguments are:\n" +
-    (if iso then "  - 'hours'\n  - 'minutes'\n" else "") +
-    "  - 'date'\n  - 'seconds'\n  - 'ns'\n" + TryHelp()
+    var dotted := |text| >= 3 && text[|text| - 3] == '.';
+    var time := if dotted then text[..|text| - 3] else text;
+    (|time| == 8 || |time| == 10 || |time| == 12) && IsDigits(time) &&
+    1 <= Pair(time, 0) <= 12 && 1 <= Pair(time, 2) <= 31 && Pair(time, 4) <= 23 && Pair(time, 6) <= 59 &&
+    (dotted ==> IsDigits(text[|text| - 2..]) && Pair(text[|text| - 2..], 0) <= 60)
   }
 
-  function Times(result: W.IOResult<W.FileTimeStatus>): W.FileTimeStatus
+  function UsageText(line: Bytes): Bytes
   {
-    C.ResultValue(result, W.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0))
+    "date: " + line + "\n" + CliText.TryHelpText("date")
   }
 
-  ghost predicate Selected(raw: S.DateCmdRaw, fs: W.FileSystem, now: int,
-                           parses: map<W.TimeParseRequest, W.ParsedTimeResult>,
-                           filesystem: W.TrustedFilesystemRequest -> W.TrustedFilesystemResult,
-                           selection: Selection)
+  function InvalidDateText(quoted: Bytes): Bytes
+  {
+    "date: invalid date " + quoted + "\n"
+  }
+
+  // An operand without '+' is an error beside -d or -r. Alone it sets the clock, which the benchmark leaves out.
+  function OperandText(raw: DateCmdRaw, quoted: Bytes): Bytes
+    requires |raw.operands| == 1
+  {
+    if raw.date.Some? || raw.reference.Some? then
+      UsageText("the argument " + quoted + " lacks a leading '+';\n" +
+                "when using an option to specify date(s), any non-option\n" +
+                "argument must be a format string beginning with '+'")
+    else if ClockOperand(raw.operands[0]) then CliText.NotSupportedText("date", "setting the clock")
+    else InvalidDateText(quoted)
+  }
+
+  // A '%' that starts a directive is followed by a character of `characters`.
+  predicate HasDirective(format: string, characters: set<char>)
+    decreases |format|
+  {
+    |format| >= 2 &&
+    if format[0] != '%' then HasDirective(format[1..], characters)
+    else format[1] in characters || HasDirective(format[2..], characters)
+  }
+
+  // What stands behind the '%' of a directive with a flag, a width or a modifier.
+  const ModifierStarts: set<char> :=
+    {'_', '-', '+', '0', '^', '#', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'E', 'O'}
+
+  // What the system answers during the run.
+  datatype Calls = Calls(
+    statusTimes: StatusTimeObservations,
+    failures: NativeFailureRequest -> int,
+    parses: map<TimeParseRequest, ParsedTimeResult>,
+    now: int
+  )
+
+  // A time in seconds since the epoch, with nanoseconds.
+  datatype Instant = Instant(sec: int, nsec: int)
+
+  // The result of the search for the time to show.
+  datatype Source = Found(instant: Instant) | Failed(diagnostic: Bytes)
+
+  function ReferenceText(path: string, reason: string): Bytes
+  {
+    "date: " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(reason) + "\n"
+  }
+
+  // The time is the modification time of -r's file, or what the native parser makes of the -d text and the
+  // clock, or else the clock, which has no nanoseconds here. Which texts the parser accepts, and what time they
+  // name, is an observation and not stated here.
+  ghost predicate SourceOf(raw: DateCmdRaw, calls: Calls, fs: FileSystem, source: Source)
   {
     if raw.reference.Some? then
-      exists result: W.IOResult<W.FileTimeStatus> ::
-        C.GetFileTimesSpec(fs, filesystem, raw.reference.value, true, result.Ok?,
-                           Times(result).atimeSec, Times(result).atimeNsec, Times(result).mtimeSec, Times(result).mtimeNsec,
-                           Times(result).isDir, Times(result).isSymlink, Times(result).device, Times(result).inode,
-                           Times(result).linkCount, C.ResultErrno(result)) &&
-        selection == (if result.Ok? then Instant(Times(result).mtimeSec, Times(result).mtimeNsec)
-                      else SelectionError(ErrorText(FileFailure, SE.SpecQuoteFBytes(U.Encode(raw.reference.value)),
-                                                    C.CLocaleErrnoTextResult(C.ResultErrno(result)))))
+      var path := raw.reference.value;
+      exists status: IOResult<FileTimeStatus> ::
+        C.FileTimesResultFields(calls.statusTimes, calls.failures, fs, path, true, status) &&
+        match status
+        case Err(error) => source == Failed(ReferenceText(path, ErrorReason(error)))
+        case Ok(file) => source == Found(Instant(file.mtimeSec, file.mtimeNsec))
     else if raw.date.Some? then
-      var result := C.TrustedTimeParseResultFields(parses, W.DateParseRequest(raw.date.value, now, 0));
-      selection == (if result.ok then Instant(result.sec, result.nsec)
-                    else SelectionError(ErrorText(InvalidDate, C.QuoteArgumentResult(U.Encode(raw.date.value)))))
-    else selection == Instant(now, 0)
+      var reading := C.TrustedTimeParseResultFields(calls.parses, DateParseRequest(raw.date.value, calls.now, 0));
+      source == if reading.ok then Found(Instant(reading.sec, reading.nsec))
+      else Failed(InvalidDateText(C.QuoteArgumentResult(Utf8.Encode(raw.date.value))))
+    else source == Found(Instant(calls.now, 0))
   }
 
-  function Weekday(seconds: int): int { (seconds / 86400 + 4) % 7 }
-  function Ordinal(seconds: int, year: int): int
-  { seconds / 86400 + 719468 - M.MarchYearStart(year - 1) - 305 }
-  function IsoThursday(seconds: int): int
-  { seconds + (3 - (seconds / 86400 + 3) % 7) * 86400 }
+  // One printed piece of a directive: a number of a fixed width, or a text.
+  datatype Atom = Numeric(value: int, width: nat, pad: char) | Text(text: string)
 
+  function Weekday(seconds: int): int
+  {
+    (seconds / 86400 + 4) % 7
+  }
+
+  // The day of the year, from 1.
+  function Ordinal(seconds: int, year: int): int
+  {
+    seconds / 86400 + 719468 - M.MarchYearStart(year - 1) - 305
+  }
+
+  // The Thursday of the week, whose year and day give the ISO 8601 week.
+  function IsoThursday(seconds: int): int
+  {
+    seconds + (3 - (seconds / 86400 + 3) % 7) * 86400
+  }
+
+  function MonthName(month: int, full: bool): string
+  {
+    var abbreviated := map[1 := "Jan", 2 := "Feb", 3 := "Mar", 4 := "Apr", 5 := "May", 6 := "Jun",
+                           7 := "Jul", 8 := "Aug", 9 := "Sep", 10 := "Oct", 11 := "Nov", 12 := "Dec"];
+    var names := map[1 := "January", 2 := "February", 3 := "March", 4 := "April", 5 := "May", 6 := "June",
+                     7 := "July", 8 := "August", 9 := "September", 10 := "October", 11 := "November",
+                     12 := "December"];
+    if month in names then (if full then names[month] else abbreviated[month]) else ""
+  }
+
+  function WeekdayName(weekday: int, full: bool): string
+  {
+    var short := map[0 := "Sun", 1 := "Mon", 2 := "Tue", 3 := "Wed", 4 := "Thu", 5 := "Fri", 6 := "Sat"];
+    var names := map[0 := "Sunday", 1 := "Monday", 2 := "Tuesday", 3 := "Wednesday", 4 := "Thursday",
+                     5 := "Friday", 6 := "Saturday"];
+    if weekday in names then (if full then names[weekday] else short[weekday]) else ""
+  }
+
+  // %g. GNU adds the step to the next ISO year to the remainder of the calendar year, so the last days of a
+  // negative century year print 01 and not 99.
+  function IsoShortYear(year: int, isoYear: int): int
+  {
+    if year < 0 && year % 100 == 0 && isoYear == year + 1 then 1
+    else (if isoYear < 0 then -isoYear else isoYear) % 100
+  }
+
+  // The year that the C library prints for %c, whose 32-bit signed arithmetic overflows.
+  function LibraryYear(year: int): int
+  {
+    if year < 0x8000_0000 then year else year - 0x1_0000_0000
+  }
+
+  // The directive %`code` in UTC and the C locale. An unknown directive prints itself.
   function Meaning(code: char, seconds: int, nanos: int, civil: M.Civil, iso: M.Civil): seq<Atom>
   {
     var y := Numeric(civil.year, 4, '0');
@@ -288,69 +373,60 @@ module DateSpec {
     var weekday := Text(WeekdayName(Weekday(seconds), false));
     var hour12 := Numeric((civil.hour + 11) % 12 + 1, 2, '0');
     var ampm := Text(if civil.hour < 12 then "AM" else "PM");
+    var shortYear := Numeric((if civil.year < 0 then -civil.year else civil.year) % 100, 2, '0');
     var colon := Text(":");
     var slash := Text("/");
     var dash := Text("-");
     var space := Text(" ");
-    if code == '%' then [Text("%")]
-    else if code == 'Y' then [y]
-    else if code == 'm' then [m]
-    else if code == 'd' then [d]
-    else if code == 'H' then [h]
-    else if code == 'M' then [minute]
-    else if code == 'S' then [second]
-    else if code == 's' then [Numeric(seconds, 1, '0')]
-    else if code == 'N' then [Numeric(nanos, 9, '0')]
-    else if code == 'a' then [weekday]
-    else if code == 'A' then [Text(WeekdayName(Weekday(seconds), true))]
-    else if code == 'b' || code == 'h' then [month]
-    else if code == 'B' then [Text(MonthName(civil.month, true))]
-    else if code == 'C' then (if civil.year < 0 then [Text("-"), Numeric((-civil.year) / 100, 1, '0')] else [Numeric(civil.year / 100, 2, '0')])
-    else if code == 'y' then [Numeric((if civil.year < 0 then -civil.year else civil.year) % 100, 2, '0')]
-    else if code == 'e' then [Numeric(civil.day, 2, ' ')]
-    else if code == 'k' then [Numeric(civil.hour, 2, ' ')]
-    else if code == 'l' then [Numeric((civil.hour + 11) % 12 + 1, 2, ' ')]
-    else if code == 'I' then [hour12]
-    else if code == 'j' then [Numeric(Ordinal(seconds, civil.year), 3, '0')]
-    else if code == 'u' then [Numeric((seconds / 86400 + 3) % 7 + 1, 1, '0')]
-    else if code == 'w' then [Numeric(Weekday(seconds), 1, '0')]
-    else if code == 'q' then [Numeric((civil.month - 1) / 3 + 1, 1, '0')]
-    else if code == 'U' then [Numeric((Ordinal(seconds, civil.year) + 6 - Weekday(seconds)) / 7, 2, '0')]
-    else if code == 'W' then [Numeric((Ordinal(seconds, civil.year) + 6 - (seconds / 86400 + 3) % 7) / 7, 2, '0')]
-    else if code == 'G' then [Numeric(iso.year, 4, '0')]
-    else if code == 'g' then [Numeric((if iso.year < 0 then -iso.year else iso.year) % 100, 2, '0')]
-    else if code == 'V' then [Numeric((Ordinal(IsoThursday(seconds), iso.year) - 1) / 7 + 1, 2, '0')]
-    else if code == 'p' then [ampm]
-    else if code == 'P' then [Text(if civil.hour < 12 then "am" else "pm")]
-    else if code == 'n' then [Text("\n")]
-    else if code == 't' then [Text("\t")]
-    else if code == 'z' then [Text("+0000")]
-    else if code == 'Z' then [Text("UTC")]
-    else if code == 'T' || code == 'X' then [h, colon, minute, colon, second]
-    else if code == 'R' then [h, colon, minute]
-    else if code == 'r' then [hour12, colon, minute, colon, second, space, ampm]
-    else if code == 'D' then [m, slash, d, slash, Numeric((if civil.year < 0 then -civil.year else civil.year) % 100, 2, '0')]
-    else if code == 'x' then [m, slash, d, slash, Numeric(civil.year % 100, 2, '0')]
-    else if code == 'F' then [Text(if civil.year >= 10000 then "+" else ""), y, dash, m, dash, d]
-    else if code == 'c' then [weekday, space, month, space, Numeric(civil.day, 2, ' '), space,
-                              h, colon, minute, colon, second, space, Numeric(civil.year, 1, '0')]
-    else [Text("%" + [code])]
-  }
-
-  function MonthName(month: int, full: bool): string
-  {
-    var abbreviated := map[1 := "Jan", 2 := "Feb", 3 := "Mar", 4 := "Apr", 5 := "May", 6 := "Jun",
-                           7 := "Jul", 8 := "Aug", 9 := "Sep", 10 := "Oct", 11 := "Nov", 12 := "Dec"];
-    var names := map[1 := "January", 2 := "February", 3 := "March", 4 := "April", 5 := "May", 6 := "June",
-                     7 := "July", 8 := "August", 9 := "September", 10 := "October", 11 := "November", 12 := "December"];
-    if month in names then (if full then names[month] else abbreviated[month]) else ""
-  }
-
-  function WeekdayName(weekday: int, full: bool): string
-  {
-    var short := map[0 := "Sun", 1 := "Mon", 2 := "Tue", 3 := "Wed", 4 := "Thu", 5 := "Fri", 6 := "Sat"];
-    var names := map[0 := "Sunday", 1 := "Monday", 2 := "Tuesday", 3 := "Wednesday", 4 := "Thursday", 5 := "Friday", 6 := "Saturday"];
-    if weekday in names then (if full then names[weekday] else short[weekday]) else ""
+    match code
+    case '%' => [Text("%")]
+    case 'Y' => [y]
+    case 'm' => [m]
+    case 'd' => [d]
+    case 'H' => [h]
+    case 'M' => [minute]
+    case 'S' => [second]
+    case 's' => [Numeric(seconds, 1, '0')]
+    case 'N' => [Numeric(nanos, 9, '0')]
+    case 'a' => [weekday]
+    case 'A' => [Text(WeekdayName(Weekday(seconds), true))]
+    case 'b' => [month]
+    case 'h' => [month]
+    case 'B' => [Text(MonthName(civil.month, true))]
+    case 'C' =>
+      if civil.year < 0 then [Text("-"), Numeric((-civil.year) / 100, 1, '0')]
+      else [Numeric(civil.year / 100, 2, '0')]
+    case 'y' => [shortYear]
+    case 'e' => [Numeric(civil.day, 2, ' ')]
+    case 'k' => [Numeric(civil.hour, 2, ' ')]
+    case 'l' => [Numeric((civil.hour + 11) % 12 + 1, 2, ' ')]
+    case 'I' => [hour12]
+    case 'j' => [Numeric(Ordinal(seconds, civil.year), 3, '0')]
+    case 'u' => [Numeric((seconds / 86400 + 3) % 7 + 1, 1, '0')]
+    case 'w' => [Numeric(Weekday(seconds), 1, '0')]
+    case 'q' => [Numeric((civil.month - 1) / 3 + 1, 1, '0')]
+    case 'U' => [Numeric((Ordinal(seconds, civil.year) + 6 - Weekday(seconds)) / 7, 2, '0')]
+    case 'W' => [Numeric((Ordinal(seconds, civil.year) + 6 - (seconds / 86400 + 3) % 7) / 7, 2, '0')]
+    case 'G' => [Numeric(iso.year, 4, '0')]
+    case 'g' => [Numeric(IsoShortYear(civil.year, iso.year), 2, '0')]
+    case 'V' => [Numeric((Ordinal(IsoThursday(seconds), iso.year) - 1) / 7 + 1, 2, '0')]
+    case 'p' => [ampm]
+    case 'P' => [Text(if civil.hour < 12 then "am" else "pm")]
+    case 'n' => [Text("\n")]
+    case 't' => [Text("\t")]
+    case 'z' => [Text("+0000")]
+    case 'Z' => [Text("UTC")]
+    case 'T' => [h, colon, minute, colon, second]
+    case 'X' => [h, colon, minute, colon, second]
+    case 'R' => [h, colon, minute]
+    case 'r' => [hour12, colon, minute, colon, second, space, ampm]
+    case 'D' => [m, slash, d, slash, shortYear]
+    case 'x' => [m, slash, d, slash, Numeric(civil.year % 100, 2, '0')]
+    case 'F' => [Text(if civil.year >= 10000 then "+" else ""), y, dash, m, dash, d]
+    case 'c' =>
+      [weekday, space, month, space, Numeric(civil.day, 2, ' '), space, h, colon, minute, colon, second, space,
+       Numeric(LibraryYear(civil.year), 1, '0')]
+    case _ => [Text("%" + [code])]
   }
 
   ghost predicate AtomText(atom: Atom, text: string)
@@ -367,8 +443,9 @@ module DateSpec {
     (forall i: int | 0 <= i < |atoms| :: cuts[i] <= cuts[i + 1] && AtomText(atoms[i], text[cuts[i]..cuts[i + 1]]))
   }
 
-  ghost predicate Token(format: string, lo: nat, hi: nat, seconds: int, nanos: int,
-                        civil: M.Civil, iso: M.Civil, text: string)
+  // format[lo..hi] is one character or directive, and `text` is what it prints.
+  ghost predicate Token(
+    format: string, lo: nat, hi: nat, seconds: int, nanos: int, civil: M.Civil, iso: M.Civil, text: string)
   {
     lo < hi <= |format| &&
     if format[lo] != '%' then hi == lo + 1 && text == [format[lo]]
@@ -379,11 +456,15 @@ module DateSpec {
       hi == lo + 4 && text == "+00:00:00"
     else if lo + 4 < |format| && format[lo + 1..lo + 4] == ":::" && format[lo + 4] == 'z' then
       hi == lo + 5 && text == "+00"
-    else hi == lo + 2 && exists cuts: seq<nat> {:trigger AtomPartition(Meaning(format[lo + 1], seconds, nanos, civil, iso), text, cuts)} :: AtomPartition(Meaning(format[lo + 1], seconds, nanos, civil, iso), text, cuts)
+    else
+      hi == lo + 2 &&
+      exists cuts: seq<nat> {:trigger AtomPartition(Meaning(format[lo + 1], seconds, nanos, civil, iso), text, cuts)} ::
+        AtomPartition(Meaning(format[lo + 1], seconds, nanos, civil, iso), text, cuts)
   }
 
-  ghost predicate FormatPartition(format: string, seconds: int, nanos: int,
-                                  civil: M.Civil, iso: M.Civil, text: string, inputCuts: seq<nat>, outputCuts: seq<nat>)
+  ghost predicate FormatPartition(
+    format: string, seconds: int, nanos: int, civil: M.Civil, iso: M.Civil, text: string,
+    inputCuts: seq<nat>, outputCuts: seq<nat>)
   {
     |inputCuts| == |outputCuts| && |inputCuts| > 0 && inputCuts[0] == 0 && outputCuts[0] == 0 &&
     inputCuts[|inputCuts| - 1] == |format| && outputCuts[|outputCuts| - 1] == |text| &&
@@ -395,50 +476,69 @@ module DateSpec {
   }
 
   ghost predicate Formatted(format: string, seconds: int, nanos: int, civil: M.Civil, iso: M.Civil, text: string)
-  { exists inputCuts: seq<nat>, outputCuts: seq<nat> :: FormatPartition(format, seconds, nanos, civil, iso, text, inputCuts, outputCuts) }
+  {
+    exists inputCuts: seq<nat>, outputCuts: seq<nat> ::
+      FormatPartition(format, seconds, nanos, civil, iso, text, inputCuts, outputCuts)
+  }
 
-  ghost predicate TimeOutput(format: string, seconds: int, nanos: int, stdout: W.Bytes, stderr: W.Bytes, code: int)
+  // The formatted time and a newline. A year that does not fit GNU's struct tm is an error.
+  ghost predicate Shown(format: string, instant: Instant, report: Report)
   {
     exists civil: M.Civil, iso: M.Civil ::
-      M.Calendar(seconds, civil) && M.Calendar(IsoThursday(seconds), iso) &&
+      M.Calendar(instant.sec, civil) && M.Calendar(IsoThursday(instant.sec), iso) &&
       if -2147481748 <= civil.year <= 2147485547 then
-        stderr == [] && code == 0 && exists text: string :: Formatted(format, seconds, nanos, civil, iso, text) && stdout == U.Encode(text + "\n")
-      else stdout == "\n" && code == 1 && exists text: string ::
-             M.NumberText(seconds, 1, '0', text) && stderr == ErrorText(Range, C.QuoteArgumentResult(U.Encode(text)))
+        exists text: string ::
+          Formatted(format, instant.sec, instant.nsec, civil, iso, text) &&
+          report == Printed(Utf8.Encode(text + "\n"), 0)
+      else
+        exists digits: string ::
+          M.NumberText(instant.sec, 1, '0', digits) &&
+          report == Report(
+            [Diag("date: time " + C.QuoteArgumentResult(Utf8.Encode(digits)) + " is out of range\n"), Out("\n")], 1)
   }
 
-  ghost predicate Plan(raw: S.DateCmdRaw, fs: W.FileSystem, now: int,
-                       parses: map<W.TimeParseRequest, W.ParsedTimeResult>, filesystem: W.TrustedFilesystemRequest -> W.TrustedFilesystemResult,
-                       stdout: W.Bytes, stderr: W.Bytes, code: int)
+  // Format flags, widths and modifiers are left out, and so is %N of the current time.
+  ghost predicate Rendered(raw: DateCmdRaw, format: string, instant: Instant, report: Report)
   {
-    if Early(raw) then EarlyPlan(raw, stdout, stderr, code)
+    if HasDirective(format, ModifierStarts) then
+      report == Rejected(
+        CliText.NotSupportedText(
+          "date", "a flag, width or modifier in format " + C.QuoteArgumentResult(Utf8.Encode(format))), 1)
+    else if raw.date.None? && raw.reference.None? && HasDirective(format, {'N'}) then
+      report == Rejected(CliText.NotSupportedText("date", "'%N' of the current time"), 1)
+    else Shown(format, instant, report)
+  }
+
+  // A refused argument of -I or --rfc-3339 decides first, then --help or --version, then the checks of the
+  // command line, then the time source.
+  twostate predicate PreparedSpec(raw: DateCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.statusObservationsRegion
+  {
+    var calls := Calls(io.statusObservations(), old(io.trustedNativeFailures()), old(io.trustedTimeParses()),
+                       old(io.now()));
+    if exists shortcut | shortcut in raw.shortcuts :: !Accepted(shortcut) then
+      exists i: nat :: FirstRefused(raw.shortcuts, i) && report == Rejected(RefusalText(raw.shortcuts[i]), 1)
+    else if !raw.mode.ModeRun? then
+      report == Printed(Utf8.Encode(if raw.mode.ModeHelp? then HelpText else VersionText), 0)
+    else if raw.date.Some? && raw.reference.Some? then
+      report == Rejected(UsageText("the options to specify dates for printing are mutually exclusive"), 1)
+    else if |raw.operands| > 1 then
+      report == Rejected(UsageText("extra operand " + C.QuoteArgumentResult(Utf8.Encode(raw.operands[1]))), 1)
+    else if HasFormatOperand(raw.operands) && raw.shortcuts != [] then
+      report == Rejected("date: multiple output formats specified\n", 1)
+    else if |raw.operands| == 1 && !HasFormatOperand(raw.operands) then
+      report == Rejected(OperandText(raw, C.QuoteArgumentResult(Utf8.Encode(raw.operands[0]))), 1)
     else
-      (exists selection: Selection ::
-         Selected(raw, fs, now, parses, filesystem, selection) &&
-         (match selection
-          case SelectionError(diagnostic) => stdout == [] && stderr == diagnostic && code == 1
-          case Instant(seconds, nanos) => TimeOutput(OutputFormat(raw), seconds, nanos, stdout, stderr, code)))
+      exists source: Source ::
+        SourceOf(raw, calls, old(io.fs()), source) &&
+        match source
+        case Failed(diagnostic) => report == Rejected(diagnostic, 1)
+        case Found(instant) => Rendered(raw, OutputFormat(raw), instant, report)
   }
 
-  ghost predicate Emitted(beforeOut: W.Bytes, beforeErr: W.Bytes, afterOut: W.Bytes, afterErr: W.Bytes,
-                          streams: W.TrustedStreamRequest -> W.TrustedStreamResult, stdout: W.Bytes, stderr: W.Bytes, code: int, exit: int)
+  twostate predicate Spec(raw: DateCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
   {
-    var out := streams(W.StreamWriteStdout(beforeOut, stdout));
-    out.StreamWriteResult? &&
-    C.WriteStdoutSpec(beforeOut, streams, afterOut, stdout, out.committed, out.err) &&
-    var diagnostic := stderr + (if out.err == 0 then [] else ErrorText(WriteFailure, [], C.CLocaleErrnoTextResult(out.err)));
-    var error := streams(W.StreamWriteStderr(beforeErr, diagnostic));
-    error.StreamWriteResult? &&
-    C.WriteStderrSpec(beforeErr, streams, afterErr, diagnostic, error.committed, error.err) &&
-    exit == (if out.err == 0 && error.err == 0 then code else 1)
-  }
-
-  twostate predicate Spec(raw: S.DateCmdRaw, io: IO.IO, exit: int)
-    reads io.fsRegion, io.nowRegion, io.trustedTimeParsesRegion, io.trustedFilesystemRegion,
-          io.trustedStreamsRegion, io.stdoutRegion, io.stderrRegion
-  {
-    exists stdout: W.Bytes, stderr: W.Bytes, code: int ::
-      Plan(raw, io.fs(), io.now(), io.trustedTimeParses(), io.trustedFilesystem(), stdout, stderr, code) &&
-      Emitted(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(), io.trustedStreams(), stdout, stderr, code, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
