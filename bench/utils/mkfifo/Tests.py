@@ -92,6 +92,7 @@ def assert_parity(
     workspace: Path,
     setup: Callable[[Path], None] | None = None,
     mask: int = 0o022,
+    env: dict[str, str] | None = None,
 ) -> tuple[tuple[bytes, bytes, int], dict[str, Entry]]:
     """Compare streams, status and complete fixture effects under one umask."""
     reference_dir = workspace / "reference"
@@ -104,8 +105,8 @@ def assert_parity(
     reference, candidate = executables
     previous = os.umask(mask)
     try:
-        expected = run_coreutils_utility(reference, UTILITY, args, reference_dir)
-        actual = run_bench_utility(candidate, args, candidate_dir)
+        expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
+        actual = run_bench_utility(candidate, args, candidate_dir, env=env)
     finally:
         os.umask(previous)
     try:
@@ -350,6 +351,18 @@ def test_mode_option_forms(executables: tuple[Path, Path], tmp_path: Path, args:
     # Port getopt_long permutation, abbreviation and attached-value conventions.
     result, _ = assert_parity(executables, args, tmp_path)
     assert result == (b"", b"", 0)
+
+
+# With POSIXLY_CORRECT the options end at the first operand, so a later --help is a name.
+def test_posixly_correct_stops_at_first_operand(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    # upstream-reason: parity.
+    env = parity_env() | {"POSIXLY_CORRECT": "1"}
+    result, entries = assert_parity(executables, ["x", "--help"], tmp_path, env=env)
+    assert result == (b"", b"", 0)
+    assert set(entries) == {".", "x", "--help"}
 
 
 # A double dash makes option-looking names ordinary operands.
