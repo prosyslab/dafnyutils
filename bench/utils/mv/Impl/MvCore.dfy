@@ -8,7 +8,6 @@ module MvCore {
   import CliText
   import CliTypes
   import Utf8 = Utf8Semantics
-  import Quote = StringEscaping
   import Decimal
   import PathNames
   import opened BenchWorld
