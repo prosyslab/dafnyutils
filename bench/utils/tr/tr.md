@@ -58,15 +58,15 @@ Truncate array1 to the length of array2.
 
 ## Benchmark scope
 
-Implemented: standard input only, with `tr SET1 SET2` translation, `tr -d SET1` deletion,
-`tr -s SET1` squeezing and `tr -d -s SET1 SET2`. Sets contain literal ASCII bytes and ordered
-ASCII ranges such as `a-z`. When `SET1` is longer than `SET2`, the last byte of `SET2` is
-reused.
+Implemented: `tr SET1 SET2`, `-d SET1`, `-s SET1`, `-s SET1 SET2` and `-d -s SET1 SET2` from standard input to
+standard output, `--delete`, `--squeeze-repeats`, `--help` and `--version`. A set holds the bytes of the UTF-8
+text of its operand, GNU's backslash escapes with their warnings, and ascending ranges. `SET2` repeats its last
+byte when it is shorter than `SET1`. The operand counts, a reversed range and an empty `SET2` of a translation
+are reported as GNU reports them, and the first operand ends the options.
 
-Not implemented. These are rejected with visible benchmark diagnostics until the formal
-specification models them:
+Not implemented:
 
-- Bracket character classes such as `[:lower:]`, equivalence classes, repeat constructs and
-  escapes.
-- Complement modes and truncate mode.
-- Locale behavior and multibyte characters.
+- `-c`, `-C`, `--complement`, `-t`, `--truncate-set1` and `-A`: reported as unsupported options.
+- Character classes `[:name:]`, equivalence classes `[=c=]` and repeats `[c*]` and `[c*n]`, also with an escape
+  for `c`: the set is reported as unsupported, also where GNU would report an error in the construct. A `[:`
+  or `[=` without its closing pair and a `[c*` without a `]` stay literal bytes, as in GNU.

@@ -322,29 +322,24 @@ invariants, and `OutputErrorsNext` of
 
 ### Implementation
 
-[`DecodeSet`](../bench/utils/tr/Impl/TrCore.dfy) expands the supported literals,
-escapes, and ascending byte ranges, rejecting unsupported set constructs.
-`Command` separately collects escape warnings. `DeleteAndTranslate` removes
-selected bytes or translates them;
-translation uses the last occurrence in set one and repeats the final byte of a
-shorter set two. `SqueezeFrom` then removes adjacent repetitions belonging to the
-squeeze set. `Prepare` applies this pipeline to stdin bytes even when a read
-failure returned partial data, preserving the transformed output and adding a
-read diagnostic.
+[`ReadOperands`](../bench/utils/tr/Impl/TrCore.dfy) reads STRING1 and then
+STRING2 as GNU does. `Unquote` replaces the escapes of an operand and collects
+their warnings, and `ReadConstructs` expands the ranges; `IsLeftOut` recognizes
+the bracket constructs that are not modeled, and a reversed range ends the
+reading. `Filter` deletes or translates with a table of 256 bytes and then
+squeezes. `Prepare` checks the operand count first and reads standard input only
+when both sets are accepted.
 
 ### Proof idea
 
-[`TranslationRelation`](../bench/utils/tr/Spec/TrSpec.dfy) specifies the last matching
-set position and its clamped replacement index. `Transform` fixes the exact
-output: `Select` takes the ordered image of undeleted source positions,
-`TranslateByte` fixes each replacement, and `Squeezed` retains the starts of
-repeated runs and bytes outside the squeeze set. `PreparedSpec` equates stdout
-directly to this function's result. The retained-index and squeeze relations live
-in [`TrProof`](../bench/utils/tr/Proof/TrProof.dfy); `SelectInOrder`,
-`DeleteTranslateCanonical`, and `SqueezeCanonical` connect their witnesses to the
-sequence functions. `CoreOutputRefines` proves exact byte equality.
-Separate set-decoding and command proofs account for validation, expansion, and
-warnings before the transformation is applied.
+[`PreparedSpec`](../bench/utils/tr/Spec/TrSpec.dfy) states the warnings and sets
+with `OperandsRead`: `Unquoted` cuts an operand into escapes, and `Constructs`
+cuts the result into ranges and single bytes. The output is stated by relations.
+`Deleted` and `Squeezed` name the places of the input that stay, `Image` gives
+the byte of STRING2 for the last place of a byte in STRING1, and `Filtered`
+joins them. The loop invariants in
+[`TrProof`](../bench/utils/tr/Proof/TrProof.dfy) keep these witnesses: the
+cuts of each pass, the table after each place of STRING1, and the kept places.
 
 ## tsort
 

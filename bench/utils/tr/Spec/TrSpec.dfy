@@ -1,47 +1,21 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "TrSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module TrSpec {
-
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import IOContract
-  import TrSchema
-  import Schema = TrSchema
+  import C = IOContract
+  import CliText
+  import Quote = StringEscaping
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened TrSchema
 
-  datatype TrMode =
-    | ModeRun
-    | ModeHelp
-    | ModeVersion
-    | ModeMissingOperand(message: BenchWorld.Bytes)
-    | ModeExtraOperand(operand: string)
-    | ModeUnsupportedSet(operand: string)
-    | ModeEmptySet2
-
-  datatype TrCmd = TrCmd(
-    mode: TrMode,
-    deleteSet: bool,
-    squeeze: bool,
-    set1: BenchWorld.Bytes,
-    set2: BenchWorld.Bytes,
-    squeezeSet: BenchWorld.Bytes,
-    warnings: BenchWorld.Bytes
-  )
-
-  type SetDecode = Result.Result<BenchWorld.Bytes, string>
-  datatype ReverseRange = NoReverseRange |
-                          FoundReverseRange(first: BenchWorld.RawByte, last: BenchWorld.RawByte)
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: tr [OPTION]... STRING1 [STRING2]\n"
     + "Translate, squeeze, and/or delete characters from standard input,\n"
@@ -108,7 +82,7 @@ module TrSpec {
     + "or available locally via: info '(coreutils) tr invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "tr (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -119,631 +93,331 @@ module TrSpec {
     + "Written by Jim Meyering.\n"
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("tr: write error", 1, AtExit)
+
+  // The number of operands. -d takes STRING1 alone, -s takes one or two, and otherwise there are two.
+
+  function MinOperands(raw: TrCmdRaw): nat
   {
-    "tr: missing operand\nTry 'tr --help' for more information.\n"
+    if raw.delete == raw.squeeze then 2 else 1
   }
 
-  function MissingSet2MessageSpec(operand: string, deleteAndSqueeze: bool): BenchWorld.Bytes
+  function MaxOperands(raw: TrCmdRaw): nat
   {
-    "tr: missing operand after " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) +
-    (if deleteAndSqueeze then
-       "\nTwo strings must be given when both deleting and squeezing repeats.\n"
+    if raw.delete && !raw.squeeze then 1 else 2
+  }
+
+  // An operand as GNU quote() prints it.
+  function Quoted(operand: string): Bytes
+  {
+    Quote.SpecLocaleQuoteBytes(Utf8.Encode(operand))
+  }
+
+  function CountError(raw: TrCmdRaw): Bytes
+    requires !(MinOperands(raw) <= |raw.operands| <= MaxOperands(raw))
+  {
+    var operands := raw.operands;
+    (if operands == [] then "tr: missing operand\n"
+     else if |operands| < MinOperands(raw) then
+       "tr: missing operand after " + Quoted(operands[|operands| - 1]) + "\n" +
+       (if raw.squeeze then "Two strings must be given when both deleting and squeezing repeats.\n"
+        else "Two strings must be given when translating.\n")
      else
-       "\nTwo strings must be given when translating.\n") +
-    "Try 'tr --help' for more information.\n"
+       "tr: extra operand " + Quoted(operands[MaxOperands(raw)]) + "\n" +
+       (if |operands| == 2 then "Only one string may be given when deleting without squeezing repeats.\n" else "")) +
+    CliText.TryHelpText("tr")
   }
 
-  function ExtraOperandMessageSpec(operand: string, explainDeleteLimit: bool): BenchWorld.Bytes
+  // GNU reads STRING1 and STRING2 in two passes over their bytes: first the escapes, then the constructs.
+
+  // A byte of a set, and whether it was written as an escape.
+  datatype Element = Element(byte: RawByte, escaped: bool)
+
+  predicate IsOctal(c: char)
   {
-    "tr: extra operand " + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) +
-    (if explainDeleteLimit then
-       "\nOnly one string may be given when deleting without squeezing repeats.\n"
-     else
-       "\n") +
-    "Try 'tr --help' for more information.\n"
+    '0' <= c <= '7'
   }
 
-  function UnsupportedSetMessageSpec(operand: string): BenchWorld.Bytes
+  // The number of bytes of `text` that give its first element. A third octal digit counts only if the value
+  // stays below 256.
+  function UnitLength(text: Bytes): (length: nat)
+    requires text != []
+    ensures 1 <= length <= |text|
   {
-    match FirstReverseRangeFrom(operand, 0)
-    case FoundReverseRange(first, last) =>
-      "tr: range-endpoints of '" + DisplayRangeByte(first) + "-" +
-      DisplayRangeByte(last) +
-      "' are in reverse collating sequence order\n"
-    case NoReverseRange =>
-      "tr: unsupported set syntax '" + Utf8.Encode(operand) +
-      "' in this benchmark\n"
+    if text[0] != '\\' || |text| == 1 then 1
+    else if !IsOctal(text[1]) || |text| == 2 || !IsOctal(text[2]) then 2
+    else if |text| == 3 || !IsOctal(text[3]) || text[1] >= '4' then 3
+    else 4
   }
 
-  function EmptySet2MessageSpec(): BenchWorld.Bytes
+  function Digit(c: char): int
   {
-    "tr: when not deleting, string2 must be non-empty in this benchmark\n"
+    c as int - '0' as int
   }
 
-  function FirstReverseRangeFrom(text: string, i: nat): ReverseRange
-    requires i <= |text|
-    decreases |text| - i
+  function UnitElement(text: Bytes): Element
+    requires text != []
   {
-    if i == |text| then
-      NoReverseRange
-    else
-      var first := AtomBytes(text, i);
-      var next := AtomNext(text, i);
-      if next + 1 < |text| && text[next] == '-' && |first| == 1 then
-        var last := AtomBytes(text, next + 1);
-        if |last| == 1 && first[0] as int > last[0] as int then
-          FoundReverseRange(first[0], last[0])
-        else
-          FirstReverseRangeFrom(text, next)
-      else
-        FirstReverseRangeFrom(text, next)
+    var length := UnitLength(text);
+    if text[0] != '\\' then Element(text[0], false)
+    else if |text| == 1 then Element('\\', false)
+    else if !IsOctal(text[1]) then
+      var byte: RawByte := match text[1]
+        case 'a' => '\U{07}'
+        case 'b' => '\U{08}'
+        case 'f' => '\U{0C}'
+        case 'n' => '\n'
+        case 'r' => '\r'
+        case 't' => '\t'
+        case 'v' => '\U{0B}'
+        case other => text[1];
+      Element(byte, true)
+    else if length == 2 then Element(Digit(text[1]) as char, true)
+    else if length == 3 then Element((8 * Digit(text[1]) + Digit(text[2])) as char, true)
+    else Element((64 * Digit(text[1]) + 8 * Digit(text[2]) + Digit(text[3])) as char, true)
   }
 
-  function DisplayRangeByte(ch: BenchWorld.RawByte): BenchWorld.Bytes
+  function UnitWarning(text: Bytes): Bytes
+    requires text != []
   {
-    if ch as int < 32 || ch as int >= 127 then
-      ['\\',
-       ((('0' as int) + (ch as int / 64)) as char),
-       ((('0' as int) + (ch as int / 8) % 8) as char),
-       ((('0' as int) + (ch as int % 8)) as char)]
-    else [ch]
-  }
-
-  function IsOctal(ch: char): bool
-  {
-    '0' <= ch <= '7'
-  }
-
-  function OctalValue(ch: char): int
-    requires IsOctal(ch)
-  {
-    ch as int - '0' as int
-  }
-
-  function SimpleEscape(ch: char): char
-  {
-    if ch == 'a' then 7 as char
-    else if ch == 'b' then 8 as char
-    else if ch == 'f' then 12 as char
-    else if ch == 'n' then '\n'
-    else if ch == 'r' then '\r'
-    else if ch == 't' then '\t'
-    else if ch == 'v' then 11 as char
-    else ch
-  }
-
-  function AtomNext(text: string, i: nat): nat
-    requires i < |text|
-    ensures i < AtomNext(text, i) <= |text|
-  {
-    if text[i] != '\\' || i + 1 == |text| then i + 1
-    else if IsOctal(text[i + 1]) then
-      if i + 2 < |text| && IsOctal(text[i + 2]) then
-        if i + 3 < |text| && IsOctal(text[i + 3]) &&
-           OctalValue(text[i + 1]) < 4 then i + 4
-        else i + 3
-      else i + 2
-    else i + 2
-  }
-
-  function AtomBytes(text: string, i: nat): BenchWorld.Bytes
-    requires i < |text|
-  {
-    if text[i] != '\\' then Utf8.EncodeChar(text[i])
-    else if i + 1 == |text| then ['\\']
-    else if IsOctal(text[i + 1]) then
-      if i + 2 < |text| && IsOctal(text[i + 2]) then
-        if i + 3 < |text| && IsOctal(text[i + 3]) &&
-           OctalValue(text[i + 1]) < 4 then
-          [((OctalValue(text[i + 1]) * 64 +
-             OctalValue(text[i + 2]) * 8 +
-             OctalValue(text[i + 3])) as char)]
-        else
-          [((OctalValue(text[i + 1]) * 8 +
-             OctalValue(text[i + 2])) as char)]
-      else [(OctalValue(text[i + 1]) as char)]
-    else EscapeBytes(text[i + 1])
-  }
-
-  function AmbiguousOctalWarningSpec(text: string, i: nat): BenchWorld.Bytes
-    requires i + 3 < |text|
-  {
-    "tr: warning: the ambiguous octal escape \\" +
-    Utf8.Encode(text[i + 1..i + 4]) +
-    " is being\n\tinterpreted as the 2-byte sequence \\0" +
-    Utf8.Encode(text[i + 1..i + 3]) + ", " +
-    Utf8.EncodeChar(text[i + 3]) + "\n"
-  }
-
-  function TrailingBackslashWarningSpec(): BenchWorld.Bytes
-  {
-    "tr: warning: an unescaped backslash at end of string is not portable\n"
-  }
-
-  function WarningAtSpec(text: string, i: nat): BenchWorld.Bytes
-    requires i < |text|
-  {
-    if text[i] != '\\' then []
-    else if i + 1 == |text| then TrailingBackslashWarningSpec()
-    else if i + 3 < |text| && IsOctal(text[i + 1]) &&
-            IsOctal(text[i + 2]) && IsOctal(text[i + 3]) &&
-            OctalValue(text[i + 1]) >= 4 then
-      AmbiguousOctalWarningSpec(text, i)
+    if text[0] != '\\' then []
+    else if |text| == 1 then "tr: warning: an unescaped backslash at end of string is not portable\n"
+    else if UnitLength(text) == 3 && |text| > 3 && IsOctal(text[3]) then
+      "tr: warning: the ambiguous octal escape \\" + text[1..4] + " is being\n\tinterpreted as the 2-byte sequence \\0" +
+      text[1..3] + ", " + [text[3]] + "\n"
     else []
   }
 
-  function EscapeBytes(ch: char): BenchWorld.Bytes
+  // The first pass: `elements` and `warnings` of `text`.
+  ghost predicate Unquoted(text: Bytes, elements: seq<Element>, warnings: Bytes)
   {
-    if ch == 'a' || ch == 'b' || ch == 'f' || ch == 'n' ||
-       ch == 'r' || ch == 't' || ch == 'v' then
-      [SimpleEscape(ch)]
-    else
-      Utf8.EncodeChar(ch)
+    exists cuts: seq<nat>, notes: seq<Bytes> ::
+      |cuts| == |elements| + 1 && |notes| == |elements| && cuts[0] == 0 && cuts[|elements|] == |text| &&
+      (forall i | 0 <= i < |elements| ::
+         cuts[i] < |text| && cuts[i + 1] == cuts[i] + UnitLength(text[cuts[i]..]) &&
+         elements[i] == UnitElement(text[cuts[i]..]) && notes[i] == UnitWarning(text[cuts[i]..])) &&
+      warnings == Concat(notes)
   }
 
-  // The adjacent-pair test is a bounded existential, and
-  // the single-character test can be plain membership. `ContainsCharFrom` is
-  // gone entirely: it was sequence membership written as index recursion.
-  predicate ContainsPair(text: string, first: char, second: char)
+  // The second pass. A construct is a byte, a range "a-b" or one of the bracket forms that are left out.
+
+  predicate Bare(elements: seq<Element>, i: int, c: RawByte)
   {
-    exists k :: 0 <= k < |text| - 1 && text[k] == first && text[k + 1] == second
+    0 <= i < |elements| && elements[i] == Element(c, false)
   }
 
-  predicate StartsUnsupportedConstruct(text: string)
+  // "[:" or "[=" at i with a later ":]" or "=]".
+  predicate Delimited(elements: seq<Element>, i: nat)
   {
-    |text| > 0 && text[0] == '[' && (
-      (1 < |text| && text[1] == ':' && ContainsPair(text[2..], ':', ']')) ||
-      (1 < |text| && text[1] == '=' && ContainsPair(text[2..], '=', ']')) ||
-      (2 < |text| && text[2] == '*' && ']' in text[3..])
-    )
+    (Bare(elements, i + 1, ':') || Bare(elements, i + 1, '=')) &&
+    exists j {:trigger Bare(elements, j, elements[i + 1].byte)} | i + 2 <= j < |elements| ::
+      Bare(elements, j, elements[i + 1].byte) && Bare(elements, j + 1, ']')
   }
 
-  // Formal specification gap: GNU bracket classes, repeats,
-  // complement/truncate modes and locale-dependent collation are intentionally
-  // rejected by this relation until modeled explicitly.
-  ghost predicate RangeExpansion(lo: char, hi: char, bytes: BenchWorld.Bytes)
+  // "[c*" at i with a later "]" and no escape between the two.
+  predicate Repeated(elements: seq<Element>, i: nat)
   {
-    0 <= lo as int < 256 &&
-    0 <= hi as int < 256 &&
-    lo as int <= hi as int &&
-    |bytes| == (hi as int) - (lo as int) + 1 &&
-    forall i :: 0 <= i < |bytes| ==>
-                  bytes[i] as int == lo as int + i
+    Bare(elements, i + 2, '*') &&
+    exists j | i + 3 <= j < |elements| :: elements[j].byte == ']' && forall k | i + 3 <= k <= j :: !elements[k].escaped
   }
 
-  ghost predicate SetAtomRelation(
-    text: string, lo: nat, hi: nat, bytes: BenchWorld.Bytes
-  )
+  // A character class, an equivalence class or a repeat starts at i, well formed or not.
+  predicate LeftOutAt(elements: seq<Element>, i: nat)
   {
-    lo < |text| && hi == AtomNext(text, lo) && bytes == AtomBytes(text, lo)
+    i + 2 < |elements| && Bare(elements, i, '[') && (Delimited(elements, i) || Repeated(elements, i))
   }
 
-  opaque ghost predicate SetUnitRelation(
-    text: string,
-    lo: nat,
-    hi: nat,
-    bytes: BenchWorld.Bytes
-  )
+  predicate RangeAt(elements: seq<Element>, i: nat)
   {
-    lo < |text| &&
-    !StartsUnsupportedConstruct(text[lo..]) &&
-    var atomEnd := AtomNext(text, lo);
-    var atomBytes := AtomBytes(text, lo);
-    if atomEnd + 1 < |text| && text[atomEnd] == '-' then
-      var endEnd := AtomNext(text, atomEnd + 1);
-      var endBytes := AtomBytes(text, atomEnd + 1);
-      |atomBytes| == 1 && |endBytes| == 1 && hi == endEnd &&
-      RangeExpansion(atomBytes[0], endBytes[0], bytes)
-    else hi == atomEnd && bytes == atomBytes
+    i + 2 < |elements| && !LeftOutAt(elements, i) && Bare(elements, i + 1, '-')
   }
 
-  ghost predicate SetPartitionFrom(
-    text: string,
-    start: nat,
-    bytes: BenchWorld.Bytes,
-    inputCuts: seq<nat>,
-    outputCuts: seq<nat>
-  )
+  predicate ReversedAt(elements: seq<Element>, i: nat)
   {
-    |inputCuts| == |outputCuts| &&
-    0 < |inputCuts| &&
-    start <= |text| &&
-    inputCuts[0] == start &&
-    outputCuts[0] == 0 &&
-    inputCuts[|inputCuts| - 1] == |text| &&
-    outputCuts[|outputCuts| - 1] == |bytes| &&
-    forall i
-      {:trigger inputCuts[i], inputCuts[i + 1]}
-      {:trigger bytes[outputCuts[i]..outputCuts[i + 1]]} ::
-      0 <= i && i + 1 < |inputCuts| ==>
-        inputCuts[i] < inputCuts[i + 1] <= |text| &&
-        outputCuts[i] <= outputCuts[i + 1] <= |bytes| &&
-        SetUnitRelation(
-          text,
-          inputCuts[i],
-          inputCuts[i + 1],
-          bytes[outputCuts[i]..outputCuts[i + 1]]
-        )
+    RangeAt(elements, i) && elements[i].byte > elements[i + 2].byte
   }
 
-  ghost predicate SetPartition(
-    text: string,
-    bytes: BenchWorld.Bytes,
-    inputCuts: seq<nat>,
-    outputCuts: seq<nat>
-  )
+  function Width(elements: seq<Element>, i: nat): nat
   {
-    SetPartitionFrom(text, 0, bytes, inputCuts, outputCuts)
+    if RangeAt(elements, i) then 3 else 1
   }
 
-  ghost predicate SetBytesRelation(text: string, bytes: BenchWorld.Bytes)
+  // All bytes from `low` to `high`.
+  function ByteRange(low: RawByte, high: RawByte): Bytes
+    requires low <= high
   {
-    exists inputCuts: seq<nat>, outputCuts: seq<nat> ::
-      SetPartition(text, bytes, inputCuts, outputCuts)
+    seq(high as int - low as int + 1, i requires 0 <= i <= high as int - low as int => (low as int + i) as char)
   }
 
-  ghost predicate WarningPartitionFrom(
-    text: string,
-    start: nat,
-    warnings: BenchWorld.Bytes,
-    inputCuts: seq<nat>,
-    outputCuts: seq<nat>
-  )
+  function ConstructBytes(elements: seq<Element>, i: nat): Bytes
+    requires i < |elements|
   {
-    |inputCuts| == |outputCuts| &&
-    0 < |inputCuts| &&
-    start <= |text| &&
-    inputCuts[0] == start &&
-    outputCuts[0] == 0 &&
-    inputCuts[|inputCuts| - 1] == |text| &&
-    outputCuts[|outputCuts| - 1] == |warnings| &&
-    forall i
-      {:trigger inputCuts[i], inputCuts[i + 1]}
-      {:trigger warnings[outputCuts[i]..outputCuts[i + 1]]} ::
-      0 <= i && i + 1 < |inputCuts| ==>
-        inputCuts[i] < inputCuts[i + 1] <= |text| &&
-        inputCuts[i + 1] == AtomNext(text, inputCuts[i]) &&
-        outputCuts[i] <= outputCuts[i + 1] <= |warnings| &&
-        warnings[outputCuts[i]..outputCuts[i + 1]] ==
-        WarningAtSpec(text, inputCuts[i])
+    if RangeAt(elements, i) && elements[i].byte <= elements[i + 2].byte
+    then ByteRange(elements[i].byte, elements[i + 2].byte)
+    else [elements[i].byte]
   }
 
-  ghost predicate WarningBytesRelation(
-    text: string, warnings: BenchWorld.Bytes
-  )
+  // `cuts` are the places where the constructs start, up to the first one that ends the reading.
+  ghost predicate Cuts(elements: seq<Element>, cuts: seq<nat>)
   {
-    exists inputCuts: seq<nat>, outputCuts: seq<nat> ::
-      WarningPartitionFrom(text, 0, warnings, inputCuts, outputCuts)
+    |cuts| > 0 && cuts[0] == 0 &&
+    forall k | 0 <= k < |cuts| - 1 ::
+      cuts[k] < |elements| && !LeftOutAt(elements, cuts[k]) && !ReversedAt(elements, cuts[k]) &&
+      cuts[k + 1] == cuts[k] + Width(elements, cuts[k])
   }
 
-  ghost predicate CommandWarningsRelation(
-    raw: TrSchema.TrCmdRaw,
-    decoded: seq<SetDecode>,
-    warnings: BenchWorld.Bytes
-  )
-    requires |decoded| == |raw.operands|
+  datatype Reading = Expanded(bytes: Bytes) | Reversed(low: RawByte, high: RawByte) | LeftOut
+
+  // The second pass: the bytes of the set, or what ends the reading.
+  ghost predicate Constructs(elements: seq<Element>, reading: Reading)
   {
-    if |raw.operands| == 0 then
-      warnings == []
-    else
-      exists first: BenchWorld.Bytes ::
-        WarningBytesRelation(raw.operands[0], first) &&
-        (if |raw.operands| > 1 && decoded[0].Ok? then
-           exists second: BenchWorld.Bytes ::
-             WarningBytesRelation(raw.operands[1], second) &&
-             warnings == first + second
-         else warnings == first)
+    exists cuts: seq<nat> ::
+      Cuts(elements, cuts) &&
+      var end := cuts[|cuts| - 1];
+      if end == |elements| then
+        exists pieces: seq<Bytes> ::
+          |pieces| == |cuts| - 1 &&
+          (forall k | 0 <= k < |pieces| :: cuts[k] < |elements| && pieces[k] == ConstructBytes(elements, cuts[k])) &&
+          reading == Expanded(Concat(pieces))
+      else if LeftOutAt(elements, end) then reading == LeftOut
+      else ReversedAt(elements, end) && reading == Reversed(elements[end].byte, elements[end + 2].byte)
   }
 
-  ghost predicate SetDecodeRelation(text: string, decoded: SetDecode)
+  ghost predicate SetRead(operand: string, warnings: Bytes, reading: Reading)
   {
-    (exists bytes: BenchWorld.Bytes ::
-       SetBytesRelation(text, bytes) &&
-       decoded == Result.Ok(bytes)) ||
-    ((forall bytes: BenchWorld.Bytes :: !SetBytesRelation(text, bytes)) &&
-     decoded == Result.Err(text))
+    exists elements: seq<Element> ::
+      Unquoted(Utf8.Encode(operand), elements, warnings) && Constructs(elements, reading)
   }
 
-  ghost predicate DecodedOperandsRelation(
-    operands: seq<string>,
-    decoded: seq<SetDecode>
-  )
+  // A byte as GNU prints it in a range: itself, or three octal digits.
+  function Printable(byte: RawByte): Bytes
   {
-    |decoded| == |operands| &&
-    forall i :: 0 <= i < |operands| ==>
-                  SetDecodeRelation(operands[i], decoded[i])
+    var code := byte as int;
+    if 32 <= code < 127 then [byte]
+    else ['\\', ('0' as int + code / 64) as char, ('0' as int + code / 8 % 8) as char, ('0' as int + code % 8) as char]
   }
 
-  function DecodedBytes(decoded: SetDecode): BenchWorld.Bytes
+  function FailureText(operand: string, reading: Reading): Bytes
+    requires !reading.Expanded?
   {
-    match decoded
-    case Ok(bytes) => bytes
-    case Err(_) => []
+    match reading
+    case LeftOut => CliText.NotSupportedText("tr", "set " + Quoted(operand))
+    case Reversed(low, high) =>
+      "tr: range-endpoints of '" + Printable(low) + "-" + Printable(high) +
+      "' are in reverse collating sequence order\n"
   }
 
-  ghost predicate FirstUnsupportedOperandRelation(
-    operands: seq<string>,
-    decoded: seq<SetDecode>,
-    operand: string
-  )
+  datatype Strings = Strings(set1: Bytes, set2: Bytes) | Failed(diagnostic: Bytes)
+
+  // -s with two operands translates too.
+  predicate Translating(raw: TrCmdRaw)
   {
-    |decoded| == |operands| &&
-    exists i ::
-      0 <= i < |operands| &&
-      decoded[i] == Result.Err(operands[i]) &&
-      operand == operands[i] &&
-      forall j :: 0 <= j < i ==> decoded[j].Ok?
+    !raw.delete && |raw.operands| == 2
   }
 
-  ghost predicate CommandDecodedRelation(
-    raw: TrSchema.TrCmdRaw,
-    decoded: seq<SetDecode>,
-    cmd: TrCmd
-  )
+  // GNU reads STRING1 and then STRING2, and ends at the first that fails. Translation needs a STRING2 that is
+  // not empty, unless STRING1 is empty. `warnings` are all that are printed.
+  ghost predicate OperandsRead(raw: TrCmdRaw, warnings: Bytes, strings: Strings)
+    requires 1 <= |raw.operands| <= 2
   {
-    DecodedOperandsRelation(raw.operands, decoded) &&
-    cmd.deleteSet == raw.seenDelete &&
-    cmd.squeeze == raw.seenSqueeze &&
-    cmd.set1 ==
-    (if |raw.operands| > 0 then DecodedBytes(decoded[0]) else []) &&
-    cmd.set2 ==
-    (if |raw.operands| > 1 then DecodedBytes(decoded[1]) else []) &&
-    cmd.squeezeSet ==
-    (if raw.seenSqueeze && |raw.operands| > 1 then
-       DecodedBytes(decoded[1])
-     else if |raw.operands| > 0 then
-       DecodedBytes(decoded[0])
-     else
-       []) &&
-    CommandWarningsRelation(raw, decoded, cmd.warnings) &&
-    if raw.seenHelp &&
-       (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-      cmd.mode == ModeHelp
-    else if raw.seenVersion then
-      cmd.mode == ModeVersion
-    else if |raw.operands| == 0 then
-      cmd.mode == ModeMissingOperand(MissingOperandMessageSpec())
-    else if !raw.seenDelete && !raw.seenSqueeze &&
-            |raw.operands| == 1 then
-      cmd.mode == ModeMissingOperand(MissingSet2MessageSpec(raw.operands[0], false))
-    else if raw.seenDelete && raw.seenSqueeze &&
-            |raw.operands| == 1 then
-      cmd.mode == ModeMissingOperand(MissingSet2MessageSpec(raw.operands[0], true))
-    else if raw.seenDelete && !raw.seenSqueeze &&
-            |raw.operands| > 1 then
-      cmd.mode == ModeExtraOperand(raw.operands[1])
-    else if |raw.operands| > 2 then
-      cmd.mode == ModeExtraOperand(raw.operands[2])
-    else if exists operand ::
-              FirstUnsupportedOperandRelation(raw.operands, decoded, operand) then
-      exists operand ::
-        FirstUnsupportedOperandRelation(raw.operands, decoded, operand) &&
-        cmd.mode == ModeUnsupportedSet(operand)
-    else if !raw.seenDelete && |raw.operands| == 2 &&
-            |DecodedBytes(decoded[1])| == 0 then
-      cmd.mode == ModeEmptySet2
-    else
-      cmd.mode == ModeRun
+    var operands := raw.operands;
+    exists warned: Bytes, first: Reading ::
+      SetRead(operands[0], warned, first) &&
+      if !first.Expanded? then warnings == warned && strings == Failed(FailureText(operands[0], first))
+      else if |operands| == 1 then warnings == warned && strings == Strings(first.bytes, [])
+      else
+        exists more: Bytes, second: Reading ::
+          SetRead(operands[1], more, second) && warnings == warned + more &&
+          if !second.Expanded? then strings == Failed(FailureText(operands[1], second))
+          else if Translating(raw) && first.bytes != [] && second.bytes == [] then
+            strings == Failed("tr: when not truncating set1, string2 must be non-empty\n")
+          else strings == Strings(first.bytes, second.bytes)
   }
 
-  ghost predicate CommandRelation(raw: TrSchema.TrCmdRaw, cmd: TrCmd)
+  // The byte that `byte` becomes: the last place of `byte` in set1 counts, and set2 repeats its last byte.
+  ghost predicate Image(set1: Bytes, set2: Bytes, byte: RawByte, image: RawByte)
   {
-    exists decoded: seq<SetDecode> ::
-      CommandDecodedRelation(raw, decoded, cmd)
-  }
-
-  ghost predicate TranslationRelation(
-    set1: BenchWorld.Bytes,
-    set2: BenchWorld.Bytes,
-    inputByte: char,
-    outputByte: char
-  )
-  {
-    if inputByte !in set1 then
-      outputByte == inputByte
+    if byte !in set1 then image == byte
     else
       |set2| > 0 &&
-      exists i ::
-        0 <= i < |set1| &&
-        set1[i] == inputByte &&
-        (forall j :: i < j < |set1| ==> set1[j] != inputByte) &&
-        outputByte == set2[if i < |set2| then i else |set2| - 1]
+      exists i | 0 <= i < |set1| ::
+        set1[i] == byte && (forall j | i < j < |set1| :: set1[j] != byte) &&
+        image == set2[if i < |set2| then i else |set2| - 1]
   }
 
-  // Ordered image of a finite set of source positions. This is a mathematical
-  // sequence operation; no execution state or choice of serialization remains.
-  opaque ghost function Least(indices: set<nat>): (least: nat)
-    requires indices != {}
-    ensures least in indices
-    ensures forall j: nat | j in indices :: least <= j
-    decreases |indices|
+  // `output` holds the bytes of `input` at `places`, in order.
+  ghost predicate Picked(input: Bytes, places: seq<nat>, output: Bytes)
   {
-    var i :| i in indices;
-    if indices == {i} then
-      assert forall j: nat | j in indices :: j == i;
-      i
+    |output| == |places| &&
+    (forall k | 0 <= k < |places| :: places[k] < |input| && output[k] == input[places[k]]) &&
+    forall k, l | 0 <= k < l < |places| :: places[k] < places[l]
+  }
+
+  // -d: the bytes that are not in set1.
+  ghost predicate Deleted(input: Bytes, set1: Bytes, output: Bytes)
+  {
+    exists places: seq<nat> ::
+      Picked(input, places, output) && forall i: nat :: i in places <==> i < |input| && input[i] !in set1
+  }
+
+  // -s: of a run of one byte of `repeated`, only the first.
+  ghost predicate Squeezed(input: Bytes, repeated: Bytes, output: Bytes)
+  {
+    exists places: seq<nat> ::
+      Picked(input, places, output) &&
+      forall i: nat :: i in places <==> i < |input| && (i == 0 || input[i] != input[i - 1] || input[i] !in repeated)
+  }
+
+  // Deletion or translation.
+  ghost predicate Changed(raw: TrCmdRaw, set1: Bytes, set2: Bytes, input: Bytes, output: Bytes)
+  {
+    if raw.delete then Deleted(input, set1, output)
+    else if Translating(raw) then
+      |output| == |input| && forall k | 0 <= k < |input| :: Image(set1, set2, input[k], output[k])
+    else output == input
+  }
+
+  // The change, then the squeeze with the set of the last operand.
+  ghost predicate Filtered(raw: TrCmdRaw, set1: Bytes, set2: Bytes, input: Bytes, output: Bytes)
+  {
+    exists changed: Bytes ::
+      Changed(raw, set1, set2, input, changed) &&
+      if raw.squeeze then Squeezed(changed, if |raw.operands| == 2 then set2 else set1, output)
+      else output == changed
+  }
+
+  ghost function ReadErrorText(read: IOResult<Bytes>): Bytes
+  {
+    match read
+    case Ok(_) => []
+    case Err(error) => "tr: read error: " + Utf8.Encode(ErrorReason(error)) + "\n"
+  }
+
+  twostate predicate PreparedSpec(raw: TrCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
+  {
+    if raw.mode != ModeRun then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Printed(if raw.mode == ModeHelp then HelpText() else VersionText(), 0)
+    else if !(MinOperands(raw) <= |raw.operands| <= MaxOperands(raw)) then
+      io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(CountError(raw), 1)
     else
-      var rest := Least(indices - {i});
-      var least := if i < rest then i else rest;
-      assert forall j: nat | j in indices :: least <= j by {
-        forall j: nat | j in indices
-          ensures least <= j
-        {
-          if j != i {
-            assert j in indices - {i};
-          }
-        }
-      }
-      least
+      exists warnings: Bytes, strings: Strings ::
+        OperandsRead(raw, warnings, strings) &&
+        match strings
+        case Failed(diagnostic) =>
+          io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(warnings + diagnostic, 1)
+        case Strings(set1, set2) =>
+          var read := C.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
+          io.stdin().bytes == C.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())).bytes &&
+          exists output: Bytes ::
+            Filtered(raw, set1, set2, C.ReadResultData(read), output) &&
+            report == Report([Diag(warnings), Out(output), Diag(ReadErrorText(read))], if read.Ok? then 0 else 1)
   }
 
-  opaque ghost function Select(input: BenchWorld.Bytes, indices: set<nat>): BenchWorld.Bytes
-    requires forall i | i in indices :: i < |input|
-    decreases |indices|
+  twostate predicate Spec(raw: TrCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    if indices == {} then []
-    else
-      var i := Least(indices);
-      [input[i]] + Select(input, indices - {i})
-  }
-
-  lemma LastMatchExists(bytes: BenchWorld.Bytes, ch: char)
-    requires ch in bytes
-    ensures exists i: nat :: i < |bytes| && bytes[i] == ch &&
-                             (forall j :: i < j < |bytes| ==> bytes[j] != ch)
-    decreases |bytes|
-  {
-    if bytes[|bytes| - 1] != ch {
-      LastMatchExists(bytes[..|bytes| - 1], ch);
-    }
-  }
-
-  opaque ghost function TranslateByte(set1: BenchWorld.Bytes, set2: BenchWorld.Bytes,
-                                      ch: BenchWorld.RawByte): BenchWorld.RawByte
-    ensures |set2| == 0 ==> TranslateByte(set1, set2, ch) == ch
-    ensures TranslationRelation(set1, set2, ch, TranslateByte(set1, set2, ch)) ||
-            (|set2| == 0 && TranslateByte(set1, set2, ch) == ch)
-  {
-    if ch !in set1 || |set2| == 0 then ch
-    else
-      LastMatchExists(set1, ch);
-      var i: nat :| i < |set1| && set1[i] == ch &&
-                    (forall j :: i < j < |set1| ==> set1[j] != ch);
-      set2[if i < |set2| then i else |set2| - 1]
-  }
-
-  opaque ghost function DeleteTranslate(cmd: TrCmd, input: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    var kept := Select(input, set i: nat | i < |input| &&
-                                           (!cmd.deleteSet || input[i] !in cmd.set1) :: i);
-    if cmd.deleteSet then kept
-    else seq(|kept|, i requires 0 <= i < |kept| =>
-           TranslateByte(cmd.set1, cmd.set2, kept[i]))
-  }
-
-  opaque ghost function Squeezed(input: BenchWorld.Bytes,
-                                 squeezeSet: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    Select(input, set i: nat | i < |input| &&
-                               (i == 0 || input[i] !in squeezeSet || input[i] != input[i - 1]) :: i)
-  }
-
-  ghost function Transform(cmd: TrCmd, input: BenchWorld.Bytes): BenchWorld.Bytes
-  {
-    var translated := DeleteTranslate(cmd, input);
-    if cmd.squeeze then Squeezed(translated, cmd.squeezeSet) else translated
-  }
-
-
-  function ReadErrorText(reason: string): BenchWorld.Bytes
-  {
-    "tr: read error: " + Utf8.Encode(reason) + "\n"
-  }
-
-  ghost function ReadError(err: int): BenchWorld.Bytes
-  {
-    ReadErrorText(IOContract.CLocaleErrnoTextResult(err))
-  }
-
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    "tr: write error: " + Utf8.Encode(reason) + "\n"
-  }
-
-  function WriteErrorAfterReadFailure(): StreamWorld.Bytes
-  {
-    "tr: write error\n"
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then []
-                             else if normalExit != 0 then WriteErrorAfterReadFailure()
-                             else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: TrSchema.TrCmdRaw, io: BenchIO.IO, exit: int, resultStdout: StreamWorld.Bytes, resultStderr: StreamWorld.Bytes)
-    reads io.Footprint()
-  {
-    exists cmd: TrCmd ::
-      CommandRelation(raw, cmd) &&
-      match cmd.mode
-      case ModeHelp =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) + HelpTextSpec() &&
-        resultStderr == old(io.stderr()) &&
-        exit == 0
-      case ModeVersion =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) + VersionTextSpec() &&
-        resultStderr == old(io.stderr()) &&
-        exit == 0
-      case ModeMissingOperand(message) =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) &&
-        resultStderr == old(io.stderr()) + message &&
-        exit == 1
-      case ModeExtraOperand(operand) =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) &&
-        resultStderr == old(io.stderr()) +
-        ExtraOperandMessageSpec(operand, |raw.operands| == 2) &&
-        exit == 1
-      case ModeUnsupportedSet(operand) =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) &&
-        resultStderr == old(io.stderr()) + cmd.warnings +
-        UnsupportedSetMessageSpec(operand) &&
-        exit == 1
-      case ModeEmptySet2 =>
-        io.stdin() == old(io.stdin()) &&
-        resultStdout == old(io.stdout()) &&
-        resultStderr == old(io.stderr()) + EmptySet2MessageSpec() &&
-        exit == 1
-      case ModeRun =>
-        var read := IOContract.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
-        var input := IOContract.ReadResultData(read);
-        io.stdin() == IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams())) &&
-        resultStdout == old(io.stdout()) + Transform(cmd, input) &&
-        resultStderr == old(io.stderr()) + cmd.warnings +
-        (if read.Ok? then [] else ReadError(IOContract.ResultErrno(read))) &&
-        exit == (if read.Ok? then 0 else 1)
-  }
-
-  twostate predicate Spec(raw: Schema.TrCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, old(io.stdout()) + output, old(io.stderr()) + diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

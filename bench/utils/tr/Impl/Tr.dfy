@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/TrSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "TrCore.dfy"
-include "../Spec/TrSpec.dfy"
 include "../Proof/TrProof.dfy"
 
 module Tr {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import TrSchema
-  import Exec = TrCore
-  import TS = TrSpec
+  import CliTypes
+  import S = TrSchema
+  import Core = TrCore
   import Proof = TrProof
+  import Spec = TrSpec
 
-  class {:termination false} TrBenchmarkItem extends BenchItem.BenchmarkItemTwostate<TrSchema.TrCmdRaw> {
-    constructor()
-    {
-    }
+  class TrBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.TrCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,27 @@ module Tr {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := TrSchema.Schema();
+      schema := S.Schema();
     }
 
+    // GNU tr ends the options at the first operand.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := TrSchema.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: TrSchema.TrCmdRaw)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.TrCmdRaw)
     {
-      raw := TrSchema.Decode(parsed);
+      raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := TrSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (result: CliTypes.CliPlan<TrSchema.TrCmdRaw>)
-    {
-      result := TrSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: TrSchema.TrCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.TrCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures TS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Exec.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

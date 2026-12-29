@@ -1,12 +1,18 @@
 """Check tr stdin byte-transform parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,7 +20,9 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
+    run_candidate,
     run_coreutils_utility,
     run_dafny_verify,
 )
@@ -67,7 +75,7 @@ def run_system_tr(
 def assert_tr_parity(args: list[str], cwd: Path, *, input_data: bytes = b"") -> None:
     ref = run_system_tr(args, cwd, input_data=input_data)
     bench = run_bench_tr(args, cwd, input_data=input_data)
-    assert_result_matches_reference(ref, bench)
+    assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 # Literal set translation maps each input byte through the corresponding set2 byte.
@@ -297,6 +305,188 @@ def test_version_exits_successfully_matches_coreutils() -> None:
             run_system_tr(["--version"], cwd, input_data=b"ignored"),
             run_bench_tr(["--version"], cwd, input_data=b"ignored"),
         )
+
+
+# Translation needs a STRING2 that is not empty, unless STRING1 is empty; warnings come first.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["", ""],
+        ["", "x"],
+        ["a", ""],
+        ["a-c", ""],
+        ["a\\", ""],
+        [r"\501", ""],
+        ["-s", "a", ""],
+        ["-s", "", ""],
+        ["-d", "-s", "a", ""],
+    ],
+)
+def test_empty_sets_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/tr/tr.pl
+    assert_tr_parity(args, tmp_path, input_data=b"abc  aabb\\x")
+
+
+# A reversed range is named at its own place, also after ranges that are in order.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a-c-bz-y", "x"],
+        ["x", "a-cz-a"],
+        ["-d", "a-b-c-a"],
+        ["z-a", "b-a"],
+        ["x", "[-a-"],
+        ["9-0\\", "x"],
+    ],
+)
+def test_first_reversed_range_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    assert_tr_parity(args, tmp_path, input_data=b"abc")
+
+
+# Operand counts are checked before any set is read.
+@pytest.mark.parametrize(
+    "args", [[], ["-s"], ["-d"], ["-ds"], ["a", "b", "c"], ["z-a", "x", "y"], ["-s", "a", "b", "c"]]
+)
+def test_operand_count_diagnostics_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    assert_tr_parity(args, tmp_path)
+
+
+# The command line is read as GNU getopt reads it, and the first operand ends the options.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-dx"],
+        ["-x"],
+        ["--delete=3", "a"],
+        ["--bogus"],
+        ["--help", "--bad"],
+        ["--bad", "--help"],
+        ["--version", "-x"],
+        ["--sq", "a"],
+        ["-sd", "a", "b"],
+        ["a", "--help"],
+        ["--", "-a", "xy"],
+        ["-", "x"],
+    ],
+)
+def test_option_reading_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    assert_tr_parity(args, tmp_path, input_data=b"abc-a--help")
+
+
+# Bracket bytes that form no construct stay literal.
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "[",
+        "[]",
+        "[a",
+        "[:alpha",
+        "[=a",
+        "[a*",
+        "[[",
+        "[-a",
+        "[:a=]",
+        r"[a\*]",
+        r"[a*\]",
+        "[a-c]",
+        "a*]",
+    ],
+)
+def test_literal_brackets_match_coreutils(tmp_path: Path, operand: str) -> None:
+    assert_tr_parity(["-d", operand], tmp_path, input_data=b"[]:=*a-c=b\\")
+
+
+# Options of GNU tr that the benchmark leaves out are named, not reported as unknown.
+@pytest.mark.parametrize(
+    ("args", "option"),
+    [
+        (["-c", "a", "b"], "-c"),
+        (["-C", "a", "b"], "-C"),
+        (["--complement", "a", "b"], "--complement"),
+        (["-t", "abc", "x"], "-t"),
+        (["--truncate-set1", "abc", "x"], "--truncate-set1"),
+        (["-A", "a", "b"], "-A"),
+        (["-dc", "a"], "-c"),
+    ],
+)
+def test_left_out_option_is_reported_as_unsupported(
+    tmp_path: Path, args: list[str], option: str
+) -> None:
+    out, err, code = run_bench_tr(args, tmp_path, input_data=b"abc")
+    assert (out, code) == (b"", 1)
+    assert err == f"tr: option '{option}' is not supported by this benchmark\n".encode()
+
+
+# Character classes, equivalence classes and repeats are reported as unsupported sets.
+@pytest.mark.parametrize(
+    ("args", "quoted"),
+    [
+        (["[:lower:]", "x"], "'[:lower:]'"),
+        (["-d", "a[=b=]"], "'a[=b=]'"),
+        (["abc", "[x*]"], "'[x*]'"),
+        (["-s", r"[\n*]"], r"'[\\n*]'"),
+        (["abc", r"[\012*3]"], r"'[\\012*3]'"),
+        (["-d", "[:foo:]z-a"], "'[:foo:]z-a'"),
+    ],
+)
+def test_left_out_construct_is_reported_as_unsupported(
+    tmp_path: Path, args: list[str], quoted: str
+) -> None:
+    out, err, code = run_bench_tr(args, tmp_path, input_data=b"abc")
+    assert (out, code) == (b"", 1)
+    assert err == f"tr: set {quoted} is not supported by this benchmark\n".encode()
+
+
+# A set before the unsupported one still reports its own error, as GNU reads STRING1 first.
+def test_first_set_error_comes_before_left_out_construct(tmp_path: Path) -> None:
+    assert_tr_parity(["z-a", "[x*]"], tmp_path)
+
+
+# Standard input that is closed or a directory cannot be read.
+@pytest.mark.parametrize("source", ["closed", "directory"])
+@pytest.mark.parametrize("args", [["a", "b"], ["-d", "a"], [r"\501", "b"]])
+def test_unreadable_stdin_matches_coreutils(tmp_path: Path, source: str, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    directory = os.open(tmp_path, os.O_RDONLY)
+    try:
+        options: dict = {
+            "cwd": tmp_path,
+            "env": parity_env(),
+            "stdin": directory,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            "preexec_fn": partial(os.close, 0) if source == "closed" else None,
+        }
+        ref = subprocess.run(["tr", *args], executable=str(COREUTILS_TR), **options)
+        bench = run_candidate(BENCH_TR_DLL, args, **options)
+    finally:
+        os.close(directory)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
+
+
+# Output that cannot be written is reported after the warnings.
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+@pytest.mark.parametrize(
+    "args", [["a", "b"], [r"\501", "b"], ["-d", "abc"], ["--help"], ["--version"]]
+)
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, failure: StdoutFailure, args: list[str]
+) -> None:
+    assert_failing_stdout_matches_reference(
+        COREUTILS_TR, BENCH_TR_DLL, "tr", args, tmp_path, failure, input_data=b"abc"
+    )
+
+
+# Long inputs are translated, deleted and squeezed byte for byte.
+@pytest.mark.parametrize("args", [["a-z", "A-Z"], ["-d", "a-m"], ["-s", "a-z"], ["-ds", "x", "a"]])
+def test_long_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    assert_tr_parity(args, tmp_path, input_data=b"axaaxxnnzz \n" * 4000)
 
 
 # Deferred upstream cases name unsupported syntax excluded from this benchmark slice.
