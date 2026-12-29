@@ -481,10 +481,13 @@ Differences in what cp does:
   directory cannot be read.
 - GNU opens the target directory once and works in it, while cp names it by its path in every operation. A copy
   that moves, removes or replaces a part of that path, such as a symbolic link in the target that leads back to
-  it, or that takes away the search permission of a directory on it, makes the copies after it fail. So does a
-  destination whose whole name is longer than the system allows for a path. GNU goes on in these cases.
+  it, or that takes away the search permission of a directory on it, can then fail, as can the copies after it;
+  a destination that such a copy moved to its backup name stays there. cp also fails where the whole name of a
+  destination is longer than the system allows for a path. GNU goes on in these cases.
 - With `--parents`, two operands that reach one new destination are treated as without `--parents`: the second is
   refused as "will not overwrite just-created", except with numbered backups. GNU looks the two recorded names up
   from the current directory instead of the target, so it refuses only some spellings of one destination. For
   others it copies over the earlier copy, reports the link of `-l` that fails, or ends the run where it cannot
   look a name up.
+- With a closed standard output, GNU's handle of the target directory takes its place, so GNU gives no reason
+  for the write error where a diagnostic follows output, while cp gives "Bad file descriptor".
