@@ -494,23 +494,35 @@ environment variable is set.
 
 ## Benchmark scope
 
-Implemented: finite captured standard input copied to standard output with an explicit
-`status=none`; `bs=`, `ibs=`, `obs=`, `count=` (with `iflag=count_bytes`) and the GNU size
-suffixes; `iflag=fullblock`; `conv=lcase`, `conv=ucase`, `conv=swab` and `conv=sync`; `cbs=N` is
-validated.
+Implemented: standard input copied to standard output with `status=none`; `bs=`, `ibs=`,
+`obs=`, `cbs=` (checked; it has no effect without `conv=block` or `conv=unblock`), `count=`
+(in blocks, or in bytes with a `B` suffix or `iflag=count_bytes`) with all of GNU's number
+spellings; `iflag=fullblock` and `iflag=count_bytes`; `conv=lcase`, `ucase`, `swab` and
+`sync`; `--help` and `--version`. All operand errors and warnings of GNU are reported as GNU
+reports them, in GNU's order, including the conflicts between operands.
 
-Not implemented. A valid GNU operand outside this scope gets an explicit benchmark-scope
-diagnostic, which makes no claim of GNU parity:
+Not implemented. If GNU accepts a command line, the first operand that needs one of these
+features is refused with `dd: operand 'OPERAND' is not supported by this benchmark`:
 
-- File operands and descriptor flags: `dd` opens and truncates the output before copying, keeps
-  descriptors across reads and can seek them. Whole-file `ReadFile` and `WriteFile` cannot
-  express that failure ordering.
-- `skip`, `seek` and their aliases, record and character-set conversions (`conv=block`,
-  `conv=unblock` and the other conversions that use `cbs=N`), sparse output, `noerror`, physical
-  synchronization, and descriptor cache and permission flags.
-- Transfer statistics: the default statistics and `status=progress` use clock values that
-  `IO.dfy` does not provide, so copying requires an explicit `status=none`. `status=noxfer` is
-  pending exact record-count reporting. Help, version and parse errors do not need
-  `status=none`.
-- Interactive, infinite or device input, injected asynchronous or late failures, concurrent
-  changes, forced resource exhaustion and signal-driven statistics.
+- `if=` and `of=`: GNU opens and truncates the output before copying, keeps the descriptors
+  across reads and can seek them. Reading or writing a whole file cannot express that order.
+- `skip=`, `iseek=`, `seek=` and `oseek=`.
+- The `conv=` values `ascii`, `ebcdic`, `ibm`, `block`, `unblock`, `sparse`, `noerror`,
+  `nocreat`, `excl`, `notrunc`, `fdatasync`, `fsync`.
+- Every `iflag=` value other than `fullblock` and `count_bytes`, and every `oflag=` value.
+
+Without `status=none` as the last status level, a command line with no other refused operand
+ends with `dd: copying without 'status=none' is not supported by this benchmark`: the transfer
+statistics, `status=noxfer` and `status=progress` need record counts and clock values that are
+not modeled.
+
+Differences from GNU:
+
+- With `iflag=fullblock` a block that is not full ends the copy. GNU reads once more, which
+  returns nothing on a file or a pipe; input that arrives after the end of the input, as on a
+  terminal, is not read.
+- GNU allocates its buffers before it copies and stops with `memory exhausted` if a block size
+  does not fit into memory. Allocation is not modeled: the program may then report a failed
+  read, copy the input, or (with `conv=sync`) halt.
+- Signals (statistics on `INFO` or `USR1`), interactive input and changes to the streams by
+  other processes are not covered.

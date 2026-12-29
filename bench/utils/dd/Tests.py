@@ -1,5 +1,6 @@
 """Observable GNU dd stream parity; the benchmark cases never create fixture trees."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -178,6 +179,156 @@ def test_full_output(executables: tuple[Path, Path], operands: list[str], payloa
         )
     assert expected.returncode == actual.returncode == 1
     assert expected.stderr == actual.stderr
+
+
+def run_both(
+    executables: tuple[Path, Path],
+    args: list[str],
+    input_data: bytes = b"",
+    closed: tuple[int, ...] = (),
+) -> tuple[subprocess.CompletedProcess[bytes], subprocess.CompletedProcess[bytes]]:
+    reference, candidate = executables
+
+    def close_descriptors() -> None:
+        for descriptor in closed:
+            os.close(descriptor)
+
+    env = parity_env()
+    expected = subprocess.run(
+        ["dd", *args],
+        executable=str(reference),
+        cwd=PROJECT,
+        env=env,
+        input=input_data,
+        capture_output=True,
+        timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        check=False,
+        preexec_fn=close_descriptors,
+    )
+    actual = run_candidate(
+        candidate,
+        args,
+        cwd=PROJECT,
+        env=env,
+        input=input_data,
+        timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        preexec_fn=close_descriptors,
+    )
+    return expected, actual
+
+
+# Warn for every "0x" factor before an operand fails, and report the first operand that GNU refuses.
+@pytest.mark.parametrize(
+    "operands",
+    [
+        ["foo=0x1", "status=none"],
+        ["count=0x1x0x1", "status=none"],
+        ["count=0x1", "ibs=0"],
+        ["count=1x0x99999999999999999999", "status=none"],
+        ["count=9223372036854775807z"],
+        ["ibs=9223372036854775807z"],
+        ["ibs=1x9223372036854775807z"],
+        ["ibs=1x9223372036854775808z"],
+        ["count=+ 1"],
+        ["count= k"],
+        ["count=1gB"],
+        ["count=8EiB"],
+        ["bs=0x1"],
+        ["status=x,none"],
+        ["status=none,x"],
+        ["conv="],
+        ["conv=lcase,"],
+        ["iflag=nolinks"],
+        ["iflag=binary"],
+        ["oflag=text"],
+        ["oflag=fullblock"],
+        ["conv=lcase,ucase"],
+        ["conv=excl,nocreat", "conv=ascii,ebcdic"],
+        ["conv=block,unblock", "cbs=1"],
+        ["iflag=direct,nocache"],
+        ["oflag=direct", "oflag=nocache"],
+        ["status=none", "nothing"],
+        ["if=nofile", "count=x"],
+        ["if=x", "foo"],
+    ],
+    ids=" ".join,
+)
+def test_operand_diagnostics(executables: tuple[Path, Path], operands: list[str]) -> None:
+    # upstream: coreutils/tests/dd/misc.sh and coreutils/tests/dd/bytes.sh
+    assert_parity(executables, operands, b"abc\n")
+
+
+# Accept every spelling of a number that GNU accepts.
+@pytest.mark.parametrize(
+    "operands",
+    [
+        ["count= +1", "bs=2"],
+        ["count=k"],
+        ["count=00x1"],
+        ["count=1Bx2B"],
+        ["count=1kBx1"],
+        ["ibs=1kiB", "obs=1kD", "count=1KiB"],
+        ["bs=1w", "count=b"],
+        ["count=9223372036854775807"],
+        ["cbs=4", "status=progress", "status=noxfer", "status=none"],
+    ],
+    ids=" ".join,
+)
+def test_number_spellings(executables: tuple[Path, Path], operands: list[str]) -> None:
+    # upstream: coreutils/tests/dd/bytes.sh
+    assert_parity(executables, ["status=none", *operands], b"0123456789" * 200)
+
+
+# Say which closed standard stream could not be used or closed.
+@pytest.mark.parametrize(
+    ("operands", "payload", "closed"),
+    [
+        (["status=none"], b"abc", (0,)),
+        (["status=none", "count=0"], b"abc", (0,)),
+        (["status=none"], b"abc", (1,)),
+        (["status=none", "count=0"], b"abc", (1,)),
+        (["status=none"], b"", (1,)),
+        (["status=none"], b"abc", (0, 1)),
+        (["status=none"], b"abc", (2,)),
+        (["status=none", "count=0x1"], b"abc", (2,)),
+    ],
+    ids=["in", "in-count0", "out", "out-count0", "out-empty", "in-out", "err", "err-warning"],
+)
+def test_closed_streams(
+    executables: tuple[Path, Path], operands: list[str], payload: bytes, closed: tuple[int, ...]
+) -> None:
+    # upstream: none - GNU dd cleanup() closes both standard streams and reports a failure.
+    expected, actual = run_both(executables, operands, payload, closed)
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        expected.returncode,
+        expected.stdout,
+        expected.stderr,
+    )
+
+
+# Name the first operand that the benchmark leaves out, or the missing status=none.
+@pytest.mark.parametrize(
+    ("operands", "refused"),
+    [
+        (["if=x", "status=none"], "operand 'if=x'"),
+        (["status=none", "of=x"], "operand 'of=x'"),
+        (["status=none", "skip=1", "seek=1"], "operand 'skip=1'"),
+        (["status=none", "conv=lcase,notrunc"], "operand 'conv=lcase,notrunc'"),
+        (["status=none", "iflag=fullblock,direct"], "operand 'iflag=fullblock,direct'"),
+        (["status=none", "oflag=count_bytes"], "operand 'oflag=count_bytes'"),
+        (["count=1"], "copying without 'status=none'"),
+        (["status=none", "status=noxfer"], "copying without 'status=none'"),
+    ],
+    ids=["if", "of", "skip", "conv", "iflag", "oflag", "no-status", "status-noxfer"],
+)
+def test_unsupported_operand(
+    executables: tuple[Path, Path], operands: list[str], refused: str
+) -> None:
+    # upstream: none - Benchmark scope.
+    _, candidate = executables
+    result = run_bench_utility(candidate, operands, PROJECT, input_data=b"abc")
+    message = f"dd: {refused} is not supported by this benchmark\n".encode()
+    assert result == (b"", message, 1)
 
 
 # Verify every task-local module needed for the direct RunCore specification.

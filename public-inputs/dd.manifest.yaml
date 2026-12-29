@@ -27,9 +27,7 @@ obligation:
   symbol: Dd.DdBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: S.DdCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies if raw.mode == S.Copy && raw.error == S.None
-                   then {io.stdinRegion as object, io.stdoutRegion, io.stderrRegion}
-                   else {io.stdoutRegion as object, io.stderrRegion}
+          modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

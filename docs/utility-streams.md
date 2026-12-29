@@ -109,25 +109,27 @@ the part that it has read, and [`Holds`](../bench/utils/cut/Proof/CutProof.dfy) 
 
 ### Implementation
 
-[`ReadBlock`, `FlushFull`, and `RunCore`](../bench/utils/dd/Impl/DdCore.dfy) copy finite
-stdin to stdout with explicit `status=none`. A single bounded native read may
-return a short prefix; full-block mode accumulates these reads locally. The
-implementation applies ASCII case conversion, NUL padding and adjacent-byte
-swapping, retaining an odd byte across input records. Separate input and output
-block sizes and count limits determine when it reads and flushes. A failed
-output stops further input consumption. File descriptors, seeking and timed
-statistics are outside [this stream slice](../bench/utils/dd/dd.md).
+[`DdCore`](../bench/utils/dd/Impl/DdCore.dfy) receives the operand texts from the shared
+command-line reader. `ReadOperand` reads one operand as GNU does: its name, its number with
+suffixes and `x` factors, or its list of symbols. `Scan` stops at the first operand that GNU
+refuses and then looks for conflicts. After that `FindRefusal` names the first operand that the
+benchmark leaves out, and `Configure` takes each setting from the last operand that gives it.
+`Copy` moves standard input to standard output: one bounded read for each input block, or reads
+until the block is full with `iflag=fullblock`; then padding, case conversion and byte swapping,
+and the writes. A failed write ends the input. A closed standard input or output is also
+reported when GNU would fail to close it.
 
 ### Proof idea
 
-[`Transformed`, `InputPartition`, and `OutputPartition`](../bench/utils/dd/Spec/DdSpec.dfy)
-relate each output byte to its source position and constrain input records,
-native observations and output boundaries. They distinguish intermediate full
-blocks from the final flush, including committed prefixes and GNU's diagnostic
-choice on failure. Local append lemmas preserve those relations as blocks are
-read and written. The final `RunCore` postcondition establishes `Spec`; the
-shared `ReadStdinChunk` contract supplies only one bounded read, with no trusted
-padding, conversion or block-count policy.
+[`DdSpec`](../bench/utils/dd/Spec/DdSpec.dfy) states the operand syntax as relations on texts
+(`Parts`, `FactorOf`, `NumberRead`, `OperandRead`, `Configured`) instead of running a second
+parser, so an operand that is read differently fails to verify. The lemmas of
+[`DdProof`](../bench/utils/dd/Proof/DdProof.dfy) show that a text has one division at a
+separator and therefore one reading. `Copied` relates each output byte to its source position
+and constrains the blocks read (`InputPartition`) and the writes (`OutputPartition`), including
+the prefix that a failed write committed and the choice between GNU's two write diagnostics.
+The shared `ReadStdinChunk` contract supplies one bounded read, with no trusted padding,
+conversion or block counting.
 
 ## expand
 
