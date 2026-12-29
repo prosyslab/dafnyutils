@@ -951,7 +951,7 @@ decodes the complete input, including its final partial quartet. An invalid
 quartet takes diagnostic precedence over a later read or close error; the
 relation retains the valid one- or two-byte prefix before an invalid third or
 fourth character, respectively. File encoding preserves the actual prefix
-returned by `ReadFailureData`.
+returned by `ReadResultData`.
 
 Base64 distinguishes file-close diagnostics from read errors. Head and Tail
 also preserve bytes carried by `CloseFailed`, including selected output and any
@@ -1052,11 +1052,7 @@ text of the returned errno instead of choosing a diagnostic from a predicted one
 | `WriteCloseFailed` | All | Same as `WriteFailed` |
 
 `WriteFileSpec` and `AppendFileSpec` bind committed bytes, stage, errno and the
-resulting filesystem to the exact validated filesystem request. Legacy
-`WriteFileContractFields`/`AppendFileContractFields` project the same partial
-creation, truncation, append and close effects, but existentially hide the
-receipt and do not identify the actual observation. They cannot replace the
-bound API relation in a principal utility specification.
+resulting filesystem to the exact validated filesystem request.
 
 Files created by a failed write still follow the creation mode and owner rules.
 `CreateFile` can fail at close after creating its empty file.
@@ -1067,6 +1063,11 @@ Files created by a failed write still follow the creation mode and owner rules.
   give its GNU scenario, inputs, errors, effects and proposed observation.
 - Do not modify immutable support, add unchecked externs, reset IO observations,
   or weaken a contract to pass verification.
+- Some proofs in `bench/core` have no caller. `RenameFsIsInodeFsRename`,
+  `InodeFsRemovePathVerified`, `DirectoryResourcesNextStateFields`,
+  `DirectoryResourcesOpenedFields`, `DirectoryResourcesModeFields` and
+  `DirectoryResourcesReplaceLegacy` show that the model has the state which a
+  successful rename, removal or directory call promises. Keep them.
 - Evaluation owns GNU execution, adapters, comparison and trusted tests.
   Differential replay reproduces observed behavior; it does not prove a Dafny
   spec. Exact-spec replay is not required for contributions. See

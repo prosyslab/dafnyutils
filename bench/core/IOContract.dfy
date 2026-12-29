@@ -12,37 +12,36 @@ module IOContract {
     provides StreamObservationAdmitsRequest, TimeParseObservationAdmitsRequest
     provides StreamObservationKind, NativeSuccessFields, FilesystemObservationStatus
     provides FilesystemSuccessEffect, FilesystemWriteEffect, FilesystemSuccessPathFields
-    reveals AtCwdPathFields, AtDirPathFields, AtDirHandleAppliesFields, DirectoryParentAnchorCurrentFields, DirectoryParentAnchorForRequestFields
-    reveals ResolvePathAtDirForMetadataFields, GetFileStatusAtDirResultFields, GetFileStatusAtDirStructureContractFields, OpenDirAtDirFailureErrFields, SetModeAtDirCanSucceedFields
-    reveals SetFileModeAtDirTargetContractFields, OpenDirAtDirTargetContractFields, SetModeCanSucceedFields
+    reveals AtCwdPathFields, AtDirPathFields, DirectoryParentAnchorCurrentFields
+    reveals ResolvePathAtDirForMetadataFields
+    reveals SetModeCanSucceedFields
     reveals NativeRequestHasInvalidAbiPath, NativeErrnoFields, PathFailureErrnoFields, UnknownParentFields, AdapterRejectsFields, AdapterErrnoFields, NativeFailureErrnoFields, NativeRequestCanSucceedFields, ValidNativeFailureObservation
     reveals NativeFailureWitness, ValidNativeFailureObservations, ObservedNativeStatusResultFields, ObservedNativeStatusAtCwdResultFields, ObservedNativeFileStatusAtCwdContractFields
     reveals ObservedNativeStatusAtDirResultFields, ObservedNativeFileStatusAtDirContractFields, NativeFailureContractFields
     reveals GetEnvContractFields, EnvironmentKey, ValidEnvironment, Environment, SetsVariable, EnvEntriesRepresentEnv
     reveals GetEnvironmentContractFields, GetLoginNameContractFields, TrustedTimeParseResultFields, ParseTimestampContractFields, ParseDateContractFields
     reveals ResolvePathThroughSymlinkComponentsFields, HasTrailingSlash, ResolvePathThroughSymlinkComponentsWithVisitedFields, RawPathSegmentsFields, HasRawTerminalSpecialFields
-    reveals IsNonRootRawEntryPathFields, ResolvePathThroughSymlinkExactWithVisitedFields, DirectNoFollowResultFields, TerminalNoFollowResultFields, ResolveRawSymlinkSegmentsFields
+    reveals IsNonRootRawEntryPathFields, DirectNoFollowResultFields, TerminalNoFollowResultFields, ResolveRawSymlinkSegmentsFields
     reveals ResolvePathForMetadataFields, ModeledReadFileResultFields, BytesPrefix
     reveals FileReadResultFromOutcome, ResultErrno, ResultValue, ReadResultData, ReadResultStage
-    reveals WriteResultCommitted, WriteResultStage, ParsedResultValue, IOErrorIsDirectory, IOErrorIsReadFailure
-    reveals ReadFailureData, StreamReadResultFromOutcome, StreamWriteResultFromOutcome, ObservedReadStdinResultFields, ObservedReadStdinRemainingFields
+    reveals WriteResultCommitted, WriteResultStage, ParsedResultValue, IOErrorIsReadFailure
+    reveals StreamReadResultFromOutcome, StreamWriteResultFromOutcome, ObservedReadStdinResultFields, ObservedReadStdinRemainingFields
     reveals StandardFileSpec, ObservedStandardFileResultFields, ReadStdinChunkSpec, ObservedReadStdinChunkResultFields, ObservedReadStdinChunkRemainingFields
     reveals StdinReadChunkSize, ReadStdinOutcomeFields, InputAfterFileRead, ReadsRegularFileFields
     reveals ObservedReadFileResultFields, TrustedReadFileContractFields, ObservedOpenReadFileResultFields, TrustedOpenReadFileContractFields, TrustedReadStdinWithOutcomeContractFields
     reveals TrustedWriteWithOutcomeFields, TrustedWriteStdoutWithOutcomeContractFields, TrustedWriteStderrWithOutcomeContractFields, ReadLinkResultFields
-    reveals AfterAppendStdoutFields, AppendStdoutFields, AfterAppendStderrFields, AppendStderrFields
-    reveals IOErrorErrno, MetadataFailureErrFields, OpenDirFailureErrFields, PathExistsContractFields
+    reveals IOErrorErrno, OpenDirFailureErrFields
     reveals TrustedPathExistsContractFields, TrustedCreateFileContractFields, TrustedFilesystemEffectContractFields, TrustedFilesystemSyncContractFields, GetFileModeContractFields
     reveals StatusSampleFields, SampledStatusFields, DirectoryEntryKindAgreesFields
-    reveals GetFileStatusResultFields, FileStatusObservationFields, ObservedFileStatusResultFields, ObservedFileStatusContractFields, ObservedNativeFileStatusContractFields
+    reveals GetFileStatusResultFields, ObservedFileStatusResultFields, ObservedFileStatusContractFields, ObservedNativeFileStatusContractFields
     reveals FileStatusStructureContractFields, IsDirectoryContractFields, IsDirectoryStrictContractFields, IsSymlinkContractFields
     reveals ResolvePathForCreateNoFollowTerminalFields, ResolvePathForCreateFields, CreateFileFailureErrFields, FreshInsertionAtTimestampFields, FreshInsertionFields
     reveals DirectoryStorageObservationFields, RefreshParentDirectoryStorageFields, CreationOwnershipFields, CreatedPathOwnershipFields, CreatedRegularModeFields
-    reveals CreatedRegularRequestedModeFields, CreatedRegularOwnershipFields, CreateFileContractFields, CreateFileWithCredentialsContractFields, FsWithoutPath
+    reveals CreatedRegularRequestedModeFields, CreatedRegularOwnershipFields, CreateFileContractFields, FsWithoutPath
     reveals DeleteFsWithMetadataFields, WriteFileFailureErrFields, CompletedWriteFileEffectFields, StoredContentsEffectFields, ExistingWriteEffectFields, WriteFileOutcomeFields
-    reveals WriteFileContractFields, WriteFileWithCredentialsContractFields, ExistingAppendEffectFields, CompletedAppendEffectFields, AppendFileContractFields
+    reveals ExistingAppendEffectFields, CompletedAppendEffectFields
     reveals CreateSymlinkFailureErrFields, CreateSymlinkContractFields, CreateSymlinkWithCredentialsContractFields, DeletePathFailureErrFields, DeletePathContractFields
-    reveals DeletePathWithChangeTimeContractFields, AppliedModeFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields, SetTimesTargetOk
+    reveals DeletePathWithChangeTimeContractFields, AppliedModeFields, SetModeTargetOk, SetFileModeContractFields, SetFileModeWithChangeTimeContractFields
     reveals ObservedAppliedModeFields, AppliedModeResultFields, CwdAppliedModeFields
     reveals SegmentsAboveRemovedFields, WalkRootFields, WalkSegmentsFields, PositionRemovedChainFields
     reveals ValidTimestampNanoseconds, TimestampUpdateMatchesFields, ObservedFileTimesResultFields, FileTimesResultFields, FileTimeStatusFields, TrustedSetFileTimesContractFields
@@ -54,7 +53,7 @@ module IOContract {
     reveals RenameFs, RenameDirectoryParentLinksFields, RefreshRenameParentStorageFields, RenameFsWithMetadataFields
     reveals RenamePathContractFields, RenamePathWithChangeTimeContractFields, CLocaleErrnoTextResult, QuoteafPathResult, QuoteArgumentResult
     reveals ReadFileSpec, OpenReadFileSpec, ObservedReadLinkResultFields, ObservedReadLinkAtCwdResultFields, ReadLinkAtCwdSpec
-    reveals ReadLinkSpec, ReadStdinSpec, AppendStdoutSpec, AppendStderrSpec
+    reveals ReadLinkSpec, ReadStdinSpec
     reveals WriteStdoutSpec, WriteStderrSpec, GetCLocaleErrnoTextSpec, QuoteafPathSpec, QuoteArgumentSpec
     reveals GetEnvSpec, GetEnvironmentSpec, GetLoginNameSpec, NowSpec, ParseTimestampSpec
     reveals ParseDateSpec, PathExistsSpec, CreateFileSpec, WriteFileSpec, AppendFileSpec
@@ -80,7 +79,7 @@ module IOContract {
     reveals DirectoryResourcesReplaceLegacy, DirectoryResourcesReplaceLive, DirectoryStateRequestFields, DirectoryPositionPathFields, DirectoryNextPositionFields, DirectoryNextCapabilitiesFields, DirectoryNextFileSystemFields, WorkingDirectoryAgreesFields
     reveals DirectoryNextStateFields, DirectoryResourcesNextStateFields, DirectoryStateAtSnapshotFields, SimpleSegments, NamedDirectoryEntriesFields
     reveals FreshPosition, Extends, AddNamedDirectoryFields, ExtendNamedDirectoryTopologyFields, ExtendTopologyDomainFields
-    reveals ExtendDirectoryModelFields, DirectoryStateAtExpandedSnapshotFields, CanonicalExistingPathFields, ModeChangedRecordFields, ModeChangedRecordsFields
+    reveals ExtendDirectoryModelFields, CanonicalExistingPathFields, ModeChangedRecordFields, ModeChangedRecordsFields
     reveals ModeChangedStatusFields, ModeChangedEntryFields, ModeChangedDirectoryFields, ModeChangedTopologyFields, ModeChangedFilesystemFields
     reveals CwdContextReadStepFields, DirectoryParentAnchorForContextRequestFields, UnknownDirectoryParentErrnoFields, ResolvePathAtDirContextForMetadataFields, GetFileStatusAtDirContextResultFields
     reveals CwdStatusObservationPathFields, AtDirContextStatusObservationPathFields, CwdResolvedModeCanSucceedFields
@@ -112,11 +111,6 @@ module IOContract {
     else ""
   }
 
-  predicate AtDirHandleAppliesFields(handles: map<int, DirHandleState>, handle: int, path: Path)
-  {
-    IsAbsolutePath(path) || handle in handles
-  }
-
   // An opening snapshot authenticates the logical directory represented by a
   // live handle. Metadata changes may preserve this anchor; namespace movement
   // is not inferred from a historical pathname.
@@ -129,14 +123,6 @@ module IOContract {
     FsContainsPath(opening, path) && FsNodeAt(opening, path).Directory? &&
     FsContainsPath(fs, path) && FsNodeAt(fs, path).Directory? &&
     opening.inodes[FsIdAt(opening, path)].hostKey == fs.inodes[FsIdAt(fs, path)].hostKey
-  }
-
-  ghost predicate DirectoryParentAnchorForRequestFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, origins: map<int, FileSystem>,
-    parent: int, path: Path)
-  {
-    path == "" || (0 as char) in path || IsAbsolutePath(path) || parent !in handles ||
-    DirectoryParentAnchorCurrentFields(fs, handles, origins, parent)
   }
 
   ghost function ResolvePathAtDirForMetadataFields(
@@ -153,83 +139,6 @@ module IOContract {
     else ResolveRawSymlinkSegmentsFields(
            fs, RawPathSegmentsFields(path), 0, handles[parent].path,
            {}, SYMLINK_MAX_DEPTH, follow, false, HasTrailingSlash(path))
-  }
-
-  ghost function GetFileStatusAtDirResultFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, parent: int, path: Path, follow: bool
-  ): IOResult<FileStatus>
-  {
-    match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, follow)
-    case Err(error) => Result.Err(error)
-    case Ok(target) =>
-      var record := fs.inodes[FsIdAt(fs, target)];
-      match record.node
-      case Inaccessible(_) => Result.Err(PermissionDenied)
-      case _ =>
-        match record.links
-        case LinkCountUnknown => Result.Err(Other("unknown link count"))
-        case LinkCountKnown(_) => Result.Ok(FileStatusForRecord(record))
-  }
-
-  ghost predicate GetFileStatusAtDirStructureContractFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, parent: int, path: Path, follow: bool,
-    ok: bool, status: FileStatus, err: int)
-  {
-    0 <= err && (ok <==> err == 0) &&
-    (ok ==>
-       match GetFileStatusAtDirResultFields(fs, handles, parent, path, follow)
-       case Err(_) => false
-       case Ok(expected) => DirectoryStatusSameStructure(expected, status))
-  }
-
-  ghost function OpenDirAtDirFailureErrFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, parent: int, path: Path): int
-  {
-    match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, true)
-    case Err(error) => IOErrorErrno(error)
-    case Ok(target) => if FsNodeAt(fs, target).Directory? then 0 else Errno.ENOTDIR
-  }
-
-  ghost predicate SetModeAtDirCanSucceedFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, parent: int, path: Path, follow: bool)
-  {
-    match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, follow)
-    case Err(_) => false
-    case Ok(target) => follow || !FsNodeAt(fs, target).Symlink?
-  }
-
-  ghost predicate SetFileModeAtDirTargetContractFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, now: int, after: FileSystem,
-    parent: int, path: Path, follow: bool, mode: bv32, ok: bool, err: int)
-  {
-    FileSystemTopologyUnchangedExceptMode(fs, after) &&
-    0 <= err && (ok <==> err == 0) &&
-    (if !ok then after == fs else
-     match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, follow)
-     case Err(_) => false
-     case Ok(target) =>
-       FsContainsPath(after, target) &&
-       SetModeTargetOk(FsNodeAt(fs, target), FsNodeAt(after, target), mode,
-                       !follow && FsNodeAt(fs, target).Symlink?) &&
-       (if !follow && FsNodeAt(fs, target).Symlink? then after == fs
-        else after == FsSetPath(fs, target,
-                                WithNodeChangeTime(WithNodeMode(FsNodeAt(fs, target), mode), now, 0))))
-  }
-
-  ghost predicate OpenDirAtDirTargetContractFields(
-    fs: FileSystem, handles: map<int, DirHandleState>, after: map<int, DirHandleState>,
-    parent: int, path: Path, dots: bool, ok: bool, handle: int, err: int)
-  {
-    0 <= err && (ok <==> err == 0) &&
-    (if !ok then after == handles else
-     handle !in handles &&
-     match ResolvePathAtDirForMetadataFields(fs, handles, parent, path, true)
-     case Err(_) => false
-     case Ok(target) =>
-       FsNodeAt(fs, target).Directory? &&
-       after == handles[handle :=
-       if dots then DotDirHandleState(target, DirectoryEntriesIncludingDotsForPathFields(fs, target))
-       else DirHandleState(target, DirectoryEntriesForPathFields(fs, target))])
   }
 
   ghost predicate SetModeCanSucceedFields(fs: FileSystem, path: Path, follow: bool)
@@ -451,10 +360,6 @@ module IOContract {
   {
     ValidNativeFailureObservation(request, err) && err == observations(request)
   }
-
-
-
-
 
   predicate GetEnvContractFields(env: map<string, string>, key: string, r: IOResult<string>)
   {
@@ -682,40 +587,6 @@ module IOContract {
     !HasRawTerminalSpecialFields(path)
   }
 
-  ghost function ResolvePathThroughSymlinkExactWithVisitedFields(
-    fs: FileSystem,
-    path: Path,
-    seen: set<Path>,
-    fuel: nat,
-    followTerminalSymlink: bool
-  ): IOResult<Path>
-    decreases fuel
-  {
-    if fuel == 0 then
-      Result.Err(InvalidPath)
-    else if path in seen then
-      Result.Err(InvalidPath)
-    else if !FsContainsPath(fs, path) then
-      Result.Err(NoSuchFile)
-    else
-      match FsNodeAt(fs, path)
-      case Regular(_, _, _, _) => Result.Ok(path)
-      case Directory(_, _, _) => Result.Ok(path)
-      case Inaccessible(_) => Result.Err(PermissionDenied)
-      case Symlink(target, _, _, _) =>
-        if followTerminalSymlink then
-          var next := ResolveSymlinkTarget(path, target);
-          ResolvePathThroughSymlinkExactWithVisitedFields(
-            fs,
-            next,
-            seen + {path},
-            fuel - 1,
-            followTerminalSymlink
-          )
-        else
-          Result.Ok(path)
-  }
-
   ghost function DirectNoFollowResultFields(
     fs: FileSystem,
     path: Path
@@ -826,53 +697,6 @@ module IOContract {
       reveal FileSystemTopologyUnchangedExceptMode();
       assert id in before.inodes;
       assert id in after.inodes;
-    }
-  }
-
-  lemma DirectNoFollowResultEqualExceptModeFields(
-    before: FileSystem,
-    after: FileSystem,
-    path: Path
-  )
-    requires FileSystemTopologyUnchangedExceptMode(before, after)
-    ensures DirectNoFollowResultFields(before, path) ==
-            DirectNoFollowResultFields(after, path)
-    ensures TerminalNoFollowResultFields(before, path) ==
-            TerminalNoFollowResultFields(after, path)
-  {
-    FileSystemTopologyPathFields(before, after, path);
-    FileSystemTopologyLookupSegmentsFields(
-      before,
-      after,
-      FsSegments(before, path)
-    );
-    reveal DirectNoFollowResultFields(), TerminalNoFollowResultFields();
-    reveal FsLookupNode(), InodeFsLookupNode(), InodeFsLookupId(), FsSegments(), FsAbsolutePath();
-    if FsContainsPath(before, path) {
-      reveal FileSystemTopologyUnchangedExceptMode();
-      reveal NodeShapeUnchangedExceptMode();
-    }
-  }
-
-  lemma DirectNoFollowSuccessContainsFields(fs: FileSystem, path: Path)
-    requires DirectNoFollowResultFields(fs, path).Ok?
-    ensures FsContainsPath(fs, path)
-  {
-    reveal DirectNoFollowResultFields();
-    reveal FsLookupNode(), FsContainsPath();
-    reveal InodeFsLookupNode(), InodeFsContainsPath();
-  }
-
-  lemma TerminalNoFollowSuccessContainsFields(fs: FileSystem, path: Path)
-    requires TerminalNoFollowResultFields(fs, path).Ok?
-    ensures FsContainsPath(fs, path)
-  {
-    reveal TerminalNoFollowResultFields();
-    if path != "" {
-      DirectNoFollowSuccessContainsFields(fs, path);
-    } else {
-      reveal FsLookupNode(), FsContainsPath();
-      reveal InodeFsLookupNode(), InodeFsContainsPath();
     }
   }
 
@@ -1012,215 +836,6 @@ module IOContract {
             )
   }
 
-  // Expose one successful symlink step in a single filesystem before comparing
-  // two filesystems. This keeps recursive-call obligations local.
-  lemma ResolveRawNextSymlinkStepFields(
-    fs: FileSystem, segs: seq<string>, i: nat, current: Path,
-    seen: set<Path>, fuel: nat, followTerminalSymlink: bool,
-    requireDirectory: bool, link: Path, target: Path
-  )
-    requires i < |segs|
-    requires segs[i] != "." && segs[i] != ".."
-    requires fuel > 0 && link != ""
-    requires FsContainsPath(fs, AppendPath(current, segs[i]))
-    requires FsNodeAt(fs, AppendPath(current, segs[i])).Symlink?
-    requires FsNodeAt(fs, AppendPath(current, segs[i])).target == link
-    requires DirectNoFollowResultFields(fs, AppendPath(current, segs[i])).Ok?
-    requires i + 1 < |segs| || followTerminalSymlink || requireDirectory
-    requires ResolveRawSymlinkSegmentsFields(
-               fs, segs, i, current, seen, fuel, followTerminalSymlink, false,
-               requireDirectory) == Result.Ok(target)
-    ensures ResolveRawSymlinkSegmentsFields(
-              fs, RawPathSegmentsFields(link) + segs[i + 1..], 0,
-              if IsAbsolutePath(link) then "/" else ParentPath(AppendPath(current, segs[i])),
-              seen + {AppendPath(current, segs[i])}, fuel - 1, followTerminalSymlink, false,
-              requireDirectory || (i + 1 == |segs| && HasTrailingSlash(link))) == Result.Ok(target)
-  {
-    reveal ResolveRawSymlinkSegmentsFields();
-  }
-
-  lemma ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-    before: FileSystem,
-    after: FileSystem,
-    segs: seq<string>,
-    i: nat,
-    current: Path,
-    seen: set<Path>,
-    fuel: nat,
-    followTerminalSymlink: bool,
-    requireDirectory: bool,
-    beforeTarget: Path,
-    afterTarget: Path
-  )
-    requires FileSystemTopologyUnchangedExceptMode(before, after)
-    requires i <= |segs|
-    requires ResolveRawSymlinkSegmentsFields(
-               before, segs, i, current, seen, fuel,
-               followTerminalSymlink, false, requireDirectory
-             ) == Result.Ok(beforeTarget)
-    requires ResolveRawSymlinkSegmentsFields(
-               after, segs, i, current, seen, fuel,
-               followTerminalSymlink, false, requireDirectory
-             ) == Result.Ok(afterTarget)
-    ensures beforeTarget == afterTarget
-    decreases fuel, |segs| - i
-  {
-    reveal ResolveRawSymlinkSegmentsFields();
-    if i == |segs| {
-      DirectNoFollowResultEqualExceptModeFields(before, after, current);
-      assert TerminalNoFollowResultFields(before, current).Ok?;
-      assert TerminalNoFollowResultFields(after, current).Ok?;
-      TerminalNoFollowSuccessContainsFields(before, current);
-      TerminalNoFollowSuccessContainsFields(after, current);
-      FileSystemTopologyPathFields(before, after, current);
-      match (FsNodeAt(before, current), FsNodeAt(after, current))
-      case (Regular(_, _, _, _), Regular(_, _, _, _)) =>
-      case (Directory(_, _, _), Directory(_, _, _)) =>
-      case (Inaccessible(_), Inaccessible(_)) =>
-      case (Symlink(beforeLink, _, _, _), Symlink(afterLink, _, _, _)) =>
-        assert beforeLink == afterLink by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-        if followTerminalSymlink || requireDirectory {
-          assert beforeLink != "";
-          assert fuel > 0;
-          ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-            before,
-            after,
-            RawPathSegmentsFields(beforeLink),
-            0,
-            if IsAbsolutePath(beforeLink) then "/" else ParentPath(current),
-            seen + {current},
-            fuel - 1,
-            followTerminalSymlink,
-            requireDirectory || HasTrailingSlash(beforeLink),
-            beforeTarget,
-            afterTarget
-          );
-        }
-      case _ =>
-        assert false by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-    } else if segs[i] == "." || segs[i] == ".." {
-      DirectNoFollowResultEqualExceptModeFields(before, after, current);
-      assert TerminalNoFollowResultFields(before, current).Ok?;
-      assert TerminalNoFollowResultFields(after, current).Ok?;
-      TerminalNoFollowSuccessContainsFields(before, current);
-      TerminalNoFollowSuccessContainsFields(after, current);
-      FileSystemTopologyPathFields(before, after, current);
-      match (FsNodeAt(before, current), FsNodeAt(after, current))
-      case (Regular(_, _, _, _), Regular(_, _, _, _)) =>
-      case (Directory(_, _, _), Directory(_, _, _)) =>
-        ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-          before,
-          after,
-          segs,
-          i + 1,
-          if segs[i] == ".." then ParentPath(current) else current,
-          seen,
-          fuel,
-          followTerminalSymlink,
-          requireDirectory,
-          beforeTarget,
-          afterTarget
-        );
-      case (Inaccessible(_), Inaccessible(_)) =>
-      case (Symlink(beforeLink, _, _, _), Symlink(afterLink, _, _, _)) =>
-        assert beforeLink == afterLink by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-        assert beforeLink != "";
-        assert fuel > 0;
-        ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-          before,
-          after,
-          RawPathSegmentsFields(beforeLink) + segs[i..],
-          0,
-          if IsAbsolutePath(beforeLink) then "/" else ParentPath(current),
-          seen + {current},
-          fuel - 1,
-          followTerminalSymlink,
-          requireDirectory,
-          beforeTarget,
-          afterTarget
-        );
-      case _ =>
-        assert false by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-    } else {
-      var next := AppendPath(current, segs[i]);
-      DirectNoFollowResultEqualExceptModeFields(before, after, next);
-      assert DirectNoFollowResultFields(before, next).Ok?;
-      assert DirectNoFollowResultFields(after, next).Ok?;
-      DirectNoFollowSuccessContainsFields(before, next);
-      DirectNoFollowSuccessContainsFields(after, next);
-      FileSystemTopologyPathFields(before, after, next);
-      match (FsNodeAt(before, next), FsNodeAt(after, next))
-      case (Regular(_, _, _, _), Regular(_, _, _, _)) =>
-      case (Directory(_, _, _), Directory(_, _, _)) =>
-        ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-          before,
-          after,
-          segs,
-          i + 1,
-          next,
-          seen,
-          fuel,
-          followTerminalSymlink,
-          requireDirectory,
-          beforeTarget,
-          afterTarget
-        );
-      case (Inaccessible(_), Inaccessible(_)) =>
-      case (Symlink(beforeLink, _, _, _), Symlink(afterLink, _, _, _)) =>
-        assert beforeLink == afterLink by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-        if i + 1 < |segs| || followTerminalSymlink || requireDirectory {
-          assert beforeLink != "";
-          assert fuel > 0;
-          var remaining := segs[i + 1..];
-          ResolveRawNextSymlinkStepFields(
-            before, segs, i, current, seen, fuel,
-            followTerminalSymlink, requireDirectory, beforeLink, beforeTarget);
-          ResolveRawNextSymlinkStepFields(
-            after, segs, i, current, seen, fuel,
-            followTerminalSymlink, requireDirectory, beforeLink, afterTarget);
-          var restarted := RawPathSegmentsFields(beforeLink) + remaining;
-          var restartCurrent := if IsAbsolutePath(beforeLink) then "/" else ParentPath(next);
-          var restartDirectory := requireDirectory ||
-                                  (|remaining| == 0 && HasTrailingSlash(beforeLink));
-          assert (|remaining| == 0) == (i + 1 == |segs|);
-          hide *;
-          assert ResolveRawSymlinkSegmentsFields(
-              before, restarted, 0, restartCurrent, seen + {next}, fuel - 1,
-              followTerminalSymlink, false, restartDirectory) == Result.Ok(beforeTarget);
-          assert ResolveRawSymlinkSegmentsFields(
-              after, restarted, 0, restartCurrent, seen + {next}, fuel - 1,
-              followTerminalSymlink, false, restartDirectory) == Result.Ok(afterTarget);
-          ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-            before,
-            after,
-            restarted,
-            0,
-            restartCurrent,
-            seen + {next},
-            fuel - 1,
-            followTerminalSymlink,
-            restartDirectory,
-            beforeTarget,
-            afterTarget
-          );
-        }
-      case _ =>
-        assert false by {
-          reveal NodeShapeUnchangedExceptMode();
-        }
-    }
-  }
-
   ghost function ResolvePathForMetadataFields(fs: FileSystem, path: Path, followSymlink: bool): (result: IOResult<Path>)
     ensures result.Ok? ==>
               FsContainsPath(fs, result.v) && !FsNodeAt(fs, result.v).Inaccessible?
@@ -1242,69 +857,6 @@ module IOContract {
             case Directory(_, _, _) => Result.Ok(resolved)
             case Regular(_, _, _, _) | Symlink(_, _, _, _) => Result.Err(NotDirectory)
             case Inaccessible(_) => Result.Err(PermissionDenied)
-  }
-
-  lemma ResolvePathForMetadataSuccessfulTargetsEqualExceptModeFields(
-    before: FileSystem,
-    after: FileSystem,
-    path: Path,
-    follow: bool,
-    beforeTarget: Path,
-    afterTarget: Path
-  )
-    requires FileSystemTopologyUnchangedExceptMode(before, after)
-    requires ResolvePathForMetadataFields(before, path, follow) ==
-             Result.Ok(beforeTarget)
-    requires ResolvePathForMetadataFields(after, path, follow) ==
-             Result.Ok(afterTarget)
-    ensures beforeTarget == afterTarget
-  {
-    assert path != "";
-    assert ResolvePathThroughSymlinkComponentsFields(
-        before, path, follow
-      ) == Result.Ok(beforeTarget) by {
-      reveal ResolvePathForMetadataFields();
-    }
-    assert ResolvePathThroughSymlinkComponentsFields(
-        after, path, follow
-      ) == Result.Ok(afterTarget) by {
-      reveal ResolvePathForMetadataFields();
-    }
-    assert SYMLINK_MAX_DEPTH > 0 by {
-      reveal SYMLINK_MAX_DEPTH;
-    }
-    var walk := WalkSegmentsFields(before, path, RawPathSegmentsFields(path));
-    var root := WalkRootFields(before, path);
-    assert walk == WalkSegmentsFields(after, path, RawPathSegmentsFields(path)) &&
-           root == WalkRootFields(after, path) by {
-      reveal WalkSegmentsFields(), WalkRootFields(), FileSystemTopologyUnchangedExceptMode();
-    }
-    assert walk.Ok? &&
-           ResolveRawSymlinkSegmentsFields(
-             before, walk.v, 0, root, {}, SYMLINK_MAX_DEPTH, follow, false,
-             HasTrailingSlash(path)) == Result.Ok(beforeTarget) by {
-      reveal ResolvePathThroughSymlinkComponentsFields();
-      reveal ResolvePathThroughSymlinkComponentsWithVisitedFields();
-    }
-    assert ResolveRawSymlinkSegmentsFields(
-        after, walk.v, 0, root, {}, SYMLINK_MAX_DEPTH, follow, false,
-        HasTrailingSlash(path)) == Result.Ok(afterTarget) by {
-      reveal ResolvePathThroughSymlinkComponentsFields();
-      reveal ResolvePathThroughSymlinkComponentsWithVisitedFields();
-    }
-    ResolveRawSuccessfulTargetsEqualExceptModeFieldsInternal(
-      before,
-      after,
-      walk.v,
-      0,
-      root,
-      {},
-      SYMLINK_MAX_DEPTH,
-      follow,
-      HasTrailingSlash(path),
-      beforeTarget,
-      afterTarget
-    );
   }
 
   ghost function ModeledReadFileResultFields(fs: FileSystem, path: Path): IOResult<Bytes>
@@ -1381,20 +933,10 @@ module IOContract {
     else ParsedInstant(0, 0)
   }
 
-  function IOErrorIsDirectory(error: IOError): bool
-  {
-    error.IsDirectory? || (error.ReadFailure? && error.errno == Errno.EISDIR)
-  }
-
   function IOErrorIsReadFailure(error: IOError): bool
   {
     error.IsDirectory? ||
     (error.ReadFailure? && error.readStage != OpenFailed)
-  }
-
-  function ReadFailureData(error: IOError): Bytes
-  {
-    if error.ReadFailure? then error.partial else []
   }
 
   function StreamReadResultFromOutcome(data: Bytes, err: int, message: string): IOResult<Bytes>
@@ -1764,14 +1306,6 @@ module IOContract {
     case Err(e) => Result.Err(e)
   }
 
-  function AfterAppendStdoutFields(beforeStdout: Bytes, b: Bytes): Bytes { beforeStdout + b }
-
-  predicate AppendStdoutFields(beforeStdout: Bytes, afterStdout: Bytes, b: Bytes) { afterStdout == AfterAppendStdoutFields(beforeStdout, b) }
-
-  function AfterAppendStderrFields(beforeStderr: Bytes, b: Bytes): Bytes { beforeStderr + b }
-
-  predicate AppendStderrFields(beforeStderr: Bytes, afterStderr: Bytes, b: Bytes) { afterStderr == AfterAppendStderrFields(beforeStderr, b) }
-
   function IOErrorErrno(err: IOError): int
   {
     match err
@@ -1788,13 +1322,6 @@ module IOContract {
     case TimeParseFailure(_, _, _) => Errno.EINVAL
   }
 
-  ghost function MetadataFailureErrFields(fs: FileSystem, path: Path, followSymlink: bool): int
-  {
-    match ResolvePathForMetadataFields(fs, path, followSymlink)
-    case Err(e) => IOErrorErrno(e)
-    case Ok(resolved) => if FsContainsPath(fs, resolved) then 0 else Errno.ENOENT
-  }
-
   ghost function OpenDirFailureErrFields(fs: FileSystem, path: Path): int
   {
     match ResolvePathForMetadataFields(fs, path, true)
@@ -1806,15 +1333,6 @@ module IOContract {
         match FsNodeAt(fs, resolved)
         case Directory(_, _, _) => 0
         case _ => Errno.ENOTDIR
-  }
-
-  ghost predicate PathExistsContractFields(fs: FileSystem, path: Path, followSymlink: bool, found: bool, err: int)
-  {
-    found == (match ResolvePathForMetadataFields(fs, path, followSymlink)
-              case Err(_) => false
-              case Ok(resolved) => FsContainsPath(fs, resolved)) &&
-    err == (if found then 0
-            else MetadataFailureErrFields(fs, path, followSymlink))
   }
 
   ghost predicate TrustedPathExistsContractFields(
@@ -1908,11 +1426,6 @@ module IOContract {
           case LinkCountKnown(_) => Result.Ok(FileStatusForRecord(record))
   }
 
-  predicate FileStatusObservationFields(expected: FileStatus, observed: FileStatus)
-  {
-    observed == expected
-  }
-
   // The fields of a status that are a sample of the call. Write-back allocates
   // and frees the blocks of a file with no call, and copying a directory up in
   // overlayfs changes its link count and size.
@@ -1987,48 +1500,6 @@ module IOContract {
        match GetFileStatusResultFields(fs, path, followSymlink)
        case Ok(expected) => DirectoryStatusSameStructure(expected, status)
        case Err(_) => false)
-  }
-
-  // A mode observation is a projection of the single stat observation.
-  lemma FileStatusImpliesMode(
-    fs: FileSystem, path: Path, followSymlink: bool,
-    ok: bool, status: FileStatus, err: int
-  )
-    requires FileStatusStructureContractFields(
-               fs, path, followSymlink, ok, status, err
-             )
-    ensures GetFileModeContractFields(fs, path, followSymlink, ok, status.mode, err)
-  {
-    var resolved := ResolvePathForMetadataFields(fs, path, followSymlink);
-    if ok && resolved.Ok? {
-      var id := FsIdAt(fs, resolved.v);
-      assert fs.inodes[id].links.LinkCountKnown?;
-      assert FsNodeAt(fs, resolved.v) == fs.inodes[id].node;
-    }
-  }
-
-  // Structural metadata excludes timestamps, which may vary between ordered
-  // observations of the same path.
-  lemma FileStatusStructureImpliesMetadata(
-    fs: FileSystem, path: Path, followSymlink: bool,
-    ok: bool, status: FileStatus, err: int
-  )
-    requires FileStatusStructureContractFields(
-               fs, path, followSymlink, ok, status, err
-             )
-    ensures ok ==> PathExistsContractFields(fs, path, followSymlink, ok, err)
-    ensures IsDirectoryStrictContractFields(
-              fs, path, followSymlink, ok, status.kind == DirectoryKind, err)
-    ensures !followSymlink ==>
-              IsSymlinkContractFields(fs, path, ok, status.kind == SymlinkKind, err)
-  {
-    var resolved := ResolvePathForMetadataFields(fs, path, followSymlink);
-    if ok && resolved.Ok? {
-      var id := FsIdAt(fs, resolved.v);
-      assert fs.inodes[id].links.LinkCountKnown?;
-      assert FsNodeAt(fs, resolved.v) == fs.inodes[id].node;
-      assert InodeKindConsistent(fs.inodes[id]);
-    }
   }
 
   ghost predicate IsDirectoryContractFields(fs: FileSystem, path: Path, followSymlink: bool, ok: bool, isDir: bool, err: int)
@@ -2373,41 +1844,6 @@ module IOContract {
          ok)
   }
 
-  ghost predicate CreateFileWithCredentialsContractFields(
-    fs: FileSystem,
-    now: int,
-    umask: bv32,
-    credentials: ProcessCredentials,
-    path: Path,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-  {
-    CreateFileContractFields(fs, now, path, ok, err, fs2) &&
-    CreatedRegularOwnershipFields(
-      fs, credentials, path, ok, fs2
-    ) &&
-    CreatedRegularModeFields(fs, umask, path, ok, fs2)
-  }
-
-  lemma CreateFileWithCredentialsImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    umask: bv32,
-    credentials: ProcessCredentials,
-    path: Path,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires CreateFileWithCredentialsContractFields(
-               fs, now, umask, credentials, path, ok, err, fs2
-             )
-    ensures CreateFileContractFields(fs, now, path, ok, err, fs2)
-  {
-  }
-
   ghost function FsWithoutPath(fs: FileSystem, path: Path): FileSystem
   {
     FsRemovePath(fs, path)
@@ -2527,34 +1963,6 @@ module IOContract {
         else CompletedWriteFileEffectFields(fs, now, path, data[..committed], fs2)))
   }
 
-  ghost predicate WriteFileContractFields(
-    fs: FileSystem, now: int, path: Path, data: Bytes,
-    ok: bool, err: int, fs2: FileSystem
-  )
-  {
-    exists committed: nat, stage: FileWriteStage ::
-      WriteFileOutcomeFields(fs, now, path, data, false, ok, err, committed, stage, fs2)
-  }
-
-  ghost predicate WriteFileWithCredentialsContractFields(
-    fs: FileSystem,
-    now: int,
-    umask: bv32,
-    credentials: ProcessCredentials,
-    path: Path,
-    data: Bytes,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-  {
-    WriteFileContractFields(fs, now, path, data, ok, err, fs2) &&
-    CreatedRegularOwnershipFields(
-      fs, credentials, path, ok, fs2
-    ) &&
-    CreatedRegularModeFields(fs, umask, path, ok, fs2)
-  }
-
   // Opening an existing file for append does not touch it when no bytes are supplied.
   ghost predicate ExistingAppendEffectFields(
     fs: FileSystem,
@@ -2581,33 +1989,6 @@ module IOContract {
       if FsContainsPath(fs, target) then
         FsNodeAt(fs, target).Regular? && ExistingAppendEffectFields(fs, target, data, fs2)
       else CompletedWriteFileEffectFields(fs, now, path, data, fs2)
-  }
-
-  ghost predicate AppendFileContractFields(
-    fs: FileSystem, now: int, path: Path, data: Bytes,
-    ok: bool, err: int, fs2: FileSystem
-  )
-  {
-    exists committed: nat, stage: FileWriteStage ::
-      WriteFileOutcomeFields(fs, now, path, data, true, ok, err, committed, stage, fs2)
-  }
-
-  lemma WriteFileWithCredentialsImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    umask: bv32,
-    credentials: ProcessCredentials,
-    path: Path,
-    data: Bytes,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires WriteFileWithCredentialsContractFields(
-               fs, now, umask, credentials, path, data, ok, err, fs2
-             )
-    ensures WriteFileContractFields(fs, now, path, data, ok, err, fs2)
-  {
   }
 
   ghost function CreateSymlinkFailureErrFields(
@@ -2681,25 +2062,6 @@ module IOContract {
     CreatedPathOwnershipFields(fs, credentials, path, ok, fs2)
   }
 
-  lemma CreateSymlinkWithCredentialsImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    credentials: ProcessCredentials,
-    path: Path,
-    target: Path,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires CreateSymlinkWithCredentialsContractFields(
-               fs, now, credentials, path, target, ok, err, fs2
-             )
-    ensures CreateSymlinkContractFields(
-              fs, now, path, target, ok, err, fs2
-            )
-  {
-  }
-
   ghost function DeletePathFailureErrFields(fs: FileSystem, path: Path): int
   {
     match ResolvePathForMetadataFields(fs, path, false)
@@ -2752,21 +2114,6 @@ module IOContract {
            fs2 == DeleteFsWithMetadataFields(
              fs, target, now, parentStorage
            ))
-  }
-
-  lemma DeletePathWithChangeTimeImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    path: Path,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires DeletePathWithChangeTimeContractFields(
-               fs, now, path, ok, err, fs2
-             )
-    ensures DeletePathContractFields(fs, path, ok, err, fs2)
-  {
   }
 
   // chmod succeeds but drops set-group-ID when the caller is not in the group
@@ -2879,34 +2226,6 @@ module IOContract {
                  WithNodeMode(FsNodeAt(fs, target), applied), now, 0
                )
              ))
-  }
-
-  lemma SetFileModeWithChangeTimeImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    path: Path,
-    followSymlink: bool,
-    mode: bv32,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires SetFileModeWithChangeTimeContractFields(
-               fs, now, path, followSymlink, mode, ok, err, fs2
-             )
-    ensures SetFileModeContractFields(
-              fs, path, followSymlink, mode, ok, err, fs2
-            )
-  {
-  }
-
-  predicate SetTimesTargetOk(before: FsNode, after: FsNode, times: FileTimes)
-  {
-    if after == before then
-      NodeTimes(before) == times
-    else
-      NodeShapeUnchangedExceptTimes(before, after) &&
-      NodeTimes(after) == times
   }
 
   predicate ValidTimestampNanoseconds(nsec: int)
@@ -3611,24 +2930,6 @@ module IOContract {
                ))
   }
 
-  lemma RenamePathWithChangeTimeImpliesLegacy(
-    fs: FileSystem,
-    now: int,
-    source: Path,
-    target: Path,
-    ok: bool,
-    err: int,
-    fs2: FileSystem
-  )
-    requires RenamePathWithChangeTimeContractFields(
-               fs, now, source, target, ok, err, fs2
-             )
-    ensures RenamePathContractFields(
-              fs, source, target, ok, err, fs2
-            )
-  {
-  }
-
   // Abstract diagnostic results are shared by the named IO postconditions.
   ghost function CLocaleErrnoTextResult(err: int): string
 
@@ -3713,16 +3014,6 @@ module IOContract {
     )
   }
 
-  ghost predicate AppendStdoutSpec(beforeStdout: Bytes, afterStdout: Bytes, b: Bytes)
-  {
-    AppendStdoutFields(beforeStdout, afterStdout, b)
-  }
-
-  ghost predicate AppendStderrSpec(beforeStderr: Bytes, afterStderr: Bytes, b: Bytes)
-  {
-    AppendStderrFields(beforeStderr, afterStderr, b)
-  }
-
   ghost predicate WriteStdoutSpec(
     beforeStdout: Bytes,
     beforeTrustedStreams: (TrustedStreamRequest) -> TrustedStreamResult,
@@ -3765,8 +3056,6 @@ module IOContract {
   {
     quoted == QuoteArgumentResult(value)
   }
-
-
 
   ghost predicate GetEnvSpec(beforeEnv: Environment, key: string, r: IOResult<string>)
   {
@@ -4946,7 +4235,6 @@ module IOContract {
     RenamePathContractFields(beforeFs, source, target, ok, err, afterFs)
   }
 
-
   function FilesystemObjectRecordsFields(fs: FileSystem): (objects: map<HostInodeKey, InodeRecord>)
     ensures forall id | id in fs.inodes :: fs.inodes[id].hostKey in objects && objects[fs.inodes[id].hostKey] == fs.inodes[id]
     ensures LiveObjectRecordsFields(fs,objects)
@@ -5476,14 +4764,6 @@ module IOContract {
     DirectoryResources(resources.legacy,resources.origins,state)
   }
 
-  lemma DirectoryResourcesLegacyDomainPreserved(handles: map<int, DirHandleState>, handle: int)
-    ensures DirectoryResourcesFromLegacy(handles).legacy == handles
-    ensures handle in DirectoryResourcesFromLegacy(handles).legacy <==> handle in handles
-    ensures handle in handles ==> DirectoryResourcesFromLegacy(handles).legacy[handle] == handles[handle]
-    ensures DirectoryResourcesFields(DirectoryResourcesFromLegacy(handles))
-  {
-  }
-
   lemma DirectoryStateAdmitsRequest(state: ValidDirectoryState, fs: FileSystem,
                                     operation: DirectoryOperation, handle: int, fd: int, name: string,
                                     statusOrdinal: nat, occupiedLegacyHandles: set<int> := {},
@@ -5700,7 +4980,6 @@ module IOContract {
     DirectoryState(state.model,DirectoryNextPositionFields(request,response),
                    DirectoryNextCapabilitiesFields(request,response),state.ordinal + 1)
   }
-
 
   lemma DirectoryTransitionOwnershipFields(request: DirectoryRequest, response: DirectoryResponse)
     requires DirectoryResponseFields(request,response)
@@ -6216,20 +5495,6 @@ module IOContract {
         LiveDirectoryTopologyFields(other,after.views(other)) &&
         after.views(other).nodes.Keys == after.positions;
     after
-  }
-
-  ghost function DirectoryStateAtExpandedSnapshotFields(state: ValidDirectoryState,
-                                                        fs: FileSystem, topology: LiveDirectoryTopology): (after: ValidDirectoryState)
-    requires LiveDirectoryTopologyFields(fs,topology)
-    requires state.model.positions <= topology.nodes.Keys
-    ensures after.position == state.position && after.capabilities == state.capabilities
-    ensures after.ordinal == state.ordinal && after.model.positions == topology.nodes.Keys
-    ensures after.model.observations == state.model.observations
-    ensures after.model.views(fs) == topology
-  {
-    var model := ExtendDirectoryModelFields(state.model,fs,topology);
-    reveal DirectoryStateFields();
-    DirectoryState(model,state.position,state.capabilities,state.ordinal)
   }
 
   function CanonicalExistingPathFields(fs: FileSystem,path: Path): (canonical: Path)
@@ -7181,21 +6446,6 @@ module IOContract {
       }
     }
 
-    lemma InodeTreeIdsInInodes(
-      tree: InodeTree,
-      inodes: map<InodeId, InodeRecord>
-    )
-      requires InodeTreeWellFormed(tree, inodes)
-      ensures InodeNamespaceIds(tree) <= inodes.Keys
-      decreases tree
-    {
-      forall name | name in tree.children
-        ensures InodeNamespaceIds(tree.children[name]) <= inodes.Keys
-      {
-        InodeTreeIdsInInodes(tree.children[name], inodes);
-      }
-    }
-
     lemma InodeNamespaceIdPathHasId(
       tree: InodeTree,
       id: InodeId,
@@ -7426,102 +6676,6 @@ module IOContract {
       }
     }
 
-    lemma InodeSegmentsDisjointTails(
-      left: seq<string>,
-      right: seq<string>
-    )
-      requires InodeSegmentsDisjoint(left, right)
-      requires left[0] == right[0]
-      ensures InodeSegmentsDisjoint(left[1..], right[1..])
-    {
-      assert left == [left[0]] + left[1..];
-      assert right == [right[0]] + right[1..];
-      if |left| == 1 {
-        assert right[..|left|] == left;
-      }
-      if |right| == 1 {
-        assert left[..|right|] == right;
-      }
-      if |left[1..]| <= |right[1..]| &&
-         right[1..][..|left[1..]|] == left[1..]
-      {
-        assert right[..|left|] == left;
-      }
-      if |right[1..]| <= |left[1..]| &&
-         left[1..][..|right[1..]|] == right[1..]
-      {
-        assert left[..|right|] == right;
-      }
-    }
-
-    lemma InodeTreeSetSubtreeLookupDisjoint(
-      tree: InodeTree,
-      inodes: map<InodeId, InodeRecord>,
-      source: seq<string>,
-      target: seq<string>,
-      found: InodeTree,
-      subtree: InodeTree
-    )
-      requires InodeFsLookupTreeSegments(
-                 inodes, tree, source
-               ) == Result.Ok(found)
-      requires InodeTreeCanInsert(inodes, tree, target)
-      requires InodeSegmentsDisjoint(source, target)
-      ensures InodeFsLookupTreeSegments(
-                inodes,
-                InodeTreeSetSubtreeSegments(tree, target, subtree),
-                source
-              ) == Result.Ok(found)
-      decreases |source| + |target|
-    {
-      if source[0] == target[0] {
-        InodeSegmentsDisjointTails(source, target);
-        InodeTreeSetSubtreeLookupDisjoint(
-          tree.children[source[0]],
-          inodes,
-          source[1..],
-          target[1..],
-          found,
-          subtree
-        );
-      }
-    }
-
-    lemma InodeTreeRemoveLookupDisjoint(
-      tree: InodeTree,
-      inodes: map<InodeId, InodeRecord>,
-      removed: seq<string>,
-      retained: seq<string>,
-      removedTree: InodeTree,
-      retainedTree: InodeTree
-    )
-      requires InodeFsLookupTreeSegments(
-                 inodes, tree, removed
-               ) == Result.Ok(removedTree)
-      requires InodeFsLookupTreeSegments(
-                 inodes, tree, retained
-               ) == Result.Ok(retainedTree)
-      requires InodeSegmentsDisjoint(removed, retained)
-      ensures InodeFsLookupTreeSegments(
-                inodes,
-                InodeTreeRemoveSegments(tree, removed),
-                retained
-              ) == Result.Ok(retainedTree)
-      decreases |removed| + |retained|
-    {
-      if removed[0] == retained[0] {
-        InodeSegmentsDisjointTails(removed, retained);
-        InodeTreeRemoveLookupDisjoint(
-          tree.children[removed[0]],
-          inodes,
-          removed[1..],
-          retained[1..],
-          removedTree,
-          retainedTree
-        );
-      }
-    }
-
     lemma InodeNamespaceIdRefCount(
       tree: InodeTree,
       id: InodeId
@@ -7537,31 +6691,6 @@ module IOContract {
         assert InodeNamespaceIdPaths(tree, id) != {};
         var path :| path in InodeNamespaceIdPaths(tree, id);
         InodeNamespaceIdPathHasId(tree, id, path);
-      }
-    }
-
-    lemma InodeLookupUnchangedByRecordUpdate(
-      inodes: map<InodeId, InodeRecord>,
-      tree: InodeTree,
-      segs: seq<string>,
-      id: InodeId,
-      record: InodeRecord
-    )
-      requires id in inodes
-      requires InodeSameNodeKind(inodes[id].node, record.node)
-      ensures InodeFsLookupTreeSegments(
-                inodes[id := record], tree, segs
-              ) == InodeFsLookupTreeSegments(inodes, tree, segs)
-      decreases |segs|
-    {
-      if tree.id in inodes && |segs| > 0 {
-        if inodes[tree.id].node.Directory? &&
-           segs[0] in tree.children
-        {
-          InodeLookupUnchangedByRecordUpdate(
-            inodes, tree.children[segs[0]], segs[1..], id, record
-          );
-        }
       }
     }
 

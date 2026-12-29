@@ -59,12 +59,6 @@ module BenchWorld {
   // requests need not observe equal samples.
   type StatusTimeObservations = (nat, FileSystem, Path, bool) -> StatusSample
 
-  // Parsed commands are unbound until execution supplies its observation input.
-  // This ghost context is never an alternative executable status API.
-  datatype StatusObservationContext =
-    | UnboundStatusObservations
-    | BoundStatusObservations(observations: StatusTimeObservations, firstStatus: nat, failures: (NativeFailureRequest) -> int)
-
   datatype TimestampUpdate =
     | Current
     | Keep
@@ -231,13 +225,10 @@ module BenchWorld {
     | DotDirHandleState(path: Path, remaining: set<DirEntry>)
 
   const ALL_MODE_BITS: bv32 := 4095 as bv32
-  const DEFAULT_FILE_MODE: bv32 := 420 as bv32
   const CREATE_FILE_MODE: bv32 := 438 as bv32
   const DEFAULT_SYMLINK_MODE: bv32 := 511 as bv32
-  const OWNER_EXECUTE_MODE_BIT: bv32 := 64 as bv32
   const SET_GROUP_ID_MODE_BIT: bv32 := 1024 as bv32
   const SYMLINK_MAX_DEPTH: nat := 40
-  const BV32_MOD: int := 4294967296
   const DEFAULT_FILE_TIMES: FileTimes := FileTimes(0, 0, 0, 0, 0, 0)
   const DEFAULT_OWNERSHIP: Ownership := Ownership(0, 0)
   const DEFAULT_IO_BLOCK_BYTES: nat := 4096
@@ -308,15 +299,6 @@ module BenchWorld {
                   ))
   }
 
-  function ToRegularNode(node: FsNode, data: Bytes): FsNode
-  {
-    match node
-    case Regular(_, mode, times, ext) => Regular(data, mode, times, ext)
-    case Directory(mode, times, ext) => Regular(data, mode, times, ext)
-    case Symlink(_, mode, times, ext) => Regular(data, mode, times, ext)
-    case Inaccessible(ext) => Regular(data, 0 as bv32, DEFAULT_FILE_TIMES, ext)
-  }
-
   function IsOctalDigit(c: char): bool
   {
     '0' <= c <= '7'
@@ -326,33 +308,6 @@ module BenchWorld {
     requires '0' <= c <= '7'
   {
     (c as int) - ('0' as int)
-  }
-
-  function AllOctalDigits(text: string, i: nat): bool
-    decreases |text| - i
-  {
-    if i >= |text| then
-      true
-    else if !IsOctalDigit(text[i]) then
-      false
-    else
-      AllOctalDigits(text, i + 1)
-  }
-
-  function OctalValue(text: string, i: nat, acc: int): int
-    requires i <= |text|
-    requires AllOctalDigits(text, i)
-    decreases |text| - i
-  {
-    if i >= |text| then
-      acc
-    else
-      OctalValue(text, i + 1, acc * 8 + CharToDigit(text[i]))
-  }
-
-  function ToBv32(x: int): bv32
-  {
-    ((x % BV32_MOD + BV32_MOD) % BV32_MOD) as bv32
   }
 
   predicate NodeShapeUnchangedExceptMode(before: FsNode, after: FsNode)
@@ -398,40 +353,6 @@ module BenchWorld {
       before.inodes[id].ownership == after.inodes[id].ownership &&
       before.inodes[id].storage == after.inodes[id].storage &&
       NodeShapeUnchangedExceptMode(
-        before.inodes[id].node,
-        after.inodes[id].node
-      )
-  }
-
-  predicate NodeShapeUnchangedExceptTimes(before: FsNode, after: FsNode)
-  {
-    match (before, after)
-    case (Regular(data, mode, _, ext), Regular(data2, mode2, _, ext2)) =>
-      data == data2 && mode == mode2 && ext == ext2
-    case (Directory(mode, _, ext), Directory(mode2, _, ext2)) =>
-      mode == mode2 && ext == ext2
-    case (Symlink(target, mode, _, ext), Symlink(target2, mode2, _, ext2)) =>
-      target == target2 && mode == mode2 && ext == ext2
-    case (Inaccessible(ext), Inaccessible(ext2)) =>
-      ext == ext2
-    case _ => false
-  }
-
-  ghost predicate FileSystemTopologyUnchangedExceptTimes(
-    before: FileSystem,
-    after: FileSystem
-  )
-  {
-    before.namespace == after.namespace &&
-    before.cwd == after.cwd &&
-    before.removedChain == after.removedChain &&
-    before.inodes.Keys == after.inodes.Keys &&
-    forall id | id in before.inodes.Keys ::
-      before.inodes[id].hostKey == after.inodes[id].hostKey &&
-      before.inodes[id].links == after.inodes[id].links &&
-      before.inodes[id].ownership == after.inodes[id].ownership &&
-      before.inodes[id].storage == after.inodes[id].storage &&
-      NodeShapeUnchangedExceptTimes(
         before.inodes[id].node,
         after.inodes[id].node
       )
@@ -544,21 +465,6 @@ module BenchWorld {
       parent + "/" + child
   }
 
-  function ResolveSymlinkTarget(basePath: string, target: string): string
-  {
-    if IsAbsolutePath(target) then
-      NormalizePath(target)
-    else
-      var combined := ParentSegments(basePath) + SplitSegments(StripLeadingSlash(target), 0, 0);
-      var joined := JoinSegments(NormalizeSegments(combined, 0, []));
-      if IsAbsolutePath(basePath) && joined != "" then
-        "/" + joined
-      else if IsAbsolutePath(basePath) then
-        "/"
-      else
-        joined
-  }
-
   datatype IOError =
     | NoSuchFile
     | IsDirectory
@@ -620,20 +526,6 @@ module BenchWorld {
     InodeFsLookupId(fs, path).v
   }
 
-  function InodeLinkCountAt(
-    fs: FileSystem,
-    path: Path
-  ): LinkCountObservation
-    requires FsContainsPath(fs, path)
-  {
-    fs.inodes[FsIdAt(fs, path)].links
-  }
-
-  function FsCanSetSegments(fs: FileSystem, segs: seq<string>): bool
-  {
-    FsLookupSegments(fs, segs).Ok?
-  }
-
   ghost function FsSetPath(
     fs: FileSystem,
     path: Path,
@@ -648,22 +540,6 @@ module BenchWorld {
   {
     var candidate := InodeFsRemovePath(fs, path);
     if ValidInodeFileSystemData(candidate) then candidate else fs
-  }
-
-  ghost function SetNodeMode(fs: FileSystem, path: Path, mode: bv32): FileSystem
-  {
-    if FsContainsPath(fs, path) then
-      FsSetPath(fs, path, WithNodeMode(FsNodeAt(fs, path), mode))
-    else
-      fs
-  }
-
-  function FsPathSegments(fs: FileSystem): set<seq<string>>
-  {
-    set id: InodeId, path: seq<string> |
-      id in fs.inodes.Keys &&
-      path in InodeNamespaceIdPaths(fs.namespace, id) ::
-      path
   }
 
   datatype HostInodeKey = HostInodeKey(device: int, inode: int)
@@ -916,11 +792,6 @@ module BenchWorld {
     chain.(survivor := RenamedWorkingDirectory(chain.survivor, source, target))
   }
 
-  function InodeTreeId(tree: InodeTree): InodeId
-  {
-    tree.id
-  }
-
   function InodeTreeChildren(tree: InodeTree): map<string, InodeTree>
   {
     tree.children
@@ -952,16 +823,6 @@ module BenchWorld {
   function InodeNamespaceRefCount(tree: InodeTree, id: InodeId): nat
   {
     |InodeNamespaceIdPaths(tree, id)|
-  }
-
-  function InodeNamespacePaths(tree: InodeTree): set<Path>
-    decreases tree
-  {
-    {""} +
-    set name: string, suffix: Path |
-      name in tree.children &&
-      suffix in InodeNamespacePaths(tree.children[name]) ::
-      (if suffix == "" then name else AppendPath(name, suffix))
   }
 
   predicate InodeChildNameValid(name: string)
@@ -1278,15 +1139,6 @@ module BenchWorld {
       )
   }
 
-  ghost function InodeFsTouchPathModificationAndChangeTime(
-    fs: InodeFileSystemData,
-    path: Path,
-    now: int
-  ): InodeFileSystemData
-  {
-    InodeFsTouchPathModificationAndChangeTimestamp(fs, path, now, 0)
-  }
-
   function InodeFsTouchRecordChangeTime(
     fs: InodeFileSystemData,
     id: InodeId,
@@ -1595,5 +1447,4 @@ module BenchWorld {
   datatype DirectoryState = DirectoryState(
     model: DirectoryModel, position: DirectoryPosition,
     capabilities: map<int, DirectoryCapabilityState>, ordinal: nat)
-
 }
