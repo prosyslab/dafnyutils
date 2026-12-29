@@ -2,7 +2,6 @@ include "../Spec/DdSpec.dfy"
 
 module DdProof {
   import opened BenchWorld
-  import opened DdSchema
   import opened DdSpec
 
   lemma JoinOneMore(parts: seq<string>, part: string, separator: char)
