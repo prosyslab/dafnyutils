@@ -1,14 +1,15 @@
+include "../Proof/TsortSortModel.dfy"
 include "TsortState.dfy"
-include "../Spec/TsortStepSpec.dfy"
+include "../Proof/TsortStepModel.dfy"
 include "../Proof/TsortStepProof.dfy"
 include "../Proof/TsortSortProof.dfy"
 
 module TsortStepCore {
   import BenchWorld
   import State = TsortState
-  import Spec = TsortStepSpec
+  import Spec = TsortStepModel
   import Proof = TsortStepProof
-  import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
   import SortProof = TsortSortProof
 
   method Step(
@@ -32,7 +33,7 @@ module TsortStepCore {
     ghost var beforeQueue := state.queue;
     ghost var beforeVisited := state.visited;
     ghost var beforeIndeg := state.indeg;
-    ghost var live := SortSpec.ActiveEdges(graph, beforeVisited);
+    ghost var live := SortModel.ActiveEdges(graph, beforeVisited);
     ghost var added: seq<BenchWorld.Bytes> := [];
     ghost var positions: seq<nat> := [];
     var successors := graph[vertex];
@@ -43,9 +44,9 @@ module TsortStepCore {
       invariant 0 <= j <= |successors|
       invariant state.visited == beforeVisited
       invariant state.queue == beforeQueue[1..] + added
-      invariant SortSpec.Counts(graph, live, state.indeg)
+      invariant SortModel.Counts(graph, live, state.indeg)
       invariant state.indeg.Keys == graph.Keys
-      invariant live == SortSpec.ActiveEdges(graph, beforeVisited) -
+      invariant live == SortModel.ActiveEdges(graph, beforeVisited) -
                         (set index: nat | index < j :: (vertex, index))
       invariant Spec.Released(successors[..j], beforeIndeg, added, positions)
       invariant forall target | target in graph ::

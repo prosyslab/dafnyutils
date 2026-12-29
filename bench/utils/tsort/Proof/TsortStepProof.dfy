@@ -1,10 +1,12 @@
-include "../Spec/TsortStepSpec.dfy"
+include "TsortSortModel.dfy"
+include "TsortStepModel.dfy"
 include "../Spec/TsortSpec.dfy"
 
 module TsortStepProof {
   import BenchWorld
-  import Spec = TsortStepSpec
+  import Spec = TsortStepModel
   import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
   import Output = TsortSpec
 
   lemma ExtendReleased(
@@ -83,8 +85,8 @@ module TsortStepProof {
     vertex: BenchWorld.Bytes
   )
     requires visited.Keys == graph.Keys && vertex in graph
-    ensures SortSpec.ActiveEdges(graph, visited[vertex := true]) ==
-            SortSpec.ActiveEdges(graph, visited) - (set index: nat | index < |graph[vertex]| :: (vertex, index))
+    ensures SortModel.ActiveEdges(graph, visited[vertex := true]) ==
+            SortModel.ActiveEdges(graph, visited) - (set index: nat | index < |graph[vertex]| :: (vertex, index))
   {
   }
 
@@ -121,11 +123,11 @@ module TsortStepProof {
     indeg: map<BenchWorld.Bytes, nat>,
     target: BenchWorld.Bytes
   )
-    requires SortSpec.LiveDegrees(graph, visited, indeg) && target in graph && indeg[target] == 0
+    requires SortModel.LiveDegrees(graph, visited, indeg) && target in graph && indeg[target] == 0
     ensures forall source | source in graph && target in graph[source] :: visited[source]
   {
-    reveal SortSpec.Counts();
-    var incoming := SortSpec.Incoming(graph, SortSpec.ActiveEdges(graph, visited), target);
+    reveal SortModel.Counts();
+    var incoming := SortModel.Incoming(graph, SortModel.ActiveEdges(graph, visited), target);
     assert incoming == {};
     forall source | source in graph && target in graph[source]
       ensures visited[source]
@@ -143,11 +145,11 @@ module TsortStepProof {
     indeg: map<BenchWorld.Bytes, nat>,
     target: BenchWorld.Bytes
   )
-    requires SortSpec.LiveDegrees(graph, visited, indeg) && target in graph && indeg[target] > 0
+    requires SortModel.LiveDegrees(graph, visited, indeg) && target in graph && indeg[target] > 0
     ensures exists source | source in graph && !visited[source] :: target in graph[source]
   {
-    reveal SortSpec.Counts();
-    var incoming := SortSpec.Incoming(graph, SortSpec.ActiveEdges(graph, visited), target);
+    reveal SortModel.Counts();
+    var incoming := SortModel.Incoming(graph, SortModel.ActiveEdges(graph, visited), target);
     assert incoming != {};
     var edge :| edge in incoming;
     assert edge.0 in graph && !visited[edge.0] && target in graph[edge.0];
@@ -231,11 +233,11 @@ module TsortStepProof {
     reveal SnapshotOf();
     var state := SnapshotOf(initial, origins, visited, queue);
     forall vertex | vertex in graph
-      ensures (indeg[vertex] == 0) == (SortSpec.Incoming(initial, state.active, vertex) == {})
+      ensures (indeg[vertex] == 0) == (SortModel.Incoming(initial, state.active, vertex) == {})
     {
       if indeg[vertex] == 0 {
         ZeroPredecessors(graph, visited, indeg, vertex);
-        forall edge | edge in SortSpec.Incoming(initial, state.active, vertex)
+        forall edge | edge in SortModel.Incoming(initial, state.active, vertex)
           ensures false
         {
           var j: nat :| j < |origins[edge.0]| && origins[edge.0][j] == edge.1;
@@ -246,7 +248,7 @@ module TsortStepProof {
         var source :| source in graph && !visited[source] && vertex in graph[source];
         var j: nat :| j < |graph[source]| && graph[source][j] == vertex;
         var edge := (source, origins[source][j]);
-        assert edge in SortSpec.Incoming(initial, state.active, vertex);
+        assert edge in SortModel.Incoming(initial, state.active, vertex);
       }
     }
     forall edge | edge in state.active
@@ -256,8 +258,8 @@ module TsortStepProof {
       var j: nat :| j < |origins[edge.0]| && origins[edge.0][j] == edge.1;
       assert target in graph;
       if visited[target] {
-        assert SortSpec.Incoming(initial, state.active, target) == {};
-        assert edge in SortSpec.Incoming(initial, state.active, target);
+        assert SortModel.Incoming(initial, state.active, target) == {};
+        assert edge in SortModel.Incoming(initial, state.active, target);
       }
     }
   }
@@ -271,7 +273,7 @@ module TsortStepProof {
   {
     var target := graph[source][index];
     var edges := set edge | edge in SortSpec.Edges(initial) && edge.0 == source && edge.1 in origins[source];
-    var incoming := SortSpec.Incoming(initial, edges, target);
+    var incoming := SortModel.Incoming(initial, edges, target);
     var position := origins[source][index];
     assert (source, position) in incoming;
     forall edge | edge in incoming
@@ -322,7 +324,12 @@ module TsortStepProof {
       nextQueue == queue[1..] + added && Spec.Released(graph[source], indeg, added, positions);
     reveal Spec.Released();
     var deleted := set edge | edge in SortSpec.Edges(initial) && edge.0 == source && edge.1 in origins[source];
-    assert after.pending == before.pending - {source};
+    assert nextVisited == visited[source := true];
+    assert after.pending == before.pending - {source} by {
+      hide *;
+      assert before.pending == (set v | v in visited && !visited[v]);
+      assert after.pending == (set v | v in nextVisited && !nextVisited[v]);
+    }
     assert after.active == before.active - deleted;
     assert before.active - after.active == deleted;
     assert deleted == (set edge | edge in before.active && edge.0 == source);
@@ -375,12 +382,12 @@ module TsortStepProof {
   }
 
   ghost function LastPosition(graph: Graph, edges: set<Edge>, target: Bytes): (result: nat)
-    ensures forall edge | edge in SortSpec.Incoming(graph, edges, target) :: edge.1 <= result
-    ensures result == 0 || exists edge :: edge in SortSpec.Incoming(graph, edges, target) && edge.1 == result
+    ensures forall edge | edge in SortModel.Incoming(graph, edges, target) :: edge.1 <= result
+    ensures result == 0 || exists edge :: edge in SortModel.Incoming(graph, edges, target) && edge.1 == result
   {
-    var values := {0} + set edge | edge in SortSpec.Incoming(graph, edges, target) :: edge.1;
+    var values := {0} + set edge | edge in SortModel.Incoming(graph, edges, target) :: edge.1;
     var maximum := Maximum(values);
-    forall edge | edge in SortSpec.Incoming(graph, edges, target)
+    forall edge | edge in SortModel.Incoming(graph, edges, target)
       ensures edge.1 <= maximum
     { assert edge.1 in values; }
     maximum
@@ -390,20 +397,20 @@ module TsortStepProof {
     state.pending <= graph.Keys && state.active <= SortSpec.Edges(graph) &&
     (forall edge | edge in state.active :: edge.0 in state.pending && graph[edge.0][edge.1] in state.pending) &&
     (set v | v in state.queue) ==
-    (set v | v in state.pending && SortSpec.Incoming(graph, state.active, v) == {}) &&
+    (set v | v in state.pending && SortModel.Incoming(graph, state.active, v) == {}) &&
     (forall i: nat, j: nat | i < j < |state.queue| :: state.queue[i] != state.queue[j])
   }
 
   lemma QueueFields(graph: Graph, state: Snapshot, vertex: Bytes)
     requires Valid(graph, state)
     ensures (vertex in state.queue) ==
-            (vertex in state.pending && SortSpec.Incoming(graph, state.active, vertex) == {})
+            (vertex in state.pending && SortModel.Incoming(graph, state.active, vertex) == {})
   {
     var queued := set v | v in state.queue;
-    var eligible := set v | v in state.pending && SortSpec.Incoming(graph, state.active, v) == {};
+    var eligible := set v | v in state.pending && SortModel.Incoming(graph, state.active, v) == {};
     assert queued == eligible;
     if vertex in state.queue { assert vertex in queued; }
-    else if vertex in state.pending && SortSpec.Incoming(graph, state.active, vertex) == {} {
+    else if vertex in state.pending && SortModel.Incoming(graph, state.active, vertex) == {} {
       assert vertex in eligible;
       assert vertex in queued;
     }
@@ -432,7 +439,7 @@ module TsortStepProof {
   ghost opaque predicate Schedule(graph: Graph, run: Run) {
     |run.states| == |run.events| + 1 &&
     run.states[0].pending == graph.Keys && run.states[0].active == SortSpec.Edges(graph) &&
-    SortSpec.Ordered(run.states[0].queue) &&
+    SortModel.Ordered(run.states[0].queue) &&
     (forall i: nat | i < |run.states| :: Valid(graph, run.states[i])) &&
     (forall i: nat | i < |run.events| :: Transition(graph, run.states[i], run.states[i + 1], run.events[i])) &&
     run.ranks.Keys == graph.Keys - run.states[|run.events|].pending &&
@@ -450,7 +457,7 @@ module TsortStepProof {
   }
 
   lemma Start(graph: Graph, state: Snapshot) returns (run: Run)
-    requires Valid(graph, state) && SortSpec.Ordered(state.queue)
+    requires Valid(graph, state) && SortModel.Ordered(state.queue)
     requires state.pending == graph.Keys && state.active == SortSpec.Edges(graph)
     ensures Schedule(graph, run) && run.events == [] && run.states == [state]
   {

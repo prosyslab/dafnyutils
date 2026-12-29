@@ -1,17 +1,17 @@
+include "../Proof/TsortSortModel.dfy"
 include "TsortState.dfy"
-include "../Spec/TsortCycleSpec.dfy"
+include "../Proof/TsortCycleModel.dfy"
 include "../Proof/TsortCycleProof.dfy"
 include "../Proof/TsortSortProof.dfy"
-include "../Spec/TsortStepSpec.dfy"
+include "../Proof/TsortStepModel.dfy"
 
 module TsortCycleCore {
   import BenchWorld
   import State = TsortState
-  import Spec = TsortCycleSpec
+  import Spec = TsortCycleModel
   import Proof = TsortCycleProof
-  import SortSpec = TsortSortSpec
-  import Step = TsortStepSpec
-  import SortProof = TsortSortProof
+  import SortModel = TsortSortModel
+  import Step = TsortStepModel
 
   method BreakStalledCycle(
     state: State.SortState,
@@ -20,7 +20,7 @@ module TsortCycleCore {
   ) returns (remaining: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
              cycle: seq<BenchWorld.Bytes>, position: nat)
     requires state.WellFormed(graph) && Step.Ready(graph, [], state.visited, state.indeg)
-    requires (set v | v in vertices) == graph.Keys && SortSpec.Ordered(vertices)
+    requires (set v | v in vertices) == graph.Keys && SortModel.Ordered(vertices)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     requires exists v | v in graph :: !state.visited[v]
     modifies state`indeg
@@ -56,7 +56,7 @@ module TsortCycleCore {
     indeg: map<BenchWorld.Bytes, nat>
   ) returns (cycle: seq<BenchWorld.Bytes>)
     requires indeg.Keys == graph.Keys
-    requires (set v | v in vertices) == graph.Keys && SortSpec.Ordered(vertices)
+    requires (set v | v in vertices) == graph.Keys && SortModel.Ordered(vertices)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     requires exists v | v in graph :: indeg[v] > 0
     requires forall target | target in graph && indeg[target] > 0 ::
@@ -168,7 +168,7 @@ module TsortCycleCore {
   ) returns (remaining: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
              cycle: seq<BenchWorld.Bytes>, position: nat)
     requires state.WellFormed(graph)
-    requires (set v | v in vertices) == graph.Keys && SortSpec.Ordered(vertices)
+    requires (set v | v in vertices) == graph.Keys && SortModel.Ordered(vertices)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     requires exists v | v in graph :: state.indeg[v] > 0
     requires forall target | target in graph && state.indeg[target] > 0 ::

@@ -121,3 +121,15 @@ option `-w`. The only other options are `--help` and
 `--version`. Common options.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: one input, which is a named file, `-` or standard input; `-w`, which has no effect; `--help`;
+`--version`.
+
+Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-api.md#reports-and-failed-writes):
+
+- The time grows much faster than GNU's. A chain of 2400 pairs takes more than a minute, and so does a graph of
+  200 names and 1200 pairs with 542 loops; GNU sorts either at once.
+- With standard input closed, the operand `/dev/stdin` does not fail to open: the program waits without end. GNU
+  reports `Bad file descriptor`.

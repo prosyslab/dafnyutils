@@ -354,26 +354,23 @@ warnings before the transformation is applied.
 input into pairs, register every distinct name, and retain duplicate edges in
 reverse input order. [`SortGraph`](../bench/utils/tsort/Impl/TsortCore.dfy) starts
 with zero-indegree vertices in byte order and uses a FIFO queue for vertices
-released later.
+released later. Each emitted vertex is one write to standard output.
 When the queue is empty but vertices remain,
 [`BreakStalledCycle`](../bench/utils/tsort/Impl/TsortCycleCore.dfy) selects GNU's cycle,
-removes one edge occurrence, and resumes the sort. Cycles produce diagnostics
-and failure status while preserving emitted vertices.
+removes one edge occurrence, writes the loop to standard error and resumes the sort.
 
 ### Proof idea
 
-[`SortCertificate` and `EventText`](../bench/utils/tsort/Spec/TsortSpec.dfy) relate
-vertex ranks, edge-removal ranks, release order, and selected cycles to exact
-output and diagnostic fragments. The step and cycle lemmas record a finite
-sequence of emission and edge-cut events.
-[`Certificate` and `Finish`](../bench/utils/tsort/Proof/TsortProof.dfy) connect that
-sequence to `GraphResult`. Input and stream relations then account for odd-token
-rejection, read/close failures, and committed output prefixes. The fully proved
-[`PreparedRun`](../bench/utils/tsort/Proof/TsortProof.dfy) bridge assembles these
-read and result relations before the final
-[`RunCore`](../bench/utils/tsort/Impl/Tsort.dfy) contract. The
-[task specification](../bench/utils/tsort/tsort.md) records the CLI and native IO
-trust boundary.
+[`SortCertificate`](../bench/utils/tsort/Spec/TsortSpec.dfy) says which sequences of
+emitted names and cut loops GNU produces: it relates vertex ranks, edge-removal
+ranks, release order and selected cycles.
+[`SortReport`](../bench/utils/tsort/Spec/TsortSpec.dfy) asks for one part for each
+of these events and one for a failed close. The queue, step and cycle models that
+the proof needs are in [`Proof/`](../bench/utils/tsort/Proof/); they record a
+finite sequence of emission and cut events while the core runs, and
+[`Certificate`](../bench/utils/tsort/Proof/TsortProof.dfy) turns that sequence into
+the certificate. A failed open or read and an odd number of tokens are reports with
+one diagnostic.
 
 ## uniq
 

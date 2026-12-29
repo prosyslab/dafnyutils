@@ -1,37 +1,38 @@
+include "TsortSortModel.dfy"
 include "TsortCycleProof.dfy"
 
 module TsortProof {
   import BenchIO
-  import BenchWorld
   import Schema = TsortSchema
-  import C = IOContract
   import Spec = TsortSpec
+  import opened Emission
+  import opened InputFiles
   import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
   import CycleProof = TsortCycleProof
   import opened Trace = TsortStepProof
   import opened SortProof = TsortSortProof
 
-  twostate lemma PreparedRun(
-    raw: Schema.TsortCmdRaw, io: BenchIO.IO, read: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                                                       quoted: BenchWorld.Bytes, exit: int, output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes
-  )
-    requires raw.mode == Schema.ModeRun
-    requires read == (if Spec.InputPath(raw) == "-" then C.ObservedReadStdinResultFields(old(io.stdin()), io.trustedStreams())
-                      else C.ObservedReadFileResultFields(io.fs(), io.trustedStreams(), Spec.InputPath(raw)))
-    requires quoted == Spec.FilenameText(Spec.InputPath(raw), C.QuoteafPathResult(Spec.InputPath(raw)))
-    requires if Spec.InputPath(raw) == "-" then
-               C.ReadStdinSpec(old(io.stdin()), io.trustedStreams(), io.stdin(), C.ReadResultData(read), C.ResultErrno(read))
-             else C.ReadFileSpec(io.fs(), io.trustedStreams(), Spec.InputPath(raw), C.ReadResultData(read), C.ResultErrno(read), C.ReadResultStage(read))
-    requires Spec.InputPath(raw) != "-" || io.stdin() == C.ObservedReadStdinRemainingFields(old(io.stdin()), io.trustedStreams())
-    requires !(read.Err? && C.ReadResultStage(read) != BenchWorld.CloseFailed)
-    requires exists expectedExit: int, expectedErrors: BenchWorld.Bytes ::
-               Spec.DataResult(C.ReadResultData(read), quoted, output, expectedErrors, expectedExit) &&
-               var closeError := C.ReadResultStage(read) == BenchWorld.CloseFailed && !(expectedExit == 1 && output == []);
-               diagnostics == expectedErrors + (if closeError then Spec.FileErrorText(quoted, C.CLocaleErrnoTextResult(C.ResultErrno(read))) else []) &&
-               exit == (if closeError then 1 else expectedExit)
-    ensures Spec.Prepared(raw, io, exit, output, diagnostics)
+  // When a vertex enters the queue, and the last relation of its source that lets it in.
+  lemma VertexReleased(graph: Graph, run: Run, release: map<Bytes, nat>, position: map<Bytes, nat>, v: Bytes)
+    requires Schedule(graph, run) && |run.states| == |run.events| + 1 && run.states[|run.events|].pending == {}
+    requires run.ranks.Keys == graph.Keys && run.removed.Keys == SortSpec.Edges(graph)
+    requires release.Keys == graph.Keys && position.Keys == graph.Keys && v in graph
+    requires release[v] == Release(graph, run.removed, v) && position[v] == Position(graph, run.removed, v)
+    ensures Spec.VertexRelease(graph, run.ranks, run.removed, release, position, v)
   {
-    reveal Spec.Prepared();
+    var time := run.ranks[v];
+    EmitAt(graph, run, v);
+    QueueFields(graph, run.states[time], v);
+    ReleaseAt(graph, run, v, time);
+    if release[v] > 0 {
+      var edges := set edge | edge in run.removed && run.removed[edge] + 1 == release[v];
+      if position[v] == 0 {
+        var edge :| edge in SortModel.Incoming(graph, run.removed.Keys, v) && run.removed[edge] + 1 == release[v];
+        assert edge in SortModel.Incoming(graph, edges, v);
+      }
+    }
+    reveal Spec.VertexRelease();
   }
 
   lemma {:isolate_assertions} Certificate(graph: Graph, run: Run) returns (release: map<Bytes, nat>, position: map<Bytes, nat>)
@@ -68,25 +69,14 @@ module TsortProof {
     forall v | v in graph
       ensures Spec.VertexRelease(graph, run.ranks, run.removed, release, position, v)
     {
-      reveal Spec.VertexRelease();
-      var time := run.ranks[v];
-      EmitAt(graph, run, v);
-      QueueFields(graph, run.states[time], v);
-      ReleaseAt(graph, run, v, time);
-      if release[v] > 0 {
-        var edges := set edge | edge in run.removed && run.removed[edge] + 1 == release[v];
-        if position[v] == 0 {
-          var edge :| edge in SortSpec.Incoming(graph, run.removed.Keys, v) && run.removed[edge] + 1 == release[v];
-          assert edge in SortSpec.Incoming(graph, edges, v);
-        }
-      }
+      VertexReleased(graph, run, release, position, v);
     }
     forall edge | edge in SortSpec.Edges(graph)
       ensures graph[edge.0][edge.1] in graph && run.removed[edge] < run.ranks[graph[edge.0][edge.1]]
     {
       assert Spec.VertexRelease(graph, run.ranks, run.removed, release, position, graph[edge.0][edge.1]);
       reveal Spec.VertexRelease();
-      assert edge in SortSpec.Incoming(graph, run.removed.Keys, graph[edge.0][edge.1]);
+      assert edge in SortModel.Incoming(graph, run.removed.Keys, graph[edge.0][edge.1]);
     }
     forall first: Bytes, second: Bytes {:trigger run.ranks[first], run.ranks[second]} |
       first in graph && second in graph && run.ranks[first] < run.ranks[second]
@@ -147,90 +137,45 @@ module TsortProof {
     }
   }
 
-  ghost opaque predicate Text(
-    events: seq<Spec.Event>,
-    quoted: Bytes,
-    output: Bytes,
-    errors: Bytes,
-    exit: int,
-    offsets: seq<nat>,
-    errOffsets: seq<nat>
-  ) {
-    |offsets| == |events| + 1 && |errOffsets| == |events| + 1 && offsets[0] == 0 && errOffsets[0] == 0 &&
-    offsets[|events|] == |output| && errOffsets[|events|] == |errors| &&
-    (forall i: nat | i < |events| ::
-       Spec.EventText(
-         events[i], quoted, output, errors,
-         offsets[i], offsets[i + 1], errOffsets[i], errOffsets[i + 1]
-       )) &&
-    exit == (if exists i: nat :: i < |events| && events[i].Cut? then 1 else 0)
+  // The writes and the status of the events so far.
+  ghost opaque predicate Written(input: Input, events: seq<Spec.Event>, parts: seq<Part>, exit: int) {
+    |parts| == |events| && (forall i: nat | i < |events| :: parts[i] == Spec.EventPart(input, events[i])) &&
+    exit == if exists i: nat | i < |events| :: events[i].Cut? then 1 else 0
   }
 
-  lemma EmptyText(quoted: Bytes)
-    ensures Text([], quoted, [], [], 0, [0], [0])
+  lemma NoWrites(input: Input)
+    ensures Written(input, [], [], 0)
   {
-    reveal Text();
+    reveal Written();
   }
 
-  lemma AppendText(
-    events: seq<Spec.Event>,
-    quoted: Bytes,
-    output: Bytes,
-    errors: Bytes,
-    exit: int,
-    offsets: seq<nat>,
-    errOffsets: seq<nat>,
-    event: Spec.Event
+  lemma AddWrite(input: Input, events: seq<Spec.Event>, parts: seq<Part>, exit: int, event: Spec.Event)
+    requires Written(input, events, parts, exit)
+    ensures Written(input, events + [event], parts + [Spec.EventPart(input, event)], if event.Cut? then 1 else exit)
+  {
+    reveal Written();
+    hide Spec.EventPart;
+    var next := events + [event];
+    assert next[|events|] == event;
+    assert forall i: nat | i < |events| :: next[i] == events[i];
+  }
+
+  lemma SortedReport(
+    tokens: seq<Bytes>, input: Input, closing: Bytes, graph: Graph, events: seq<Spec.Event>, ranks: map<Bytes, nat>,
+    removed: map<(Bytes, nat), nat>, release: map<Bytes, nat>, position: map<Bytes, nat>, parts: seq<Part>, exit: int
   )
-    requires Text(events, quoted, output, errors, exit, offsets, errOffsets)
-    ensures var nextOut := output + (if event.Emit? then event.vertex + "\n" else []);
-            var nextErr := errors + (if event.Cut? then Spec.LoopText(quoted) + Spec.CycleLines(event.cycle) else []);
-            Text(events + [event], quoted, nextOut, nextErr, (if event.Cut? then 1 else exit),
-                 offsets + [|nextOut|], errOffsets + [|nextErr|])
+    requires Spec.InputGraph(tokens, graph)
+    requires Spec.SortCertificate(graph, events, ranks, removed, release, position)
+    requires Written(input, events, parts, exit)
+    ensures Spec.SortReport(tokens, input, closing, Report(parts + [Diag(closing)], if closing != [] then 1 else exit))
   {
-    reveal Text();
-    var nextOut := output + (if event.Emit? then event.vertex + "\n" else []);
-    var nextErr := errors + (if event.Cut? then Spec.LoopText(quoted) + Spec.CycleLines(event.cycle) else []);
-    forall i: nat | i < |events|
-      ensures Spec.EventText(events[i], quoted, nextOut, nextErr, offsets[i], offsets[i + 1], errOffsets[i], errOffsets[i + 1])
-    {
-      assert Spec.EventText(events[i], quoted, output, errors, offsets[i], offsets[i + 1], errOffsets[i], errOffsets[i + 1]);
-      assert nextOut[offsets[i]..offsets[i + 1]] == output[offsets[i]..offsets[i + 1]];
-      assert nextErr[errOffsets[i]..errOffsets[i + 1]] == errors[errOffsets[i]..errOffsets[i + 1]];
-    }
-    var nextEvents := events + [event];
-    if event.Cut? { assert nextEvents[|events|].Cut?; }
-    else if exists i: nat :: i < |nextEvents| && nextEvents[i].Cut? {
-      var i: nat :| i < |nextEvents| && nextEvents[i].Cut?;
-      assert i < |events| && events[i].Cut?;
-    }
-    if exists i: nat :: i < |events| && events[i].Cut? {
-      var i: nat :| i < |events| && events[i].Cut?;
-      assert nextEvents[i].Cut?;
-    }
+    reveal Written();
+    hide Spec.EventPart, Spec.InputGraph;
   }
 
-  lemma Finish(
-    graph: Graph,
-    run: Run,
-    quoted: Bytes,
-    output: Bytes,
-    errors: Bytes,
-    exit: int,
-    offsets: seq<nat>,
-    errOffsets: seq<nat>
-  )
-    requires Schedule(graph, run) && |run.states| == |run.events| + 1 && run.states[|run.events|].pending == {}
-    requires forall source | source in graph ::
-               forall target | target in graph[source] ::
-                 target in graph
-    requires Text(run.events, quoted, output, errors, exit, offsets, errOffsets)
-    ensures Spec.GraphResult(graph, quoted, output, errors, exit)
+  twostate lemma ReportImpliesSpec(raw: Schema.TsortCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires Spec.PreparedSpec(raw, io, report) && Emitted(io, report, Spec.OnWriteError, exit)
+    ensures Spec.Spec(raw, io, exit)
   {
-    reveal Text();
-    var release, position := Certificate(graph, run);
-    var resultData := Spec.ResultWitness(run.events, run.ranks, run.removed, release, position, offsets, errOffsets);
-    assert Spec.ResultFields(graph, quoted, output, errors, exit, resultData);
-    reveal Spec.GraphResult();
   }
 }

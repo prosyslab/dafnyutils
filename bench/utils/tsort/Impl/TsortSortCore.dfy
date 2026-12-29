@@ -1,24 +1,26 @@
 include "TsortState.dfy"
-include "../Spec/TsortStepSpec.dfy"
+include "../Proof/TsortStepModel.dfy"
 include "../Spec/TsortSortSpec.dfy"
+include "../Proof/TsortSortModel.dfy"
 include "../Proof/TsortSortProof.dfy"
 
 module TsortSortCore {
   import BenchWorld
   import State = TsortState
   import Spec = TsortSortSpec
+  import SortModel = TsortSortModel
   import Proof = TsortSortProof
-  import StepSpec = TsortStepSpec
+  import StepSpec = TsortStepModel
 
   method SortVertices(vertices: seq<BenchWorld.Bytes>) returns (sorted: seq<BenchWorld.Bytes>)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
-    ensures Spec.Ordered(sorted) && (set v | v in sorted) == (set v | v in vertices)
+    ensures SortModel.Ordered(sorted) && (set v | v in sorted) == (set v | v in vertices)
     ensures forall i: nat, j: nat | i < j < |sorted| :: sorted[i] != sorted[j]
   {
     sorted := [];
     var i := 0;
     while i < |vertices|
-      invariant 0 <= i <= |vertices| && Spec.Ordered(sorted)
+      invariant 0 <= i <= |vertices| && SortModel.Ordered(sorted)
       invariant (set v | v in sorted) == (set v | v in vertices[..i])
       invariant forall v | v in sorted :: v in vertices[..i]
       invariant forall j: nat, k: nat | j < k < |sorted| :: sorted[j] != sorted[k]
@@ -37,12 +39,12 @@ module TsortSortCore {
     graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>
   )
     requires state.WellFormed(graph)
-    requires Spec.LiveDegrees(graph, state.visited, state.indeg)
+    requires SortModel.LiveDegrees(graph, state.visited, state.indeg)
     requires forall v | v in graph && state.visited[v] :: state.indeg[v] == 0
-    requires (set v | v in vertices) == graph.Keys && Spec.Ordered(vertices)
+    requires (set v | v in vertices) == graph.Keys && SortModel.Ordered(vertices)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     modifies state`queue
-    ensures state.WellFormed(graph) && Spec.Ordered(state.queue)
+    ensures state.WellFormed(graph) && SortModel.Ordered(state.queue)
     ensures StepSpec.Ready(graph, state.queue, state.visited, state.indeg)
     ensures forall v | v in state.queue :: !state.visited[v]
   {
@@ -51,7 +53,7 @@ module TsortSortCore {
     while i < |vertices|
       modifies state`queue
       invariant 0 <= i <= |vertices|
-      invariant Spec.Ordered(state.queue)
+      invariant SortModel.Ordered(state.queue)
       invariant forall v | v in state.queue :: v in vertices[..i] && !state.visited[v] && state.indeg[v] == 0
       invariant forall v | v in vertices[..i] && !state.visited[v] && state.indeg[v] == 0 :: v in state.queue
       invariant forall j: nat, k: nat | j < k < |state.queue| :: state.queue[j] != state.queue[k]
@@ -85,9 +87,9 @@ module TsortSortCore {
 
   method Insert(queue: seq<BenchWorld.Bytes>, vertex: BenchWorld.Bytes)
     returns (result: seq<BenchWorld.Bytes>)
-    requires Spec.Ordered(queue) && vertex !in queue
+    requires SortModel.Ordered(queue) && vertex !in queue
     requires forall i: nat, j: nat | i < j < |queue| :: queue[i] != queue[j]
-    ensures Spec.Ordered(result)
+    ensures SortModel.Ordered(result)
     ensures (set v | v in result) == (set v | v in queue) + {vertex}
     ensures forall v | v in result :: v == vertex || v in queue
     ensures forall i: nat, j: nat | i < j < |result| :: result[i] != result[j]
@@ -113,16 +115,16 @@ module TsortSortCore {
   )
     requires state.WellFormed(graph)
     modifies state`indeg
-    ensures Spec.Indegrees(graph, state.indeg)
+    ensures SortModel.Indegrees(graph, state.indeg)
     ensures state.WellFormed(graph)
   {
     state.indeg := map vertex | vertex in graph.Keys :: 0;
-    assert Spec.Counts(graph, {}, state.indeg) by { reveal Spec.Counts(); }
+    assert SortModel.Counts(graph, {}, state.indeg) by { reveal SortModel.Counts(); }
     var todo := graph.Keys;
     ghost var done: set<(BenchWorld.Bytes, nat)> := {};
     while todo != {}
       invariant todo <= graph.Keys
-      invariant Spec.Counts(graph, done, state.indeg)
+      invariant SortModel.Counts(graph, done, state.indeg)
       invariant state.indeg.Keys == graph.Keys
       invariant done == (set edge | edge in Spec.Edges(graph) && edge.0 !in todo)
       decreases todo
@@ -131,7 +133,7 @@ module TsortSortCore {
       var j := 0;
       while j < |graph[source]|
         invariant 0 <= j <= |graph[source]|
-        invariant Spec.Counts(graph, done, state.indeg)
+        invariant SortModel.Counts(graph, done, state.indeg)
         invariant state.indeg.Keys == graph.Keys
         invariant done == (set edge | edge in Spec.Edges(graph) &&
                                       (edge.0 !in todo || (edge.0 == source && edge.1 < j)))
@@ -146,6 +148,6 @@ module TsortSortCore {
       todo := todo - {source};
     }
     assert done == Spec.Edges(graph);
-    assert Spec.Counts(graph, Spec.Edges(graph), state.indeg);
+    assert SortModel.Counts(graph, Spec.Edges(graph), state.indeg);
   }
 }

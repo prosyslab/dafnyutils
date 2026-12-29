@@ -1,13 +1,15 @@
+include "TsortSortModel.dfy"
 include "TsortSortProof.dfy"
-include "../Spec/TsortCycleSpec.dfy"
+include "TsortCycleModel.dfy"
 include "../Spec/TsortSpec.dfy"
 
 module TsortCycleProof {
   import BenchWorld
-  import Spec = TsortCycleSpec
+  import Spec = TsortCycleModel
   import SortProof = TsortSortProof
-  import Step = TsortStepSpec
+  import Step = TsortStepModel
   import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
   import Output = TsortSpec
   import opened Trace = TsortStepProof
 
@@ -315,7 +317,7 @@ module TsortCycleProof {
   }
 
   lemma CyclicOrder(vertices: seq<Bytes>, anchor: nat, first: nat, second: nat)
-    requires SortSpec.Ordered(vertices) && anchor < |vertices| && first < |vertices| && second < |vertices|
+    requires SortModel.Ordered(vertices) && anchor < |vertices| && first < |vertices| && second < |vertices|
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     ensures Output.CyclicLe(vertices[anchor], vertices[first], vertices[second]) ==
             (Spec.Distance(|vertices|, anchor, first) <= Spec.Distance(|vertices|, anchor, second))
@@ -372,7 +374,7 @@ module TsortCycleProof {
   {
     reveal Selection(), Spec.Selected(), Spec.SelectionFields(), Spec.Walk();
     var vertices: seq<Bytes>, indices: seq<nat>, begin: nat :|
-      SortSpec.Ordered(vertices) &&
+      SortModel.Ordered(vertices) &&
       (forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]) &&
       Spec.SelectionFields(graph, indeg, vertices, indices, begin, cycle);
     var walk := seq(|indices|, (i: nat) requires i < |indices| => vertices[indices[i]]);
@@ -453,7 +455,7 @@ module TsortCycleProof {
       QueueFields(initial, after, v);
       QueueFields(initial, before, v);
       if v != target {
-        assert SortSpec.Incoming(initial, before.active, v) == SortSpec.Incoming(initial, after.active, v);
+        assert SortModel.Incoming(initial, before.active, v) == SortModel.Incoming(initial, after.active, v);
       }
     }
     assert |nextQueue| <= 1 by {

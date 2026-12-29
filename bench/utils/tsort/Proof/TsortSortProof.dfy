@@ -1,11 +1,11 @@
 include "../Spec/TsortSortSpec.dfy"
+include "TsortSortModel.dfy"
 include "TsortStepProof.dfy"
 
 module TsortSortProof {
   import BenchWorld
   import Spec = TsortSortSpec
-  import Step = TsortStepSpec
-  import Output = TsortSpec
+  import SortModel = TsortSortModel
   import opened Trace = TsortStepProof
 
   lemma SubsetSize<T>(small: set<T>, large: set<T>)
@@ -38,7 +38,7 @@ module TsortSortProof {
     graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
     ordered: seq<BenchWorld.Bytes>
   )
-    requires (set v | v in vertices) == graph.Keys && Spec.TopologicalPrefix(graph, ordered)
+    requires (set v | v in vertices) == graph.Keys && SortModel.TopologicalPrefix(graph, ordered)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     ensures |ordered| <= |vertices|
     ensures (|ordered| == |vertices|) == ((set v | v in ordered) == graph.Keys)
@@ -62,9 +62,9 @@ module TsortSortProof {
   }
 
   lemma AppendOrdered(vertices: seq<BenchWorld.Bytes>, queue: seq<BenchWorld.Bytes>, index: nat)
-    requires index < |vertices| && Spec.Ordered(vertices) && Spec.Ordered(queue)
+    requires index < |vertices| && SortModel.Ordered(vertices) && SortModel.Ordered(queue)
     requires forall v | v in queue :: v in vertices[..index]
-    ensures Spec.Ordered(queue + [vertices[index]])
+    ensures SortModel.Ordered(queue + [vertices[index]])
   {
     Reflexive(vertices[index]);
     forall j: nat | j < |queue|
@@ -80,7 +80,7 @@ module TsortSortProof {
     ordered: seq<BenchWorld.Bytes>,
     visited: map<BenchWorld.Bytes, bool>
   )
-    requires Spec.TopologicalPrefix(graph, ordered) && visited.Keys == graph.Keys
+    requires SortModel.TopologicalPrefix(graph, ordered) && visited.Keys == graph.Keys
     requires forall v | v in graph :: visited[v] == (v in ordered)
     ensures forall source | source in graph ::
               forall target | target in graph[source] && target in visited && visited[target] :: visited[source]
@@ -98,11 +98,11 @@ module TsortSortProof {
     after: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
     ordered: seq<BenchWorld.Bytes>
   )
-    requires Spec.TopologicalPrefix(before, ordered) && after.Keys == before.Keys
+    requires SortModel.TopologicalPrefix(before, ordered) && after.Keys == before.Keys
     requires forall source | source in before ::
                forall target | target in after[source] ::
                  target in before[source]
-    ensures Spec.TopologicalPrefix(after, ordered)
+    ensures SortModel.TopologicalPrefix(after, ordered)
   {
     forall i: nat | i < |ordered|
       ensures forall source | source in after && ordered[i] in after[source] :: source in ordered[..i]
@@ -123,12 +123,12 @@ module TsortSortProof {
     position: nat,
     ordered: seq<BenchWorld.Bytes>
   )
-    requires (set v | v in vertices) == before.Keys && Spec.TopologicalPrefix(before, ordered)
+    requires (set v | v in vertices) == before.Keys && SortModel.TopologicalPrefix(before, ordered)
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     requires source in before && position < |before[source]|
     requires after == before[source := before[source][..position] + before[source][position + 1..]]
-    ensures Spec.TopologicalPrefix(after, ordered)
-    ensures Spec.EdgeCount(vertices, after) + 1 == Spec.EdgeCount(vertices, before)
+    ensures SortModel.TopologicalPrefix(after, ordered)
+    ensures SortModel.EdgeCount(vertices, after) + 1 == SortModel.EdgeCount(vertices, before)
   {
     CutCount(vertices, before, after, source, position);
     assert forall vertex | vertex in before ::
@@ -147,7 +147,7 @@ module TsortSortProof {
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     requires source in before && position < |before[source]|
     requires after == before[source := before[source][..position] + before[source][position + 1..]]
-    ensures Spec.EdgeCount(vertices, after) == Spec.EdgeCount(vertices, before) - (if source in vertices then 1 else 0)
+    ensures SortModel.EdgeCount(vertices, after) == SortModel.EdgeCount(vertices, before) - (if source in vertices then 1 else 0)
     decreases |vertices|
   {
     if |vertices| > 0 {
@@ -163,10 +163,10 @@ module TsortSortProof {
     indeg: map<BenchWorld.Bytes, nat>,
     vertex: BenchWorld.Bytes
   )
-    requires Spec.TopologicalPrefix(graph, ordered) && Spec.LiveDegrees(graph, visited, indeg)
+    requires SortModel.TopologicalPrefix(graph, ordered) && SortModel.LiveDegrees(graph, visited, indeg)
     requires forall v | v in graph :: visited[v] == (v in ordered)
     requires vertex in graph && !visited[vertex] && indeg[vertex] == 0
-    ensures Spec.TopologicalPrefix(graph, ordered + [vertex])
+    ensures SortModel.TopologicalPrefix(graph, ordered + [vertex])
   {
     ZeroPredecessors(graph, visited, indeg, vertex);
     forall source | source in graph && vertex in graph[source]
@@ -185,7 +185,7 @@ module TsortSortProof {
         assert next[i] == vertex && next[..i] == ordered;
       }
     }
-    assert Spec.TopologicalPrefix(graph, next);
+    assert SortModel.TopologicalPrefix(graph, next);
   }
 
   lemma Reflexive(a: BenchWorld.Bytes)
@@ -224,10 +224,10 @@ module TsortSortProof {
   }
 
   lemma InsertOrdered(queue: seq<BenchWorld.Bytes>, vertex: BenchWorld.Bytes, index: nat)
-    requires index <= |queue| && Spec.Ordered(queue)
+    requires index <= |queue| && SortModel.Ordered(queue)
     requires forall i: nat | i < index :: Spec.BytesLe(queue[i], vertex)
     requires index < |queue| ==> Spec.BytesLe(vertex, queue[index])
-    ensures Spec.Ordered(queue[..index] + [vertex] + queue[index..])
+    ensures SortModel.Ordered(queue[..index] + [vertex] + queue[index..])
   {
     Reflexive(vertex);
     forall j: nat | index <= j < |queue|
@@ -243,23 +243,23 @@ module TsortSortProof {
     indeg: map<BenchWorld.Bytes, nat>
   )
     requires visited.Keys == graph.Keys
-    requires Spec.Indegrees(map source | source in graph :: if visited[source] then [] else graph[source], indeg)
+    requires SortModel.Indegrees(map source | source in graph :: if visited[source] then [] else graph[source], indeg)
     requires forall source | source in graph ::
                forall target | target in graph[source] && target in visited && visited[target] :: visited[source]
-    ensures Spec.LiveDegrees(graph, visited, indeg)
+    ensures SortModel.LiveDegrees(graph, visited, indeg)
     ensures forall v | v in graph && visited[v] :: indeg[v] == 0
   {
-    reveal Spec.Counts();
+    reveal SortModel.Counts();
     var filtered := map source | source in graph :: if visited[source] then [] else graph[source];
-    assert Spec.Edges(filtered) == Spec.ActiveEdges(graph, visited);
+    assert Spec.Edges(filtered) == SortModel.ActiveEdges(graph, visited);
     forall target | target in graph
-      ensures indeg[target] == |Spec.Incoming(graph, Spec.ActiveEdges(graph, visited), target)|
+      ensures indeg[target] == |SortModel.Incoming(graph, SortModel.ActiveEdges(graph, visited), target)|
       ensures visited[target] ==> indeg[target] == 0
     {
-      assert Spec.Incoming(filtered, Spec.Edges(filtered), target) ==
-             Spec.Incoming(graph, Spec.ActiveEdges(graph, visited), target);
+      assert SortModel.Incoming(filtered, Spec.Edges(filtered), target) ==
+             SortModel.Incoming(graph, SortModel.ActiveEdges(graph, visited), target);
       if visited[target] {
-        assert Spec.Incoming(graph, Spec.ActiveEdges(graph, visited), target) == {};
+        assert SortModel.Incoming(graph, SortModel.ActiveEdges(graph, visited), target) == {};
       }
     }
   }
@@ -269,11 +269,11 @@ module TsortSortProof {
     visited: map<BenchWorld.Bytes, bool>,
     indeg: map<BenchWorld.Bytes, nat>
   )
-    requires Spec.Indegrees(graph, indeg) && indeg.Keys == graph.Keys
+    requires SortModel.Indegrees(graph, indeg) && indeg.Keys == graph.Keys
     requires visited.Keys == graph.Keys && forall vertex | vertex in graph :: !visited[vertex]
-    ensures Spec.LiveDegrees(graph, visited, indeg)
+    ensures SortModel.LiveDegrees(graph, visited, indeg)
   {
-    assert Spec.ActiveEdges(graph, visited) == Spec.Edges(graph);
+    assert SortModel.ActiveEdges(graph, visited) == Spec.Edges(graph);
   }
 
   lemma AddEdge(
@@ -282,21 +282,21 @@ module TsortSortProof {
     indeg: map<BenchWorld.Bytes, nat>,
     edge: (BenchWorld.Bytes, nat)
   )
-    requires Spec.Counts(graph, edges, indeg)
+    requires SortModel.Counts(graph, edges, indeg)
     requires indeg.Keys == graph.Keys
     requires edge in Spec.Edges(graph) && edge !in edges
     requires graph[edge.0][edge.1] in graph
-    ensures Spec.Counts(graph, edges + {edge},
-                        indeg[graph[edge.0][edge.1] := indeg[graph[edge.0][edge.1]] + 1])
+    ensures SortModel.Counts(graph, edges + {edge},
+                             indeg[graph[edge.0][edge.1] := indeg[graph[edge.0][edge.1]] + 1])
   {
-    reveal Spec.Counts();
+    reveal SortModel.Counts();
     forall target | target in graph.Keys
-      ensures |Spec.Incoming(graph, edges + {edge}, target)| ==
+      ensures |SortModel.Incoming(graph, edges + {edge}, target)| ==
               indeg[target] + (if graph[edge.0][edge.1] == target then 1 else 0)
     {
-      var incoming := Spec.Incoming(graph, edges, target);
+      var incoming := SortModel.Incoming(graph, edges, target);
       assert edge !in incoming;
-      assert Spec.Incoming(graph, edges + {edge}, target) ==
+      assert SortModel.Incoming(graph, edges + {edge}, target) ==
              (if graph[edge.0][edge.1] == target then incoming + {edge} else incoming);
     }
   }
@@ -307,21 +307,21 @@ module TsortSortProof {
     indeg: map<BenchWorld.Bytes, nat>,
     edge: (BenchWorld.Bytes, nat)
   )
-    requires Spec.Counts(graph, edges, indeg) && edge in edges
+    requires SortModel.Counts(graph, edges, indeg) && edge in edges
     requires indeg.Keys == graph.Keys && edge in Spec.Edges(graph)
     requires graph[edge.0][edge.1] in graph
     ensures indeg[graph[edge.0][edge.1]] > 0
-    ensures Spec.Counts(graph, edges - {edge},
-                        indeg[graph[edge.0][edge.1] := indeg[graph[edge.0][edge.1]] - 1])
+    ensures SortModel.Counts(graph, edges - {edge},
+                             indeg[graph[edge.0][edge.1] := indeg[graph[edge.0][edge.1]] - 1])
   {
-    reveal Spec.Counts();
+    reveal SortModel.Counts();
     forall target | target in graph.Keys
-      ensures |Spec.Incoming(graph, edges - {edge}, target)| +
+      ensures |SortModel.Incoming(graph, edges - {edge}, target)| +
               (if graph[edge.0][edge.1] == target then 1 else 0) == indeg[target]
     {
-      var incoming := Spec.Incoming(graph, edges, target);
+      var incoming := SortModel.Incoming(graph, edges, target);
       assert (edge in incoming) == (graph[edge.0][edge.1] == target);
-      assert Spec.Incoming(graph, edges - {edge}, target) == incoming - {edge};
+      assert SortModel.Incoming(graph, edges - {edge}, target) == incoming - {edge};
       if edge in incoming {
         assert incoming == (incoming - {edge}) + {edge};
       }
@@ -340,7 +340,7 @@ module TsortSortProof {
   }
 
   lemma IndexOrder(vertices: seq<BenchWorld.Bytes>, first: nat, second: nat)
-    requires Spec.Ordered(vertices) && first < |vertices| && second < |vertices|
+    requires SortModel.Ordered(vertices) && first < |vertices| && second < |vertices|
     requires forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]
     ensures Spec.BytesLe(vertices[first], vertices[second]) == (first <= second)
   {
@@ -350,13 +350,13 @@ module TsortSortProof {
   }
 
   ghost function Release(graph: Graph, removed: map<Edge, nat>, vertex: Bytes): (result: nat)
-    ensures forall edge | edge in Spec.Incoming(graph, removed.Keys, vertex) :: removed[edge] < result
+    ensures forall edge | edge in SortModel.Incoming(graph, removed.Keys, vertex) :: removed[edge] < result
     ensures result == 0 || exists edge ::
-              edge in Spec.Incoming(graph, removed.Keys, vertex) && removed[edge] + 1 == result
+              edge in SortModel.Incoming(graph, removed.Keys, vertex) && removed[edge] + 1 == result
   {
-    var values := {0} + set edge | edge in Spec.Incoming(graph, removed.Keys, vertex) :: removed[edge] + 1;
+    var values := {0} + set edge | edge in SortModel.Incoming(graph, removed.Keys, vertex) :: removed[edge] + 1;
     var maximum := Maximum(values);
-    forall edge | edge in Spec.Incoming(graph, removed.Keys, vertex)
+    forall edge | edge in SortModel.Incoming(graph, removed.Keys, vertex)
       ensures removed[edge] < maximum
     { assert removed[edge] + 1 in values; }
     maximum
@@ -381,11 +381,11 @@ module TsortSortProof {
     requires Schedule(graph, run) && run.removed.Keys == Spec.Edges(graph)
     requires time < |run.states|
     ensures (Release(graph, run.removed, vertex) <= time) ==
-            (Spec.Incoming(graph, run.states[time].active, vertex) == {})
+            (SortModel.Incoming(graph, run.states[time].active, vertex) == {})
   {
     At(graph, run, time);
-    var incoming := Spec.Incoming(graph, run.removed.Keys, vertex);
-    var active := Spec.Incoming(graph, run.states[time].active, vertex);
+    var incoming := SortModel.Incoming(graph, run.removed.Keys, vertex);
+    var active := SortModel.Incoming(graph, run.states[time].active, vertex);
     var release := Release(graph, run.removed, vertex);
     if release <= time {
       forall edge | edge in active

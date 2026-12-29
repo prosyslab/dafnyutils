@@ -1,9 +1,9 @@
 include "../../../core/World.dfy"
-include "TsortSortSpec.dfy"
+include "TsortSortModel.dfy"
 
-module TsortStepSpec {
+module TsortStepModel {
   import BenchWorld
-  import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
 
   ghost predicate Ready(
     graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
@@ -12,7 +12,7 @@ module TsortStepSpec {
     indeg: map<BenchWorld.Bytes, nat>
   )
   {
-    SortSpec.LiveDegrees(graph, visited, indeg) &&
+    SortModel.LiveDegrees(graph, visited, indeg) &&
     (forall source | source in graph ::
        forall target | target in graph[source] ::
          target in graph) &&

@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,8 @@ from tools.environment import EVAL_COREUTILS_BIN_ENV
 from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -224,6 +227,79 @@ def test_full_stdout_matches_coreutils(executables: tuple[Path, Path]) -> None:
         )
     assert expected.returncode == 1
     assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
+
+
+# GNU opens a named file as the new standard input. If standard input was closed, every failed open reports EBADF.
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["-"],
+        ["a"],
+        ["missing"],
+        ["d"],
+        ["a/x"],
+        [""],
+        ["loop"],
+        ["a", "b"],
+        ["--help"],
+        ["--bad"],
+    ],
+)
+def test_closed_stdin_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    reference, candidate = executables
+    (tmp_path / "a").write_bytes(b"a b b a\n")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "loop").symlink_to("loop")
+    options = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "preexec_fn": partial(os.close, 0),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    expected = subprocess.run([UTILITY, *args], executable=str(reference), **options)
+    actual = run_candidate(candidate, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A failed write is reported after the loops and the other diagnostics.
+@pytest.mark.parametrize(
+    "args", [["--help"], ["--version"], ["a"], ["cyc"], ["odd"], ["empty"], ["missing"]]
+)
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    reference, candidate = executables
+    (tmp_path / "a").write_bytes(b"a b\n")
+    (tmp_path / "cyc").write_bytes(b"a b b c c a d e\n")
+    (tmp_path / "odd").write_bytes(b"a b c\n")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(reference, candidate, UTILITY, args, tmp_path, failure)
+
+
+# Loop and odd-count diagnostics name the input as GNU quotes a file name.
+@pytest.mark.parametrize("name", ["c d", "é", "a'b", "a:b", "#h", "~t", "{", "[x]", "n\nl"])
+def test_quoted_input_name_matches_coreutils(
+    executables: tuple[Path, Path], tmp_path: Path, name: str
+) -> None:
+    # upstream: none - follows gnulib quotef
+    (tmp_path / name).write_bytes(b"a b b a\n")
+    assert_parity(executables, [name], tmp_path)
+    (tmp_path / name).write_bytes(b"a b c\n")
+    assert_parity(executables, [name], tmp_path)
 
 
 @pytest.fixture

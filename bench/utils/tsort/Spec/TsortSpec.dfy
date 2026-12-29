@@ -1,90 +1,106 @@
 include "TsortSchema.dfy"
 include "TsortGraphBuildSpec.dfy"
 include "TsortSortSpec.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module TsortSpec {
   import BenchIO
-  import BenchWorld
-  import Schema = TsortSchema
+  import C = IOContract
+  import CliText
+  import Errnos
+  import Quote = StringEscaping
+  import Utf8 = Utf8Semantics
   import Graph = TsortGraphBuildSpec
   import SortSpec = TsortSortSpec
-  import C = IOContract
-  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened TsortSchema
 
-  datatype Event = Emit(vertex: BenchWorld.Bytes) |
-                   Cut(cycle: seq<BenchWorld.Bytes>, edge: (BenchWorld.Bytes, nat))
+  // What happens while sorting: a name is written, or a loop is printed and one of its relations is taken away.
+  datatype Event = Emit(vertex: Bytes) | Cut(cycle: seq<Bytes>, edge: (Bytes, nat))
 
-  datatype ResultWitness = ResultWitness(
-    events: seq<Event>, ranks: map<BenchWorld.Bytes, nat>,
-    removed: map<(BenchWorld.Bytes, nat), nat>, release: map<BenchWorld.Bytes, nat>,
-    position: map<BenchWorld.Bytes, nat>, offsets: seq<nat>, errOffsets: seq<nat>)
+  function HelpText(): Bytes
+  {
+    @"Usage: tsort [OPTION] [FILE]
+Write totally ordered list consistent with the partial ordering in FILE.
 
-  function HelpTextSpec(): BenchWorld.Bytes {
-    "Usage: tsort [OPTION] [FILE]\n" +
-    "Write totally ordered list consistent with the partial ordering in FILE.\n\n" +
-    "With no FILE, or when FILE is -, read standard input.\n\n" +
-    "      --help\n         display this help and exit\n" +
-    "      --version\n         output version information and exit\n\n" +
-    "Report bugs to: bug-coreutils@gnu.org\n" +
-    "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n" +
-    "General help using GNU software: <https://www.gnu.org/gethelp/>\n" +
-    "Report any translation bugs to <https://translationproject.org/team/>\n" +
-    "Full documentation <https://www.gnu.org/software/coreutils/tsort>\n" +
-    "or available locally via: info '(coreutils) tsort invocation'\n"
-  }
+With no FILE, or when FILE is -, read standard input.
 
-  function VersionTextSpec(): BenchWorld.Bytes {
-    "tsort (GNU coreutils) 9.10.13-2cf49\n" +
-    "Copyright (C) 2026 Free Software Foundation, Inc.\n" +
-    "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n" +
-    "This is free software: you are free to change and redistribute it.\n" +
-    "There is NO WARRANTY, to the extent permitted by law.\n\nWritten by Mark Kettenis.\n"
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/tsort>
+or available locally via: info '(coreutils) tsort invocation'
+"
   }
 
-  function ExtraOperandText(quoted: BenchWorld.Bytes): BenchWorld.Bytes {
-    "tsort: extra operand " + quoted + "\n" + Schema.TryHelpText()
-  }
-  function OddTokensText(quoted: BenchWorld.Bytes): BenchWorld.Bytes {
-    "tsort: " + quoted + ": input contains an odd number of tokens\n"
-  }
-  function LoopText(quoted: BenchWorld.Bytes): BenchWorld.Bytes {
-    "tsort: " + quoted + ": input contains a loop:\n"
-  }
-  function ReadErrorText(quoted: BenchWorld.Bytes, reason: string): BenchWorld.Bytes {
-    "tsort: " + quoted + ": read error: " + Utf8.Encode(reason) + "\n"
-  }
-  function FileErrorText(quoted: BenchWorld.Bytes, reason: string): BenchWorld.Bytes {
-    "tsort: " + quoted + ": " + Utf8.Encode(reason) + "\n"
-  }
-  function WriteErrorText(reason: string): BenchWorld.Bytes {
-    "tsort: write error: " + Utf8.Encode(reason) + "\n"
+  function VersionText(): Bytes
+  {
+    @"tsort (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Mark Kettenis.
+"
   }
 
-  function InputPath(raw: Schema.TsortCmdRaw): string {
-    if |raw.operands| == 0 then "-" else raw.operands[0]
-  }
-  function NeedsPathQuotes(path: string): bool {
-    |path| == 0 || exists i: nat :: i < |path| &&
-                                    ((path[i] as int) < 33 || (path[i] as int) >= 127 ||
-                                     path[i] in ":!?\"$&'()*;<=>[\\^`|" ||
-                                     (i == 0 && path[i] in "#~") || (|path| == 1 && path[i] in "{}"))
-  }
-  function FilenameText(path: string, alwaysQuoted: BenchWorld.Bytes): BenchWorld.Bytes {
-    if NeedsPathQuotes(path) then alwaysQuoted else Utf8.Encode(path)
-  }
-  function IsSpace(byte: BenchWorld.RawByte): bool { byte in [' ', '\t', '\n'] }
+  const OnWriteError := OutputFailure("tsort: write error", 1, AtExit)
 
-  ghost opaque predicate TokenName(raw: BenchWorld.Bytes, name: BenchWorld.Bytes) {
+  function ExtraOperandText(operand: string): Bytes
+  {
+    "tsort: extra operand " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" + CliText.TryHelpText("tsort")
+  }
+
+  // The name of the input in diagnostics. Standard input is "-".
+  function InputName(input: Input): Bytes
+  {
+    Quote.SpecQuoteFBytes(if input.File? then Utf8.Encode(input.path) else "-")
+  }
+
+  // GNU opens a named file as the new standard input. If standard input was closed, every failed open reports EBADF.
+  function ErrorNumber(input: Input, error: IOError, stdinClosed: bool): int
+  {
+    if stdinClosed && input.File? && !C.IOErrorIsReadFailure(error) then Errnos.EBADF else C.IOErrorErrno(error)
+  }
+
+  // A named file that does not open or close has no "read error".
+  function InputErrorText(input: Input, error: IOError, reason: string): Bytes
+  {
+    var named := input.File? &&
+                 (!C.IOErrorIsReadFailure(error) || (error.ReadFailure? && error.readStage == CloseFailed));
+    "tsort: " + InputName(input) + (if named then ": " else ": read error: ") + Utf8.Encode(reason) + "\n"
+  }
+
+  function OddTokensText(input: Input): Bytes
+  {
+    "tsort: " + InputName(input) + ": input contains an odd number of tokens\n"
+  }
+
+  function IsSpace(byte: RawByte): bool { byte in [' ', '\t', '\n'] }
+
+  // A token ends at its first NUL byte.
+  ghost opaque predicate TokenName(raw: Bytes, name: Bytes) {
     |raw| > 0 && exists stop: nat :: stop <= |raw| &&
                                      (forall i: nat | i < stop :: raw[i] != '\0') &&
                                      (stop == |raw| || raw[stop] == '\0') && name == raw[..stop]
   }
 
+  // The tokens are those of the runs of bytes between blanks, tabs and newlines, in their order.
   ghost predicate Tokenization(
-    data: BenchWorld.Bytes,
-    tokens: seq<BenchWorld.Bytes>,
+    data: Bytes,
+    tokens: seq<Bytes>,
     starts: seq<nat>,
     ends: seq<nat>
   ) {
@@ -98,44 +114,47 @@ module TsortSpec {
                                    exists k: nat :: k < |tokens| && starts[k] <= i < ends[k])
   }
 
-  function Lines(names: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    decreases |names|
-  { if |names| == 0 then [] else names[0] + "\n" + Lines(names[1..]) }
-  function CycleLines(names: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    decreases |names|
-  { if |names| == 0 then [] else "tsort: " + names[0] + "\n" + CycleLines(names[1..]) }
-
-  function OneLine(name: BenchWorld.Bytes, diagnostic: bool): BenchWorld.Bytes {
-    (if diagnostic then "tsort: " else []) + name + "\n"
+  // The names of a loop, one in each line.
+  function CycleLines(names: seq<Bytes>): Bytes
+  {
+    if |names| == 0 then [] else "tsort: " + names[0] + "\n" + CycleLines(names[1..])
   }
 
-  ghost predicate InputGraph(tokens: seq<BenchWorld.Bytes>, graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>) {
+  // Every name with the names that follow it in a pair, the one of the latest pair first.
+  ghost predicate InputGraph(tokens: seq<Bytes>, graph: map<Bytes, seq<Bytes>>) {
     |tokens| % 2 == 0 && graph.Keys == (set token | token in tokens) &&
     (forall source | source in graph ::
        exists positions: seq<nat> :: Graph.OutgoingEdges(tokens, source, graph[source], positions))
   }
-  ghost predicate CyclicLe(anchor: BenchWorld.Bytes, first: BenchWorld.Bytes, second: BenchWorld.Bytes) {
+
+  // The order of the names that starts after `anchor` and wraps around.
+  ghost predicate CyclicLe(anchor: Bytes, first: Bytes, second: Bytes) {
     var firstAfter := !SortSpec.BytesLe(first, anchor);
     var secondAfter := !SortSpec.BytesLe(second, anchor);
     (firstAfter && !secondAfter) || (firstAfter == secondAfter && SortSpec.BytesLe(first, second))
   }
+
+  // A relation from `source` to `target` that is still there at `time`.
   ghost predicate ActiveRelation(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    removed: map<(BenchWorld.Bytes, nat), nat>,
-    source: BenchWorld.Bytes,
-    target: BenchWorld.Bytes,
+    graph: map<Bytes, seq<Bytes>>,
+    removed: map<(Bytes, nat), nat>,
+    source: Bytes,
+    target: Bytes,
     time: nat
   ) {
     exists p: nat :: source in graph && p < |graph[source]| && (source, p) in removed &&
                      graph[source][p] == target && removed[(source, p)] >= time
   }
+
+  // `walk` starts at the least name that is left and goes to one predecessor after another until a name
+  // repeats; the loop is the part from the repeated name on, in the direction of the relations.
   ghost predicate SelectedCycleFields(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    ranks: map<BenchWorld.Bytes, nat>,
-    removed: map<(BenchWorld.Bytes, nat), nat>,
+    graph: map<Bytes, seq<Bytes>>,
+    ranks: map<Bytes, nat>,
+    removed: map<(Bytes, nat), nat>,
     time: nat,
-    cycle: seq<BenchWorld.Bytes>,
-    walk: seq<BenchWorld.Bytes>,
+    cycle: seq<Bytes>,
+    walk: seq<Bytes>,
     begin: nat
   ) {
     |walk| >= 3 && 1 <= begin < |walk| - 1 &&
@@ -153,23 +172,25 @@ module TsortSpec {
   }
 
   ghost predicate SelectedCycle(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    ranks: map<BenchWorld.Bytes, nat>,
-    removed: map<(BenchWorld.Bytes, nat), nat>,
+    graph: map<Bytes, seq<Bytes>>,
+    ranks: map<Bytes, nat>,
+    removed: map<(Bytes, nat), nat>,
     time: nat,
-    cycle: seq<BenchWorld.Bytes>
+    cycle: seq<Bytes>
   ) {
-    exists walk: seq<BenchWorld.Bytes>, begin: nat ::
+    exists walk: seq<Bytes>, begin: nat ::
       SelectedCycleFields(graph, ranks, removed, time, cycle, walk, begin)
   }
 
+  // `v` can be written once the last relation that leads to it is gone, at `release[v]`; `position[v]` is the last
+  // place among the relations that were taken away then.
   ghost opaque predicate VertexRelease(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    ranks: map<BenchWorld.Bytes, nat>,
-    removed: map<(BenchWorld.Bytes, nat), nat>,
-    release: map<BenchWorld.Bytes, nat>,
-    position: map<BenchWorld.Bytes, nat>,
-    v: BenchWorld.Bytes
+    graph: map<Bytes, seq<Bytes>>,
+    ranks: map<Bytes, nat>,
+    removed: map<(Bytes, nat), nat>,
+    release: map<Bytes, nat>,
+    position: map<Bytes, nat>,
+    v: Bytes
   )
     requires v in graph && ranks.Keys == graph.Keys && removed.Keys == SortSpec.Edges(graph)
     requires release.Keys == graph.Keys == position.Keys
@@ -187,28 +208,30 @@ module TsortSpec {
                       removed[edge] + 1 == release[v] :: edge.1 <= position[v])))
   }
 
+  // `events` is a run of GNU's sort: every name is written once, when no relation leads to it any more, in the
+  // order in which the names became free. A loop is cut only when no name is free.
   ghost opaque predicate SortCertificate(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
+    graph: map<Bytes, seq<Bytes>>,
     events: seq<Event>,
-    ranks: map<BenchWorld.Bytes, nat>,
-    removed: map<(BenchWorld.Bytes, nat), nat>,
-    release: map<BenchWorld.Bytes, nat>,
-    position: map<BenchWorld.Bytes, nat>
+    ranks: map<Bytes, nat>,
+    removed: map<(Bytes, nat), nat>,
+    release: map<Bytes, nat>,
+    position: map<Bytes, nat>
   ) {
     ranks.Keys == graph.Keys && removed.Keys == SortSpec.Edges(graph) &&
     release.Keys == graph.Keys && position.Keys == graph.Keys &&
     (forall v | v in graph :: ranks[v] < |events| && events[ranks[v]] == Emit(v)) &&
     (forall i: nat | i < |events| && events[i].Emit? ::
        events[i].vertex in graph && ranks[events[i].vertex] == i) &&
-    (forall edge: (BenchWorld.Bytes, nat) | edge in SortSpec.Edges(graph) ::
+    (forall edge: (Bytes, nat) | edge in SortSpec.Edges(graph) ::
        removed[edge] == ranks[edge.0] ||
        (removed[edge] < ranks[edge.0] && removed[edge] < |events| &&
         events[removed[edge]].Cut? && events[removed[edge]].edge == edge)) &&
-    (forall edge: (BenchWorld.Bytes, nat) | edge in SortSpec.Edges(graph) ::
+    (forall edge: (Bytes, nat) | edge in SortSpec.Edges(graph) ::
        graph[edge.0][edge.1] in graph &&
        removed[edge] < ranks[graph[edge.0][edge.1]]) &&
     (forall v | v in graph :: VertexRelease(graph, ranks, removed, release, position, v)) &&
-    (forall u: BenchWorld.Bytes, v: BenchWorld.Bytes | u in graph && v in graph && ranks[u] < ranks[v] ::
+    (forall u: Bytes, v: Bytes | u in graph && v in graph && ranks[u] < ranks[v] ::
        release[u] < release[v] || (release[u] == release[v] &&
                                    (if release[u] == 0 then SortSpec.BytesLe(u, v) else position[u] < position[v]))) &&
     (forall i: nat | i < |events| && events[i].Cut? ::
@@ -222,159 +245,67 @@ module TsortSpec {
        SelectedCycle(graph, ranks, removed, i, event.cycle))
   }
 
-  ghost predicate EventText(
-    event: Event,
-    quoted: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    begin: nat,
-    end: nat,
-    errBegin: nat,
-    errEnd: nat
-  ) {
-    begin <= end <= |output| && errBegin <= errEnd <= |diagnostics| &&
-    output[begin..end] == (if event.Emit? then event.vertex + "\n" else []) &&
-    diagnostics[errBegin..errEnd] ==
-    (if event.Cut? then LoopText(quoted) + CycleLines(event.cycle) else [])
-  }
-
-  ghost predicate ResultFields(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    quoted: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int,
-    resultData: ResultWitness
-  ) {
-    SortCertificate(graph, resultData.events, resultData.ranks, resultData.removed, resultData.release, resultData.position) &&
-    |resultData.offsets| == |resultData.events| + 1 && |resultData.errOffsets| == |resultData.events| + 1 &&
-    resultData.offsets[0] == 0 && resultData.errOffsets[0] == 0 &&
-    resultData.offsets[|resultData.events|] == |output| && resultData.errOffsets[|resultData.events|] == |diagnostics| &&
-    (forall i: nat | i < |resultData.events| ::
-       EventText(
-         resultData.events[i], quoted, output, diagnostics,
-         resultData.offsets[i], resultData.offsets[i + 1], resultData.errOffsets[i], resultData.errOffsets[i + 1]
-       )) &&
-    exit == (if exists i: nat :: i < |resultData.events| && resultData.events[i].Cut? then 1 else 0)
-  }
-
-  ghost opaque predicate GraphResult(
-    graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>>,
-    quoted: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int
-  ) {
-    exists resultData: ResultWitness :: ResultFields(graph, quoted, output, diagnostics, exit, resultData)
-  }
-
-  ghost opaque predicate SortResult(
-    tokens: seq<BenchWorld.Bytes>,
-    quoted: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int
-  ) {
-    exists graph: map<BenchWorld.Bytes, seq<BenchWorld.Bytes>> ::
-      InputGraph(tokens, graph) && GraphResult(graph, quoted, output, diagnostics, exit)
-  }
-
-  ghost opaque predicate DataResult(
-    data: BenchWorld.Bytes,
-    quoted: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int
-  ) {
-    exists tokens: seq<BenchWorld.Bytes>, starts: seq<nat>, ends: seq<nat> ::
-      Tokenization(data, tokens, starts, ends) &&
-      (if |tokens| % 2 != 0 then output == [] && diagnostics == OddTokensText(quoted) && exit == 1
-       else SortResult(tokens, quoted, output, diagnostics, exit))
-  }
-
-  ghost predicate EmissionOutcome(
-    beforeOut: BenchWorld.Bytes,
-    beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes,
-    afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    normalExit: int,
-    exit: int,
-    committed: nat,
-    outErr: int,
-    errCommitted: nat,
-    errErr: int
-  ) {
-    (if output == [] then afterOut == beforeOut && committed == 0 && outErr == 0
-     else C.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var errors := diagnostics + (if outErr == 0 then [] else WriteErrorText(C.CLocaleErrnoTextResult(outErr)));
-    (if errors == [] then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else C.WriteStderrSpec(beforeErr, observations, afterErr, errors, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost opaque predicate Emission(
-    beforeOut: BenchWorld.Bytes,
-    beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes,
-    afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    normalExit: int,
-    exit: int
-  ) {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcome(beforeOut, beforeErr, afterOut, afterErr, observations,
-                      output, diagnostics, normalExit, exit, committed, outErr, errCommitted, errErr)
-  }
-
-  twostate predicate Prepared(
-    raw: Schema.TsortCmdRaw,
-    io: BenchIO.IO,
-    exit: int,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes
-  )
-    reads io.stdinRegion, io.fsRegion, io.trustedStreamsRegion
+  // The write for one event.
+  function EventPart(input: Input, event: Event): Part
   {
-    if raw.mode == Schema.ModeHelp then output == HelpTextSpec() && diagnostics == [] && exit == 0
-    else if raw.mode == Schema.ModeVersion then output == VersionTextSpec() && diagnostics == [] && exit == 0
-    else if raw.mode.ModeExtraOperand? then output == [] && exit == 1 &&
-                                            diagnostics == ExtraOperandText(C.QuoteArgumentResult(Utf8.Encode(raw.mode.operand)))
+    match event
+    case Emit(vertex) => Out(vertex + "\n")
+    case Cut(cycle, _) => Diag("tsort: " + InputName(input) + ": input contains a loop:\n" + CycleLines(cycle))
+  }
+
+  // The names of the input in their order, with a report of every loop. `closing` is the diagnostic of a failed
+  // close, which comes after them. A loop or a failed close makes the run fail.
+  ghost predicate SortReport(tokens: seq<Bytes>, input: Input, closing: Bytes, report: Report)
+  {
+    exists graph: map<Bytes, seq<Bytes>>, events: seq<Event>, ranks: map<Bytes, nat>,
+      removed: map<(Bytes, nat), nat>, release: map<Bytes, nat>, position: map<Bytes, nat> ::
+      InputGraph(tokens, graph) &&
+      SortCertificate(graph, events, ranks, removed, release, position) &&
+      |report.parts| == |events| + 1 &&
+      (forall i: nat | i < |events| :: report.parts[i] == EventPart(input, events[i])) &&
+      report.parts[|events|] == Diag(closing) &&
+      report.exit == if closing != [] || exists i: nat | i < |events| :: events[i].Cut? then 1 else 0
+  }
+
+  // The report after `input` was read with `result`. Only a failed close lets the data be sorted.
+  ghost predicate InputReport(input: Input, result: IOResult<Bytes>, stdinClosed: bool, report: Report)
+  {
+    var errorText :=
+      if result.Ok? then []
+      else
+        InputErrorText(
+          input, result.e, C.CLocaleErrnoTextResult(ErrorNumber(input, result.e, stdinClosed)));
+    if result.Err? && C.ReadResultStage(result) != CloseFailed then report == Rejected(errorText, 1)
     else
-      var path := InputPath(raw);
-      var result := if path == "-" then C.ObservedReadStdinResultFields(old(io.stdin()), io.trustedStreams())
-                    else C.ObservedReadFileResultFields(io.fs(), io.trustedStreams(), path);
-      (if path == "-" then
-         C.ReadStdinSpec(old(io.stdin()), io.trustedStreams(), io.stdin(),
-                         C.ReadResultData(result), C.ResultErrno(result))
-       else
-         C.ReadFileSpec(io.fs(), io.trustedStreams(), path,
-                        C.ReadResultData(result), C.ResultErrno(result), C.ReadResultStage(result))) &&
-      (path != "-" || io.stdin() == C.ObservedReadStdinRemainingFields(old(io.stdin()), io.trustedStreams())) &&
-      var quoted := FilenameText(path, C.QuoteafPathResult(path));
-      if result.Err? && C.ReadResultStage(result) != BenchWorld.CloseFailed then
-        output == [] && exit == 1 && diagnostics ==
-                                     (if path != "-" && C.ReadResultStage(result) == BenchWorld.OpenFailed then
-                                        FileErrorText(quoted, C.CLocaleErrnoTextResult(C.ResultErrno(result)))
-                                      else ReadErrorText(quoted, C.CLocaleErrnoTextResult(C.ResultErrno(result))))
-      else exists normalExit: int, errors: BenchWorld.Bytes ::
-             DataResult(C.ReadResultData(result), quoted, output, errors, normalExit) &&
-             var closeError := C.ReadResultStage(result) == BenchWorld.CloseFailed && !(normalExit == 1 && output == []);
-             diagnostics == errors + (if closeError then
-                                        FileErrorText(quoted, C.CLocaleErrnoTextResult(C.ResultErrno(result))) else []) &&
-             exit == (if closeError then 1 else normalExit)
+      exists tokens: seq<Bytes>, starts: seq<nat>, ends: seq<nat> ::
+        Tokenization(C.ReadResultData(result), tokens, starts, ends) &&
+        if |tokens| % 2 != 0 then report == Rejected(OddTokensText(input), 1)
+        else SortReport(tokens, input, errorText, report)
   }
 
-  opaque twostate predicate Spec(raw: Schema.TsortCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion, io.fsRegion, io.trustedStreamsRegion
+  // --help or --version decides first, then a second operand.
+  twostate predicate PreparedSpec(raw: TsortCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
   {
-    exists output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      Prepared(raw, io, normalExit, output, diagnostics) &&
-      Emission(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(), io.trustedStreams(),
-               output, diagnostics, normalExit, exit)
+    if !raw.mode.ModeRun? || |raw.operands| > 1 then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun => Rejected(ExtraOperandText(raw.operands[1]), 1)
+    else
+      var input := InputsOf(raw.operands)[0];
+      var stdinFile := C.ObservedStandardFileResultFields(
+                         old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+      exists result: IOResult<Bytes>, after: InputState ::
+        InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, result) &&
+        io.stdin().bytes == after.bytes &&
+        InputReport(input, result, stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF, report)
+  }
+
+  twostate predicate Spec(raw: TsortCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+  {
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

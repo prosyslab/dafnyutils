@@ -1,8 +1,8 @@
-include "TsortSortSpec.dfy"
+include "TsortSortModel.dfy"
 
-module TsortCycleSpec {
+module TsortCycleModel {
   import BenchWorld
-  import SortSpec = TsortSortSpec
+  import SortModel = TsortSortModel
 
   function Distance(size: nat, anchor: nat, index: nat): nat
     requires anchor < size && index < size
@@ -62,7 +62,7 @@ module TsortCycleSpec {
     cycle: seq<BenchWorld.Bytes>
   ) {
     exists vertices: seq<BenchWorld.Bytes>, indices: seq<nat>, begin: nat ::
-      SortSpec.Ordered(vertices) &&
+      SortModel.Ordered(vertices) &&
       (forall i: nat, j: nat | i < j < |vertices| :: vertices[i] != vertices[j]) &&
       SelectionFields(graph, indeg, vertices, indices, begin, cycle)
   }
