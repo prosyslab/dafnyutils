@@ -296,27 +296,20 @@ or termination waiver.
 
 ### Implementation
 
-[`ParseDecimal` and `ParseNumbers`](../bench/utils/seq/Impl/SeqCore.dfy) parse one
-to three decimal operands, including signs, decimal points and exponents,
-and supply default first value and increment. Numbers use an integer value
-and decimal scale. `RenderSequence` rescales them to a common scale, computes
-the finite term count, generates the arithmetic progression, then renders
-fixed-point text. Equal-width mode zero-pads to the widest rendered item;
-items use the selected separator and the last item ends in newline. The first
-term can preserve negative zero. Invalid operands and a zero increment return
-1; an empty progression is successful.
+[`ReadOperand`](../bench/utils/seq/Impl/SeqCore.dfy) reads an operand as `strtold` does in the C locale:
+white space, at most one sign, then a decimal numeral or one of the words that GNU also knows. A number is
+an integer with a count of decimals. `ReportOperands` ends the run at the first operand that GNU rejects,
+and otherwise at the first one that the [declared scope](../bench/utils/seq/seq.md) leaves out.
+`PrintSequence` steps through the numbers until one is past `LAST` and builds the output, which `Print`
+writes once. A leading negative number is an operand, and the first operand ends the options.
 
 ### Proof idea
 
-[`DecimalValueRelation`](../bench/utils/seq/Spec/SeqSpec.dfy) characterizes syntax
-and positional numeric value using witnesses for the exponent and decimal
-point. Parsing proofs establish both successful values and rejection when
-no value witness exists. `SequenceItemsRelation` defines each term by
-`firstValue + i * stepValue`, the prescribed term count, fixed rendering and
-maximum width. [`SequenceOutputRelation`](../bench/utils/seq/Proof/SeqProof.dfy)
-connects generated values and padding to those indexed properties, then
-supplies fragment boundaries for the separators and final newline. The
-command-level bridge also preserves operand-error selection and status.
+[`Means`](../bench/utils/seq/Spec/SeqSpec.dfy) says which number, word or error an operand text spells;
+`SpellingParts` shows that the scan of digit runs finds every numeral that the grammar allows.
+`SequenceLength` fixes the count: every number before it is not past `LAST` and the next one is.
+`TermText` gives each number with the decimals of `FIRST` or `INCREMENT`, and `EqualWidth` takes the width of
+`-w` from `FIRST` and `LAST` as they are typed. The entry directly ensures `Spec`.
 
 ## true
 

@@ -1,593 +1,358 @@
-include "../Spec/SeqSpec.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../Spec/SeqSchema.dfy"
+include "../Proof/SeqProof.dfy"
 
 module SeqCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import SeqSchema
-  import Spec = SeqSpec
+  import C = IOContract
+  import Decimal
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened SeqSchema
+  import opened SeqSpec
+  import opened SeqProof
 
-  datatype Decimal = Decimal(raw: string, value: int, scale: nat, negativeZero: bool)
-  type DecimalParse = Result.Result<Decimal, string>
-  datatype Scan = Scan(ok: bool, sawDigit: bool, sawDot: bool, mantissa: int, scale: nat)
-  datatype NatScan = NatScan(ok: bool, sawDigit: bool, value: nat)
-  datatype ExponentParse = ExponentOk(value: int) | ExponentErr
-  datatype NumberPlan =
-    | NumbersOk(first: Decimal, step: Decimal, last: Decimal)
-    | NumbersErr(stderr: BenchWorld.Bytes)
-  datatype RunResult = RunResult(stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-
-  function ScanDecimal(text: string, i: nat, sawDot: bool, sawDigit: bool, mantissa: int, scale: nat): Scan
-    requires i <= |text|
-    requires 0 <= mantissa
-    decreases |text| - i
+  method ScanDigits(text: string, hex: bool, from: nat) returns (end: nat)
+    requires from <= |text|
+    ensures MaximalRun(text, hex, from, end)
   {
-    if i >= |text| then
-      Scan(true, sawDigit, sawDot, mantissa, scale)
-    else if Spec.IsDigit(text[i]) then
-      ScanDecimal(
-        text,
-        i + 1,
-        sawDot,
-        true,
-        mantissa * 10 + Spec.DigitAt(text[i]),
-        if sawDot then scale + 1 else scale
-      )
-    else if text[i] == '.' && !sawDot then
-      ScanDecimal(text, i + 1, true, sawDigit, mantissa, scale)
-    else
-      Scan(false, sawDigit, sawDot, mantissa, scale)
-  } by method
-  {
-    if i >= |text| {
-      return Scan(true, sawDigit, sawDot, mantissa, scale);
-    } else if '0' <= text[i] <= '9' {
-      return ScanDecimal(
-          text,
-          i + 1,
-          sawDot,
-          true,
-          mantissa * 10 + ((text[i] as int) - ('0' as int)),
-          if sawDot then scale + 1 else scale
-        );
-    } else if text[i] == '.' && !sawDot {
-      return ScanDecimal(text, i + 1, true, sawDigit, mantissa, scale);
-    } else {
-      return Scan(false, sawDigit, sawDot, mantissa, scale);
+    end := from;
+    while end < |text| && IsDigit(hex, text[end])
+      invariant from <= end <= |text|
+      invariant forall i | from <= i < end :: IsDigit(hex, text[i])
+    {
+      end := end + 1;
     }
   }
 
-
-  function ExponentIndex(text: string, i: nat): int
-    requires i <= |text|
-    ensures ExponentIndex(text, i) == -1 || i <= ExponentIndex(text, i) < |text|
-    decreases |text| - i
+  // The numeral that `text` spells, if it spells one.
+  method ScanNumeral(text: string, hex: bool) returns (found: bool, n: Numeral)
+    ensures found ==> WellFormed(hex, n) && Spelled(n) == text
+    ensures !found ==> forall m: Numeral :: WellFormed(hex, m) ==> Spelled(m) != text
   {
-    if i >= |text| then
-      -1
-    else if text[i] == 'e' || text[i] == 'E' then
-      i
-    else
-      ExponentIndex(text, i + 1)
-  } by method
-  {
-    if i >= |text| {
-      return -1;
-    } else if text[i] == 'e' || text[i] == 'E' {
-      return i;
-    } else {
-      return ExponentIndex(text, i + 1);
+    var whole := ScanDigits(text, hex, 0);
+    var point := whole < |text| && text[whole] == '.';
+    var mantissa, fraction := whole, "";
+    if point {
+      mantissa := ScanDigits(text, hex, whole + 1);
+      fraction := text[whole + 1..mantissa];
     }
-  }
-
-  function ScanNat(text: string, i: nat, sawDigit: bool, value: nat): NatScan
-    requires i <= |text|
-    decreases |text| - i
-  {
-    if i >= |text| then
-      NatScan(true, sawDigit, value)
-    else if Spec.IsDigit(text[i]) then
-      ScanNat(text, i + 1, true, (value * 10 + Spec.DigitAt(text[i])) as nat)
-    else
-      NatScan(false, sawDigit, value)
-  } by method
-  {
-    if i >= |text| {
-      return NatScan(true, sawDigit, value);
-    } else if '0' <= text[i] <= '9' {
-      var digit := (text[i] as int) - ('0' as int);
-      return ScanNat(text, i + 1, true, (value * 10 + digit) as nat);
-    } else {
-      return NatScan(false, sawDigit, value);
-    }
-  }
-
-  function ParseExponent(text: string): ExponentParse
-  {
-    if |text| == 0 then
-      ExponentErr
-    else
-      var negative := text[0] == '-';
-      var start := if text[0] == '-' || text[0] == '+' then 1 else 0;
-      if start >= |text| then
-        ExponentErr
-      else
-        var scanned := ScanNat(text, start, false, 0);
-        if scanned.ok && scanned.sawDigit then
-          ExponentOk(if negative then -(scanned.value as int) else scanned.value as int)
-        else
-          ExponentErr
-  } by method
-  {
-    if |text| == 0 {
-      return ExponentErr;
-    }
-    var negative := text[0] == '-';
-    var start := if text[0] == '-' || text[0] == '+' then 1 else 0;
-    if start >= |text| {
-      return ExponentErr;
-    }
-    var scanned := ScanNat(text, start, false, 0);
-    if scanned.ok && scanned.sawDigit {
-      return ExponentOk(if negative then -(scanned.value as int) else scanned.value as int);
-    }
-    return ExponentErr;
-  }
-
-  function ApplyExponent(token: string, value: int, scale: nat, negativeZero: bool, exponent: int): Decimal
-  {
-    if exponent >= 0 then
-      var positiveExponent := exponent as nat;
-      if positiveExponent <= scale then
-        Decimal(token, value, scale - positiveExponent, negativeZero)
-      else
-        Decimal(token, value * Spec.Pow10(positiveExponent - scale), 0, negativeZero)
-    else
-      Decimal(token, value, scale + ((-exponent) as nat), negativeZero)
-  } by method
-  {
-    if exponent >= 0 {
-      var positiveExponent := exponent as nat;
-      if positiveExponent <= scale {
-        return Decimal(token, value, scale - positiveExponent, negativeZero);
+    var markers := if hex then "pP" else "eE";
+    var exponent, end := NoExponent, mantissa;
+    var sign, digits, after := "", 0, 0;
+    if mantissa < |text| && text[mantissa] in markers {
+      digits := mantissa + 1;
+      if digits < |text| && (text[digits] == '+' || text[digits] == '-') {
+        sign := [text[digits]];
+        digits := digits + 1;
       }
-      var factor := Spec.Pow10(positiveExponent - scale);
-      return Decimal(token, value * factor, 0, negativeZero);
+      after := ScanDigits(text, false, digits);
+      if digits < after {
+        exponent := Exponent(text[mantissa], sign, text[digits..after]);
+        end := after;
+      }
     }
-    return Decimal(token, value, scale + ((-exponent) as nat), negativeZero);
-  }
-
-  function ParseDecimal(token: string): DecimalParse
-  {
-    if |token| == 0 then
-      Result.Err(token)
-    else
-      var negative := token[0] == '-';
-      var start := if token[0] == '-' || token[0] == '+' then 1 else 0;
-      if start >= |token| then
-        Result.Err(token)
-      else
-        var exponentIndex := ExponentIndex(token, start);
-        var mantissaText := if exponentIndex < 0 then token else token[..exponentIndex];
-        var scanned := ScanDecimal(mantissaText, start, false, false, 0, 0);
-        if scanned.ok && scanned.sawDigit then
-          var value := if negative then -scanned.mantissa else scanned.mantissa;
-          var negativeZero := negative && scanned.mantissa == 0;
-          if exponentIndex < 0 then
-            Result.Ok(Decimal(token, value, scanned.scale, negativeZero))
-          else
-            var exponentText := token[exponentIndex + 1..];
-            var exponentParse := ParseExponent(exponentText);
-            match exponentParse
-            case ExponentErr =>
-              Result.Err(token)
-            case ExponentOk(exponent) =>
-              Result.Ok(ApplyExponent(token, value, scanned.scale, negativeZero, exponent))
-        else
-          Result.Err(token)
-  } by method
-  {
-    if |token| == 0 {
-      return Result.Err(token);
-    }
-    var negative := token[0] == '-';
-    var start := if token[0] == '-' || token[0] == '+' then 1 else 0;
-    if start >= |token| {
-      return Result.Err(token);
-    }
-    var exponentIndex := ExponentIndex(token, start);
-    var mantissaText := if exponentIndex < 0 then token else token[..exponentIndex];
-    var scanned := ScanDecimal(mantissaText, start, false, false, 0, 0);
-    if !scanned.ok || !scanned.sawDigit {
-      return Result.Err(token);
-    }
-    var value := if negative then -scanned.mantissa else scanned.mantissa;
-    var negativeZero := negative && scanned.mantissa == 0;
-    if exponentIndex < 0 {
-      return Result.Ok(Decimal(token, value, scanned.scale, negativeZero));
-    }
-    var exponentText := token[exponentIndex + 1..];
-    match ParseExponent(exponentText)
-    case ExponentErr =>
-      return Result.Err(token);
-    case ExponentOk(exponent) =>
-      return Result.Ok(ApplyExponent(token, value, scanned.scale, negativeZero, exponent));
-  }
-
-  function ParseNumbers(args: seq<string>): NumberPlan
-  {
-    if |args| == 0 then
-      NumbersErr(Spec.MissingOperandMessage())
-    else if |args| > 3 then
-      NumbersErr(Spec.ExtraOperandMessage(args[3]))
-    else
-      var firstText := if |args| == 1 then "1" else args[0];
-      var stepText := if |args| == 3 then args[1] else "1";
-      var lastText := if |args| == 1 then args[0] else if |args| == 2 then args[1] else args[2];
-      var firstParse := ParseDecimal(firstText);
-      match firstParse
-      case Err(token) =>
-        NumbersErr(Spec.InvalidNumberMessage(token))
-      case Ok(first) =>
-        var stepParse := ParseDecimal(stepText);
-        match stepParse
-        case Err(token) =>
-          NumbersErr(Spec.InvalidNumberMessage(token))
-        case Ok(step) =>
-          if step.value == 0 then
-            NumbersErr(Spec.ZeroIncrementMessage(step.raw))
-          else
-            var lastParse := ParseDecimal(lastText);
-            match lastParse
-            case Err(token) =>
-              NumbersErr(Spec.InvalidNumberMessage(token))
-            case Ok(last) =>
-              NumbersOk(first, step, last)
-  } by method
-  {
-    if |args| == 0 {
-      var message := MissingOperandMessageRuntime();
-      return NumbersErr(message);
-    }
-    if |args| > 3 {
-      var message := ExtraOperandMessageRuntime(args[3]);
-      return NumbersErr(message);
-    }
-    var firstText := if |args| == 1 then "1" else args[0];
-    var stepText := if |args| == 3 then args[1] else "1";
-    var lastText := if |args| == 1 then args[0] else if |args| == 2 then args[1] else args[2];
-    match ParseDecimal(firstText)
-    case Err(token) =>
-      var message := InvalidNumberMessageRuntime(token);
-      return NumbersErr(message);
-    case Ok(first) =>
-      match ParseDecimal(stepText)
-      case Err(token) =>
-        var message := InvalidNumberMessageRuntime(token);
-        return NumbersErr(message);
-      case Ok(step) =>
-        if step.value == 0 {
-          var message := ZeroIncrementMessageRuntime(step.raw);
-          return NumbersErr(message);
+    n := Numeral(text[..whole], point, fraction, exponent);
+    found := end == |text| && text[..whole] + fraction != "";
+    if found {
+      assert text[..mantissa] == text[..whole] + if point then "." + fraction else "";
+      assert text == text[..mantissa] + text[mantissa..];
+      if exponent.Exponent? {
+        assert text[mantissa..] == [text[mantissa]] + sign + text[digits..after];
+      }
+    } else {
+      forall m: Numeral | WellFormed(hex, m) && Spelled(m) == text
+        ensures false
+      {
+        SpellingParts(hex, m, text);
+        RunUnique(text, hex, 0, whole, |m.whole|);
+        if m.point {
+          RunUnique(text, hex, whole + 1, mantissa, |m.whole| + 1 + |m.fraction|);
         }
-        match ParseDecimal(lastText)
-        case Err(token) =>
-          var message := InvalidNumberMessageRuntime(token);
-          return NumbersErr(message);
-        case Ok(last) =>
-          return NumbersOk(first, step, last);
-  }
-
-  function MaxScale(first: Decimal, step: Decimal, last: Decimal): nat
-  {
-    Spec.MaxNat(first.scale, Spec.MaxNat(step.scale, last.scale))
-  } by method
-  {
-    var stepLast := Spec.MaxNat(step.scale, last.scale);
-    return Spec.MaxNat(first.scale, stepLast);
-  }
-
-  function Rescale(d: Decimal, scale: nat): int
-    requires d.scale <= scale
-  {
-    d.value * Spec.Pow10(scale - d.scale)
-  } by method
-  {
-    return d.value * Spec.Pow10(scale - d.scale);
-  }
-
-  function GenerateValues(current: int, step: int, count: nat): seq<int>
-    decreases count
-  {
-    if count == 0 then
-      []
-    else
-      [current] + GenerateValues(current + step, step, count - 1)
-  } by method
-  {
-    var i := count;
-    var values: seq<int> := [];
-    while i > 0
-      invariant 0 <= i <= count
-      invariant values == GenerateValues(current + step * i, step, count - i)
-      decreases i
-    {
-      i := i - 1;
-      values := [current + step * i] + values;
-    }
-    return values;
-  }
-
-  function RenderValues(values: seq<int>, scale: nat, firstNegativeZero: bool): seq<BenchWorld.Bytes>
-    decreases |values|
-  {
-    if |values| == 0 then
-      []
-    else
-      [Spec.RenderFixed(values[0], scale, firstNegativeZero)] + RenderValues(values[1..], scale, false)
-  } by method
-  {
-    var i := |values|;
-    var rendered: seq<BenchWorld.Bytes> := [];
-    while i > 0
-      invariant 0 <= i <= |values|
-      invariant rendered == RenderValues(values[i..], scale, if i == 0 then firstNegativeZero else false)
-      decreases i
-    {
-      i := i - 1;
-      rendered := [Spec.RenderFixed(values[i], scale, if i == 0 then firstNegativeZero else false)] + rendered;
-    }
-    return rendered;
-  }
-
-  function MaxWidth(items: seq<BenchWorld.Bytes>): nat
-    decreases |items|
-  {
-    if |items| == 0 then
-      0
-    else
-      Spec.MaxNat(|items[0]|, MaxWidth(items[1..]))
-  } by method
-  {
-    var i := |items|;
-    var width: nat := 0;
-    while i > 0
-      invariant 0 <= i <= |items|
-      invariant width == MaxWidth(items[i..])
-      decreases i
-    {
-      i := i - 1;
-      width := Spec.MaxNat(|items[i]|, width);
-    }
-    return width;
-  }
-
-  function PadValues(items: seq<BenchWorld.Bytes>, width: nat): seq<BenchWorld.Bytes>
-    decreases |items|
-  {
-    if |items| == 0 then
-      []
-    else
-      [Spec.PadNumber(items[0], width)] + PadValues(items[1..], width)
-  } by method
-  {
-    var i := |items|;
-    var padded: seq<BenchWorld.Bytes> := [];
-    while i > 0
-      invariant 0 <= i <= |items|
-      invariant padded == PadValues(items[i..], width)
-      decreases i
-    {
-      i := i - 1;
-      padded := [Spec.PadNumber(items[i], width)] + padded;
-    }
-    return padded;
-  }
-
-  function JoinItems(items: seq<BenchWorld.Bytes>, separator: BenchWorld.Bytes): BenchWorld.Bytes
-    decreases |items|
-  {
-    if |items| == 0 then
-      []
-    else if |items| == 1 then
-      items[0] + ['\n']
-    else
-      items[0] + separator + JoinItems(items[1..], separator)
-  } by method
-  {
-    var i := |items|;
-    var out: BenchWorld.Bytes := [];
-    while i > 0
-      invariant 0 <= i <= |items|
-      invariant out == JoinItems(items[i..], separator)
-      decreases i
-    {
-      i := i - 1;
-      if i == |items| - 1 {
-        out := items[i] + ['\n'];
-      } else {
-        out := items[i] + separator + out;
+        assert fraction == m.fraction;
+        if m.exponent.Exponent? {
+          assert text[mantissa] in markers;
+          assert digits == mantissa + 1 + |m.exponent.sign|;
+          RunUnique(text, false, digits, after, |text|);
+        }
       }
     }
-    return out;
   }
 
-  function RenderSequence(first: Decimal, step: Decimal, last: Decimal, equalWidth: bool, separator: BenchWorld.Bytes): BenchWorld.Bytes
-    requires step.value != 0
+  method ValueOf(digits: string) returns (value: int)
+    ensures value == DigitsValue(digits)
   {
-    var scale := MaxScale(first, step, last);
-    var firstValue := Rescale(first, scale);
-    var stepValue := Rescale(step, scale);
-    var lastValue := Rescale(last, scale);
-    var values := GenerateValues(firstValue, stepValue, Spec.TermCount(firstValue, stepValue, lastValue));
-    var rendered := RenderValues(values, scale, first.negativeZero && first.value == 0);
-    var padded := if equalWidth then PadValues(rendered, MaxWidth(rendered)) else rendered;
-    JoinItems(padded, separator)
-  } by method
-  {
-    var scale := MaxScale(first, step, last);
-    var firstValue := Rescale(first, scale);
-    var stepValue := Rescale(step, scale);
-    var lastValue := Rescale(last, scale);
-    var count := Spec.TermCount(firstValue, stepValue, lastValue);
-    var values := GenerateValues(firstValue, stepValue, count);
-    var rendered := RenderValues(values, scale, first.negativeZero && first.value == 0);
-    var padded := if equalWidth then PadValues(rendered, MaxWidth(rendered)) else rendered;
-    return JoinItems(padded, separator);
-  }
-
-  function Evaluate(raw: SeqSchema.SeqCmdRaw): RunResult
-  {
-    if Spec.HelpSelected(raw) then
-      RunResult(Spec.HelpText(), [], 0)
-    else if Spec.VersionSelected(raw) then
-      RunResult(Spec.VersionText(), [], 0)
-    else
-      var plan := ParseNumbers(raw.operands);
-      match plan
-      case NumbersErr(stderr) =>
-        RunResult([], stderr, 1)
-      case NumbersOk(first, step, last) =>
-        RunResult(RenderSequence(first, step, last, raw.equalWidth, Spec.Separator(raw)), [], 0)
-  } by method
-  {
-    if Spec.HelpSelected(raw) {
-      var out := GetHelpText();
-      return RunResult(out, [], 0);
+    value := 0;
+    for i := 0 to |digits|
+      invariant value == DigitsValue(digits[..i])
+    {
+      assert digits[..i + 1][..i] == digits[..i];
+      value := 10 * value + (digits[i] as int - '0' as int);
     }
-    if Spec.VersionSelected(raw) {
-      var out := GetVersionText();
-      return RunResult(out, [], 0);
+    assert digits[..|digits|] == digits;
+  }
+
+  method Power(n: nat) returns (power: nat)
+    ensures power == Pow10(n)
+  {
+    power := 1;
+    for i := 0 to n
+      invariant power == Pow10(i)
+    {
+      power := 10 * power;
     }
-    match ParseNumbers(raw.operands)
-    case NumbersErr(stderr) =>
-      return RunResult([], stderr, 1);
-    case NumbersOk(first, step, last) =>
-      var separator := Spec.Separator(raw);
-      return RunResult(
-          RenderSequence(first, step, last, raw.equalWidth, separator),
-          [],
-          0
-        );
   }
 
-  twostate predicate PreparedSummary(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
+  method ReadNumber(negative: bool, n: Numeral) returns (meaning: Meaning)
+    ensures meaning == if -ExponentLimit <= ExponentValue(n) <= ExponentLimit
+                       then Finite(NumberOf(negative, n)) else LeftOut
   {
-    var result := Evaluate(raw);
-    plannedStdout == old(io.stdout()) + result.stdout &&
-    plannedStderr == old(io.stderr()) + result.stderr &&
-    exit == result.exit
-  }
-
-  method GetHelpText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.HelpText()
-  {
-    out := Spec.HelpText();
-  }
-
-  method GetVersionText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.VersionText()
-  {
-    out := Spec.VersionText();
-  }
-
-  method MissingOperandMessageRuntime() returns (message: BenchWorld.Bytes)
-    ensures message == Spec.MissingOperandMessage()
-  {
-    message := Spec.MissingOperandMessage();
-  }
-
-  method ExtraOperandMessageRuntime(token: string) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.ExtraOperandMessage(token)
-  {
-    message := Spec.ExtraOperandMessage(token);
-  }
-
-  method InvalidNumberMessageRuntime(token: string) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.InvalidNumberMessage(token)
-  {
-    message := Spec.InvalidNumberMessage(token);
-  }
-
-  method ZeroIncrementMessageRuntime(token: string) returns (message: BenchWorld.Bytes)
-    ensures message == Spec.ZeroIncrementMessage(token)
-  {
-    message := Spec.ZeroIncrementMessage(token);
-  }
-
-  method Prepare(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-
-    ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr)
-  {
-    plannedOut := [];
-    plannedErr := [];
-    ghost var initialStdout := io.stdout();
-    ghost var initialStderr := io.stderr();
-
-    var result := Evaluate(raw);
-    plannedOut := plannedOut + result.stdout;
-    plannedErr := plannedErr + result.stderr;
-    exit := result.exit;
-    assert PreparedSummary(raw, io, exit, old(io.stdout()) + plannedOut, old(io.stderr()) + plannedErr);
-  }
-
-  twostate predicate CoreSummary(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
-  }
-
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-  {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var exponent := 0;
+    if n.exponent.Exponent? {
+      var value := ValueOf(n.exponent.digits);
+      exponent := if n.exponent.sign == "-" then -value else value;
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
+    if !(-ExponentLimit <= exponent <= ExponentLimit) {
+      return LeftOut;
     }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
-    if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    var shift := exponent - |n.fraction|;
+    var mantissa := ValueOf(n.whole + n.fraction);
+    var scale := Power(if shift > 0 then shift else 0);
+    var magnitude := mantissa * scale;
+    meaning := Finite(Number(
+                        if negative then -magnitude else magnitude,
+                        if shift < 0 then -shift else 0,
+                        (if negative then 1 else 0) + (if |n.whole| > 1 then |n.whole| else 1) +
+                        (if exponent > 0 then exponent else 0),
+                        negative && magnitude == 0));
   }
 
-  method RunCore(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+  method ReadBody(negative: bool, body: string) returns (meaning: Meaning)
+    ensures BodyMeans(negative, body, meaning)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
+    if NanWord(body) {
+      return NotANumber;
+    }
+    if InfinityWord(body) {
+      return LeftOut;
+    }
+    if |body| > 2 && body[0] == '0' && Lower(body[1]) == 'x' {
+      var hexadecimal, _ := ScanNumeral(body[2..], true);
+      if hexadecimal {
+        return LeftOut;
+      }
+    }
+    var found, n := ScanNumeral(body, false);
+    if !found {
+      return Malformed;
+    }
+    assert DecimalSpelling(body, n);
+    meaning := ReadNumber(negative, n);
+  }
 
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
+  method ReadOperand(text: string) returns (meaning: Meaning)
+    ensures Means(text, meaning)
+  {
+    var start := 0;
+    while start < |text| && IsBlank(text[start])
+      invariant 0 <= start <= |text|
+      invariant forall i | 0 <= i < start :: IsBlank(text[i])
+    {
+      start := start + 1;
+    }
+    var sign := if start < |text| && (text[start] == '+' || text[start] == '-') then [text[start]] else "";
+    var body := text[start + |sign|..];
+    assert text == text[..start] + sign + body;
+    assert Split(text, text[..start], sign, body);
+    meaning := ReadBody(sign == "-", body);
+  }
+
+  // Decimal.NatText as bytes, without the recursion and the encoder.
+  method Digits(value: nat) returns (text: Bytes)
+    ensures text == Decimal.NatText(value) && text == Utf8.Encode(Decimal.NatText(value))
+  {
+    var rest: nat := value;
+    text := [];
+    while rest >= 10
+      invariant Decimal.NatText(value) == Decimal.NatText(rest) + text
+      invariant forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
+    {
+      LastDigit(rest);
+      text := [DigitChar(rest % 10)] + text;
+      rest := rest / 10;
+    }
+    LastDigit(rest);
+    text := [DigitChar(rest)] + text;
+    AsciiBytes(text);
+  }
+
+  method RenderUnits(units: int, precision: nat, scale: nat, negativeZero: bool) returns (text: Bytes)
+    requires scale == Pow10(precision)
+    ensures text == FixedText(units, precision, negativeZero)
+  {
+    hide *;
+    reveal FixedText;
+    var magnitude := if units < 0 then -units else units;
+    var sign: Bytes := if units < 0 || negativeZero then "-" else "";
+    QuotientNonnegative(magnitude, scale);
+    var whole := magnitude;
+    if precision != 0 {
+      whole := magnitude / scale;
     } else {
-      exit := normalExit;
+      assert scale == 1 by {
+        reveal Pow10;
+      }
     }
-    assert PreparedSummary(raw, io, normalExit, old(io.stdout()) + out, old(io.stderr()) + diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+    var wholeText := Digits(whole);
+    text := sign + wholeText;
+    if precision != 0 {
+      var fraction := Digits(magnitude % scale);
+      text := text + "." + Zeros(precision - |fraction|) + fraction;
+    }
+  }
+
+  method PrintSequence(b: Bounds, equalWidth: bool, separator: Bytes) returns (output: Bytes)
+    requires b.increment.units != 0
+    ensures SequenceText(b, equalWidth, separator, output)
+  {
+    var precision := Precision(b);
+    var scale := Power(precision);
+    var firstScale := Power(precision - b.first.decimals);
+    var stepScale := Power(precision - b.increment.decimals);
+    var lastScale := Power(b.last.decimals);
+    var increment := b.increment.units;
+    var bound := b.last.units * scale;
+    var width := EqualWidth(b);
+    var term := b.first.units * firstScale;
+    var count: nat := 0;
+    var more := (term * lastScale - bound) * increment <= 0;
+    assert 0 * (increment * stepScale) == 0;
+    output := [];
+    ghost var pieces: seq<Bytes> := [];
+    while more
+      invariant term == Term(b, count)
+      invariant more == NotPast(b, count)
+      invariant forall i: nat | i < count :: NotPast(b, i)
+      invariant |pieces| == count && output == Concat(pieces)
+      invariant forall i: nat | i < count ::
+                  pieces[i] == TermText(b, equalWidth, i) + if i + 1 == count && !more then "\n" else separator
+      decreases if more then 1 - (term * lastScale - bound) * increment else 0
+    {
+      var text := RenderUnits(term, precision, scale, count == 0 && b.first.negativeZero);
+      if equalWidth {
+        text := Padded(text, width);
+      }
+      assert text == TermText(b, equalWidth, count);
+      TermNext(b, count);
+      Progress(term, increment, stepScale, lastScale, bound);
+      term := term + increment * stepScale;
+      var next := (term * lastScale - bound) * increment <= 0;
+      var piece := text + if next then separator else "\n";
+      assert (pieces + [piece])[..|pieces|] == pieces;
+      pieces := pieces + [piece];
+      output := output + piece;
+      count := count + 1;
+      more := next;
+    }
+    assert SequenceLength(b, count);
+  }
+
+  method ReportOperands(raw: SeqCmdRaw) returns (report: Report)
+    requires 1 <= |raw.operands| <= 3
+    ensures OperandsReported(raw, report)
+  {
+    hide *;
+    reveal OperandsReported, FirstRejected, FirstLeftOut, Rejection, RejectionText, UsageText, BoundsOf, One;
+    var operands := raw.operands;
+    var meanings: seq<Meaning> := [];
+    for i := 0 to |operands|
+      invariant |meanings| == i
+      invariant forall j | 0 <= j < i :: Means(operands[j], meanings[j])
+    {
+      var meaning := ReadOperand(operands[i]);
+      meanings := meanings + [meaning];
+    }
+    for i := 0 to |operands|
+      invariant forall j: nat | j < i :: Rejection(operands, meanings, j) == []
+    {
+      var text := Rejection(operands, meanings, i);
+      if text != [] {
+        assert FirstRejected(operands, meanings, i);
+        return Rejected(text, 1);
+      }
+    }
+    for i := 0 to |operands|
+      invariant forall j: nat | j < i :: !meanings[j].LeftOut?
+    {
+      if meanings[i].LeftOut? {
+        assert FirstLeftOut(meanings, i);
+        return Rejected(LeftOutText(operands[i]), 1);
+      }
+    }
+    forall i | 0 <= i < |operands|
+      ensures meanings[i].Finite?
+    {
+      assert Rejection(operands, meanings, i) == [] && !meanings[i].LeftOut?;
+    }
+    var numbers := seq(|operands|, i requires 0 <= i < |operands| && meanings[i].Finite? => meanings[i].number);
+    var bounds := BoundsOf(numbers);
+    assert bounds.increment.units != 0 by {
+      if |operands| == 3 {
+        assert Rejection(operands, meanings, 1) == [];
+      }
+    }
+    var output := PrintSequence(bounds, raw.equalWidth, Separator(raw));
+    report := Printed(output, 0);
+  }
+
+  method Prepare(raw: SeqCmdRaw) returns (report: Report)
+    ensures PreparedSpec(raw, report)
+  {
+    hide HelpText, VersionText, OperandsReported;
+    match raw.mode
+    case ModeHelp => report := Printed(HelpText(), 0);
+    case ModeVersion => report := Printed(VersionText(), 0);
+    case ModeRun =>
+      if |raw.operands| == 0 {
+        report := Rejected(UsageText("missing operand"), 1);
+      } else if |raw.operands| > 3 {
+        report := Rejected(UsageText("extra operand " + Quoted(raw.operands[3])), 1);
+      } else {
+        report := ReportOperands(raw);
+      }
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
+    }
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
+  }
+
+  method RunCore(raw: SeqCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
+  {
+    var prepared := Prepare(raw);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

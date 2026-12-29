@@ -1,27 +1,23 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/StringEscaping.dfy"
 include "SeqSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module SeqSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
+  import CliText
+  import CliTypes
+  import Decimal
+  import Quote = StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import SeqSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened Sequences
+  import opened SeqSchema
 
-  datatype Decimal = Decimal(raw: string, value: int, scale: nat, negativeZero: bool)
-  type DecimalParse = Result.Result<Decimal, string>
-  datatype NumberPlan =
-    | NumbersOk(first: Decimal, step: Decimal, last: Decimal)
-    | NumbersErr(stderr: BenchWorld.Bytes)
-
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: seq [OPTION]... LAST\n"
     + "  or:  seq [OPTION]... FIRST LAST\n"
@@ -60,7 +56,7 @@ module SeqSpec {
     + "or available locally via: info '(coreutils) seq invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "seq (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -71,618 +67,320 @@ module SeqSpec {
     + "Written by Ulrich Drepper.\n"
   }
 
-  function HelpSelected(raw: SeqSchema.SeqCmdRaw): bool
-  {
-    raw.seenHelp &&
-    (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex)
-  }
+  const OnWriteError := OutputFailure("seq: write error", 1, AtExit)
 
-  function VersionSelected(raw: SeqSchema.SeqCmdRaw): bool
-  {
-    raw.seenVersion &&
-    (!raw.seenHelp || raw.versionTokenIndex < raw.helpTokenIndex)
-  }
-
-  function TryHelp(): BenchWorld.Bytes
-  {
-    "Try 'seq --help' for more information.\n"
-  }
-
-  function Separator(raw: SeqSchema.SeqCmdRaw): BenchWorld.Bytes
+  // The separator of the last -s. Without one it is a newline.
+  function Separator(raw: SeqCmdRaw): Bytes
   {
     match raw.separator
-    case Some(value) => Utf8.Encode(value)
-    case None => ['\n']
+    case None => "\n"
+    case Some(text) => Utf8.Encode(text)
   }
 
-  function IsDigit(ch: char): bool
+  // An operand as GNU quote() prints it.
+  function Quoted(text: string): Bytes
   {
-    '0' <= ch && ch <= '9'
+    Quote.SpecLocaleQuoteBytes(Utf8.Encode(text))
   }
 
-  function DigitAt(ch: char): int
+  function UsageText(line: Bytes): Bytes
   {
-    (ch as int) - ('0' as int)
+    "seq: " + line + "\n" + CliText.TryHelpText("seq")
   }
 
-  predicate DigitRange(text: string, start: nat, end: nat)
+  function LeftOutText(operand: string): Bytes
   {
-    start <= end <= |text| &&
-    forall i: nat | start <= i < end :: IsDigit(text[i])
+    CliText.NotSupportedText("seq", "operand " + Quoted(operand))
   }
 
-  function IntSequenceSum(values: seq<int>): int
-    decreases |values|
+  // An operand is what strtold reads in the C locale: white space, at most one sign and a number or a word.
+
+  predicate IsBlank(c: char)
   {
-    if |values| == 0 then 0 else values[0] + IntSequenceSum(values[1..])
+    c == ' ' || '\t' <= c <= '\r'
   }
 
-  function DigitContributions(
-    text: string,
-    start: nat,
-    end: nat,
-    dot: int
-  ): seq<int>
-    requires start <= end <= |text|
-    requires dot == -1 || 0 <= dot < end
+  predicate IsDigit(hex: bool, c: char)
   {
-    seq(end - start, offset requires 0 <= offset < end - start =>
-      var position := (start + offset) as nat;
-      if position == dot then 0 else
-      DigitAt(text[position]) *
-      Pow10(end - position - 1 - (if position < dot then 1 else 0)))
+    '0' <= c <= '9' || (hex && ('a' <= c <= 'f' || 'A' <= c <= 'F'))
   }
 
-  ghost predicate ExponentMarkerRelation(text: string, start: nat, marker: int)
+  predicate AllDigits(hex: bool, text: string)
   {
-    start <= |text| &&
-    if marker == -1 then
-      forall position: nat {:trigger text[position]} | start <= position < |text| ::
-        text[position] != 'e' && text[position] != 'E'
-    else
-      start <= marker < |text| &&
-      (text[marker] == 'e' || text[marker] == 'E') &&
-      forall position: nat {:trigger text[position]} | start <= position < |text| ::
-        position == marker || (text[position] != 'e' && text[position] != 'E')
+    forall i | 0 <= i < |text| :: IsDigit(hex, text[i])
   }
 
-  ghost predicate DotMarkerRelation(
-    text: string,
-    start: nat,
-    end: nat,
-    dot: int
-  )
+  function Lower(c: char): char
   {
-    start < end <= |text| &&
-    if dot == -1 then
-      forall position: nat {:trigger text[position]} | start <= position < end ::
-        text[position] != '.'
-    else
-      start <= dot < end &&
-      text[dot] == '.' &&
-      start < end - 1 &&
-      forall position: nat {:trigger text[position]} | start <= position < end ::
-        position == dot || text[position] != '.'
+    if 'A' <= c <= 'Z' then (c as int - 'A' as int + 'a' as int) as char else c
   }
 
-  ghost predicate PositionalValueRelation(
-    text: string,
-    start: nat,
-    end: nat,
-    dot: int,
-    value: int
-  )
+  // `text` is `word` in any mix of capital and small letters.
+  predicate IsWord(text: string, word: string)
   {
-    start < end <= |text| &&
-    (dot == -1 || start <= dot < end) &&
-    value == IntSequenceSum(DigitContributions(text, start, end, dot))
+    |text| == |word| && forall i | 0 <= i < |text| :: Lower(text[i]) == word[i]
   }
 
-  ghost predicate MantissaRelation(
-    text: string,
-    start: nat,
-    end: nat,
-    mantissa: int,
-    scale: nat
-  )
+  // "nan", or "nan(...)" with letters, digits and underscores between the parentheses.
+  predicate NanWord(text: string)
   {
-    start < end <= |text| &&
-    exists dot: int ::
-      DotMarkerRelation(text, start, end, dot) &&
-      (forall position: nat {:trigger text[position]} | start <= position < end ::
-         position == dot || IsDigit(text[position])) &&
-      PositionalValueRelation(text, start, end, dot, mantissa) &&
-      scale == (if dot == -1 then 0 else end - dot - 1)
+    IsWord(text, "nan") ||
+    (|text| >= 5 && IsWord(text[..4], "nan(") && text[|text| - 1] == ')' &&
+     forall i | 4 <= i < |text| - 1 :: IsDigit(false, text[i]) || 'a' <= Lower(text[i]) <= 'z' || text[i] == '_')
   }
 
-  ghost predicate ExponentRelation(
-    text: string,
-    start: nat,
-    end: nat,
-    exponent: int
-  )
+  predicate InfinityWord(text: string)
   {
-    start < end <= |text| &&
-    var digitStart := if text[start] == '-' || text[start] == '+' then start + 1 else start;
-    digitStart < end &&
-    (forall position: nat {:trigger text[position]} | digitStart <= position < end ::
-       IsDigit(text[position])) &&
-    exists magnitude: int ::
-      PositionalValueRelation(text, digitStart, end, -1, magnitude) &&
-      exponent == (if text[start] == '-' then -magnitude else magnitude)
+    IsWord(text, "inf") || IsWord(text, "infinity")
   }
 
-  function ApplyExponent(token: string, value: int, scale: nat, negativeZero: bool, exponent: int): Decimal
+  datatype Exponent = NoExponent | Exponent(marker: char, sign: string, digits: string)
+  datatype Numeral = Numeral(whole: string, point: bool, fraction: string, exponent: Exponent)
+
+  function Spelled(n: Numeral): string
   {
-    if exponent >= 0 then
-      var positiveExponent := exponent as nat;
-      if positiveExponent <= scale then
-        Decimal(token, value, scale - positiveExponent, negativeZero)
+    n.whole + (if n.point then "." + n.fraction else "") +
+    (if n.exponent.NoExponent? then "" else [n.exponent.marker] + n.exponent.sign + n.exponent.digits)
+  }
+
+  // Digits with at most one point and at least one digit, then an optional exponent. A hexadecimal numeral has
+  // hexadecimal digits and a binary exponent "p".
+  predicate WellFormed(hex: bool, n: Numeral)
+  {
+    AllDigits(hex, n.whole) && AllDigits(hex, n.fraction) && (n.point || n.fraction == "") &&
+    n.whole + n.fraction != "" &&
+    (n.exponent.Exponent? ==>
+       n.exponent.marker in (if hex then "pP" else "eE") && n.exponent.sign in ["", "+", "-"] &&
+       n.exponent.digits != "" && AllDigits(false, n.exponent.digits))
+  }
+
+  ghost predicate Hexadecimal(text: string)
+  {
+    |text| > 2 && text[0] == '0' && Lower(text[1]) == 'x' &&
+    exists n: Numeral :: WellFormed(true, n) && text[2..] == Spelled(n)
+  }
+
+  ghost predicate DecimalSpelling(text: string, n: Numeral)
+  {
+    WellFormed(false, n) && text == Spelled(n)
+  }
+
+  function DigitsValue(digits: string): int
+  {
+    if digits == "" then 0
+    else 10 * DigitsValue(digits[..|digits| - 1]) + (digits[|digits| - 1] as int - '0' as int)
+  }
+
+  function ExponentValue(n: Numeral): int
+  {
+    if n.exponent.NoExponent? then 0
+    else if n.exponent.sign == "-" then -DigitsValue(n.exponent.digits)
+    else DigitsValue(n.exponent.digits)
+  }
+
+  function Pow10(n: nat): (power: nat)
+    ensures power > 0
+  {
+    if n == 0 then 1 else 10 * Pow10(n - 1)
+  }
+
+  // GNU reads numbers as long double, whose decimal exponents end here.
+  const ExponentLimit: int := 4932
+
+  // A number. Its value is units / 10^decimals, and `decimals` digits after the point show it exactly.
+  // `columns` is what GNU counts before the point when -w chooses a width: the sign, the integer digits as typed
+  // (at least one) and the zeros that a positive exponent adds.
+  datatype Number = Number(units: int, decimals: nat, columns: nat, negativeZero: bool)
+
+  function NumberOf(negative: bool, n: Numeral): Number
+  {
+    var exponent := ExponentValue(n);
+    var shift := exponent - |n.fraction|;
+    var magnitude := DigitsValue(n.whole + n.fraction) * Pow10(if shift > 0 then shift else 0);
+    Number(if negative then -magnitude else magnitude,
+           if shift < 0 then -shift else 0,
+           (if negative then 1 else 0) + (if |n.whole| > 1 then |n.whole| else 1) + (if exponent > 0 then exponent else 0),
+           negative && magnitude == 0)
+  }
+
+  // What an operand stands for. LeftOut is a number that GNU accepts and this benchmark does not: infinity,
+  // hexadecimal notation, or a decimal exponent beyond ExponentLimit.
+  datatype Meaning = Finite(number: Number) | NotANumber | LeftOut | Malformed
+
+  // `text` is white space, at most one sign and `body`.
+  predicate Split(text: string, blanks: string, sign: string, body: string)
+  {
+    text == blanks + sign + body && (forall i | 0 <= i < |blanks| :: IsBlank(blanks[i])) && sign in ["", "+", "-"] &&
+    (sign == "" && body != "" ==> !IsBlank(body[0]) && body[0] != '+' && body[0] != '-')
+  }
+
+  ghost predicate BodyMeans(negative: bool, body: string, meaning: Meaning)
+  {
+    if NanWord(body) then meaning == NotANumber
+    else if InfinityWord(body) || Hexadecimal(body) then meaning == LeftOut
+    else if exists n: Numeral :: DecimalSpelling(body, n) then
+      exists n: Numeral :: DecimalSpelling(body, n) &&
+                           meaning == if -ExponentLimit <= ExponentValue(n) <= ExponentLimit
+                           then Finite(NumberOf(negative, n)) else LeftOut
+    else meaning == Malformed
+  }
+
+  ghost predicate Means(text: string, meaning: Meaning)
+  {
+    exists blanks: string, sign: string, body: string ::
+      Split(text, blanks, sign, body) && BodyMeans(sign == "-", body, meaning)
+  }
+
+  // The diagnostic with which GNU rejects an operand, or nothing. `isIncrement`: the operand is INCREMENT.
+  function RejectionText(text: string, meaning: Meaning, isIncrement: bool): Bytes
+  {
+    match meaning
+    case Malformed => UsageText("invalid floating point argument: " + Quoted(text))
+    case NotANumber => UsageText("invalid 'not-a-number' argument: " + Quoted(text))
+    case Finite(number) =>
+      if isIncrement && number.units == 0 then UsageText("invalid Zero increment value: " + Quoted(text)) else []
+    case LeftOut => []
+  }
+
+  // FIRST, INCREMENT and LAST. FIRST and INCREMENT are 1 when they are not given.
+  datatype Bounds = Bounds(first: Number, increment: Number, last: Number)
+
+  const One := Number(1, 0, 1, false)
+
+  function BoundsOf(numbers: seq<Number>): Bounds
+    requires 1 <= |numbers| <= 3
+  {
+    if |numbers| == 1 then Bounds(One, One, numbers[0])
+    else if |numbers| == 2 then Bounds(numbers[0], One, numbers[1])
+    else Bounds(numbers[0], numbers[1], numbers[2])
+  }
+
+  // Every number is printed with the decimals of FIRST or of INCREMENT, whichever has more.
+  function Precision(b: Bounds): nat
+  {
+    if b.first.decimals > b.increment.decimals then b.first.decimals else b.increment.decimals
+  }
+
+  // Number i of the sequence, counted in units of 10^-Precision(b).
+  function Term(b: Bounds, i: nat): int
+  {
+    b.first.units * Pow10(Precision(b) - b.first.decimals) +
+    i * (b.increment.units * Pow10(Precision(b) - b.increment.decimals))
+  }
+
+  // Number i is not beyond LAST in the direction of the increment.
+  predicate NotPast(b: Bounds, i: nat)
+  {
+    (Term(b, i) * Pow10(b.last.decimals) - b.last.units * Pow10(Precision(b))) * b.increment.units <= 0
+  }
+
+  // The sequence has `count` numbers.
+  ghost predicate SequenceLength(b: Bounds, count: nat)
+  {
+    (forall i: nat | i < count :: NotPast(b, i)) && !NotPast(b, count)
+  }
+
+  function Zeros(count: int): Bytes
+  {
+    seq(if count > 0 then count else 0, _ => '0')
+  }
+
+  // units / 10^precision with `precision` digits after the point.
+  function FixedText(units: int, precision: nat, negativeZero: bool): Bytes
+  {
+    var magnitude := if units < 0 then -units else units;
+    var fraction := Utf8.Encode(Decimal.NatText(magnitude % Pow10(precision)));
+    (if units < 0 || negativeZero then "-" else "") +
+    Utf8.Encode(Decimal.NatText(magnitude / Pow10(precision))) +
+    (if precision == 0 then "" else "." + Zeros(precision - |fraction|) + fraction)
+  }
+
+  // -w: zeros after the sign fill the number up to the width.
+  function Padded(text: Bytes, width: nat): Bytes
+  {
+    if |text| >= width then text
+    else if text != [] && text[0] == '-' then "-" + Zeros(width - |text|) + text[1..]
+    else Zeros(width - |text|) + text
+  }
+
+  // The width of -w: what FIRST or LAST needs before the point, whichever is wider, then the point and the decimals.
+  function EqualWidth(b: Bounds): nat
+  {
+    (if b.first.columns > b.last.columns then b.first.columns else b.last.columns) +
+    (if Precision(b) > 0 then 1 + Precision(b) else 0)
+  }
+
+  // Only the first number can be -0.
+  function TermText(b: Bounds, equalWidth: bool, i: nat): Bytes
+  {
+    var text := FixedText(Term(b, i), Precision(b), i == 0 && b.first.negativeZero);
+    if equalWidth then Padded(text, EqualWidth(b)) else text
+  }
+
+  // The numbers in order. A newline follows the last one and the separator every other one.
+  ghost predicate SequenceText(b: Bounds, equalWidth: bool, separator: Bytes, output: Bytes)
+  {
+    exists count: nat, pieces: seq<Bytes> ::
+      SequenceLength(b, count) && |pieces| == count &&
+      (forall i: nat | i < count ::
+         pieces[i] == TermText(b, equalWidth, i) + if i + 1 == count then "\n" else separator) &&
+      output == Concat(pieces)
+  }
+
+  function Rejection(operands: seq<string>, meanings: seq<Meaning>, i: nat): Bytes
+    requires i < |operands| == |meanings|
+  {
+    RejectionText(operands[i], meanings[i], |operands| == 3 && i == 1)
+  }
+
+  // Operand i is the first one that GNU rejects.
+  ghost predicate FirstRejected(operands: seq<string>, meanings: seq<Meaning>, i: nat)
+    requires |operands| == |meanings|
+  {
+    i < |operands| && Rejection(operands, meanings, i) != [] &&
+    forall j: nat | j < i :: Rejection(operands, meanings, j) == []
+  }
+
+  ghost predicate FirstLeftOut(meanings: seq<Meaning>, i: nat)
+  {
+    i < |meanings| && meanings[i].LeftOut? && forall j: nat | j < i :: !meanings[j].LeftOut?
+  }
+
+  // One to three operands. The run ends at the first operand that GNU rejects; if it rejects none, at the first
+  // one that is left out; otherwise it prints the sequence.
+  ghost predicate OperandsReported(raw: SeqCmdRaw, report: Report)
+    requires 1 <= |raw.operands| <= 3
+  {
+    var operands := raw.operands;
+    exists meanings: seq<Meaning> ::
+      |meanings| == |operands| && (forall i | 0 <= i < |operands| :: Means(operands[i], meanings[i])) &&
+      if exists i: nat :: FirstRejected(operands, meanings, i) then
+        exists i: nat :: FirstRejected(operands, meanings, i) &&
+                         report == Rejected(Rejection(operands, meanings, i), 1)
+      else if exists i: nat :: FirstLeftOut(meanings, i) then
+        exists i: nat :: FirstLeftOut(meanings, i) && report == Rejected(LeftOutText(operands[i]), 1)
       else
-        Decimal(token, value * Pow10(positiveExponent - scale), 0, negativeZero)
-    else
-      Decimal(token, value, scale + ((-exponent) as nat), negativeZero)
+        exists numbers: seq<Number>, output: Bytes ::
+          |numbers| == |operands| && (forall i | 0 <= i < |operands| :: meanings[i] == Finite(numbers[i])) &&
+          SequenceText(BoundsOf(numbers), raw.equalWidth, Separator(raw), output) &&
+          report == Printed(output, 0)
   }
 
-  ghost predicate DecimalValueRelation(token: string, number: Decimal)
+  ghost predicate PreparedSpec(raw: SeqCmdRaw, report: Report)
   {
-    exists evidence: DecimalValueWitness
-      {:trigger DecimalValueWitnessRelation(token, number, evidence)} ::
-      DecimalValueWitnessRelation(token, number, evidence)
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands == [] then report == Rejected(UsageText("missing operand"), 1)
+      else if |raw.operands| > 3 then
+        report == Rejected(UsageText("extra operand " + Quoted(raw.operands[3])), 1)
+      else OperandsReported(raw, report)
   }
 
-  datatype DecimalValueWitness = DecimalValueWitness(
-    exponentMarker: int,
-    dot: int,
-    mantissa: int,
-    exponent: int
-  )
-
-  ghost predicate DecimalValueWitnessRelation(
-    token: string,
-    number: Decimal,
-    evidence: DecimalValueWitness
-  )
-  {
-    |token| > 0 &&
-    var negative := token[0] == '-';
-    var start := if token[0] == '-' || token[0] == '+' then 1 else 0;
-    start < |token| &&
-    ExponentMarkerRelation(token, start, evidence.exponentMarker) &&
-    var mantissaText :=
-      if evidence.exponentMarker == -1 then token else token[..evidence.exponentMarker];
-    DotMarkerRelation(mantissaText, start, |mantissaText|, evidence.dot) &&
-    (forall position: nat {:trigger mantissaText[position]}
-       | start <= position < |mantissaText| ::
-       position == evidence.dot || IsDigit(mantissaText[position])) &&
-    PositionalValueRelation(
-      mantissaText, start, |mantissaText|, evidence.dot, evidence.mantissa
-    ) &&
-    var scale :=
-      if evidence.dot == -1 then 0 else |mantissaText| - evidence.dot - 1;
-    if evidence.exponentMarker == -1 then
-      number == Decimal(
-        token,
-        if negative then -evidence.mantissa else evidence.mantissa,
-        scale,
-        negative && evidence.mantissa == 0
-      )
-    else
-      var exponentText := token[evidence.exponentMarker + 1..];
-      ExponentRelation(
-        exponentText, 0, |exponentText|, evidence.exponent
-      ) &&
-      number == ApplyExponent(
-        token,
-        if negative then -evidence.mantissa else evidence.mantissa,
-        scale,
-        negative && evidence.mantissa == 0,
-        evidence.exponent
-      )
-  }
-
-  ghost predicate DecimalParseRelation(token: string, parsed: DecimalParse)
-  {
-    match parsed
-    case Ok(number) => DecimalValueRelation(token, number)
-    case Err(errorToken) =>
-      errorToken == token &&
-      !(exists number: Decimal :: DecimalValueRelation(token, number))
-  }
-
-  function MissingOperandMessage(): BenchWorld.Bytes
-  {
-    "seq: missing operand\n" + TryHelp()
-  }
-
-  function ExtraOperandMessagePart1(): BenchWorld.Bytes
-  {
-    "seq: extra operand "
-  }
-
-  function ExtraOperandMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ExtraOperandMessage(token: string): BenchWorld.Bytes
-  {
-    ExtraOperandMessagePart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + ExtraOperandMessagePart2() + TryHelp()
-  }
-
-  function InvalidNumberMessagePart1(): BenchWorld.Bytes
-  {
-    "seq: invalid floating point argument: "
-  }
-
-  function InvalidNumberMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function InvalidNumberMessage(token: string): BenchWorld.Bytes
-  {
-    InvalidNumberMessagePart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + InvalidNumberMessagePart2() + TryHelp()
-  }
-
-  function ZeroIncrementMessagePart1(): BenchWorld.Bytes
-  {
-    "seq: invalid Zero increment value: "
-  }
-
-  function ZeroIncrementMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function ZeroIncrementMessage(token: string): BenchWorld.Bytes
-  {
-    ZeroIncrementMessagePart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + ZeroIncrementMessagePart2() + TryHelp()
-  }
-
-  ghost predicate NumberPlanRelation(args: seq<string>, plan: NumberPlan)
-  {
-    if |args| == 0 then
-      plan == NumbersErr(MissingOperandMessage())
-    else if |args| > 3 then
-      plan == NumbersErr(ExtraOperandMessage(args[3]))
-    else
-      var firstText := if |args| == 1 then "1" else args[0];
-      var stepText := if |args| == 3 then args[1] else "1";
-      var lastText := if |args| == 1 then args[0] else if |args| == 2 then args[1] else args[2];
-      exists firstParse: DecimalParse ::
-        DecimalParseRelation(firstText, firstParse) &&
-        match firstParse
-        case Err(token) =>
-          plan == NumbersErr(InvalidNumberMessage(token))
-        case Ok(first) =>
-          exists stepParse: DecimalParse ::
-            DecimalParseRelation(stepText, stepParse) &&
-            match stepParse
-            case Err(token) =>
-              plan == NumbersErr(InvalidNumberMessage(token))
-            case Ok(step) =>
-              if step.value == 0 then
-                plan == NumbersErr(ZeroIncrementMessage(step.raw))
-              else
-                exists lastParse: DecimalParse ::
-                  DecimalParseRelation(lastText, lastParse) &&
-                  match lastParse
-                  case Err(token) =>
-                    plan == NumbersErr(InvalidNumberMessage(token))
-                  case Ok(last) =>
-                    plan == NumbersOk(first, step, last)
-  }
-
-  function MaxNat(a: nat, b: nat): nat
-  {
-    if a < b then b else a
-  }
-
-  function MaxScale(first: Decimal, step: Decimal, last: Decimal): nat
-  {
-    MaxNat(first.scale, MaxNat(step.scale, last.scale))
-  }
-
-  function Pow10(n: nat): int
-    ensures 1 <= Pow10(n)
-    decreases n
-  {
-    if n == 0 then
-      1
-    else
-      10 * Pow10(n - 1)
-  }
-
-  function Rescale(d: Decimal, scale: nat): int
-    requires d.scale <= scale
-  {
-    d.value * Pow10(scale - d.scale)
-  }
-
-  function TermCount(first: int, step: int, last: int): nat
-    requires step != 0
-  {
-    if step > 0 then
-      if first > last then
-        0
-      else
-        ((last - first) / step) as nat + 1
-    else
-    if first < last then
-      0
-    else
-      ((first - last) / (-step)) as nat + 1
-  }
-
-  function DigitChar(d: int): char
-  {
-    if 0 <= d && d < 10 then
-      (d + ('0' as int)) as char
-    else
-      '0'
-  }
-
-  function DigitsUnsigned(n: int): BenchWorld.Bytes
-    requires 0 <= n
-    decreases n
-  {
-    if n < 10 then
-      [DigitChar(n)]
-    else
-      DigitsUnsigned(n / 10) + [DigitChar(n % 10)]
-  }
-
-  function Zeros(n: nat): BenchWorld.Bytes
-    decreases n
-  {
-    if n == 0 then [] else ['0'] + Zeros(n - 1)
-  }
-
-  function LeftPadZeros(text: BenchWorld.Bytes, width: nat): BenchWorld.Bytes
-  {
-    if width <= |text| then
-      text
-    else
-      Zeros(width - |text|) + text
-  }
-
-  lemma DivNonnegative(numerator: int, denominator: int)
-    requires 0 <= numerator
-    requires 0 < denominator
-    ensures 0 <= numerator / denominator
-  {
-  }
-
-  function RenderMagnitude(magnitude: int, scale: nat): BenchWorld.Bytes
-    requires 0 <= magnitude
-  {
-    if scale == 0 then
-      DigitsUnsigned(magnitude)
-    else
-      var divisor := Pow10(scale);
-      DivNonnegative(magnitude, divisor);
-      var integerPart := magnitude / divisor;
-      var fractionalPart := magnitude % divisor;
-      DigitsUnsigned(integerPart) + ['.'] + LeftPadZeros(DigitsUnsigned(fractionalPart), scale)
-  }
-
-  function RenderFixed(value: int, scale: nat, negativeZero: bool): BenchWorld.Bytes
-  {
-    if value < 0 then
-      ['-'] + RenderMagnitude(-value, scale)
-    else if value == 0 && negativeZero then
-      ['-'] + RenderMagnitude(value, scale)
-    else
-      RenderMagnitude(value, scale)
-  }
-
-  function PadNumber(text: BenchWorld.Bytes, width: nat): BenchWorld.Bytes
-  {
-    if width <= |text| then
-      text
-    else if |text| > 0 && text[0] == '-' then
-      ['-'] + Zeros(width - |text|) + text[1..]
-    else
-      Zeros(width - |text|) + text
-  }
-
-  ghost predicate WidthRelation(items: seq<BenchWorld.Bytes>, width: nat)
-  {
-    (|items| == 0 && width == 0) ||
-    (|items| > 0 &&
-     (forall i: nat | i < |items| :: |items[i]| <= width) &&
-     exists i: nat :: i < |items| && |items[i]| == width)
-  }
-
-  ghost predicate SequenceItemsRelation(
-    first: Decimal,
-    step: Decimal,
-    last: Decimal,
-    equalWidth: bool,
-    rendered: seq<BenchWorld.Bytes>,
-    items: seq<BenchWorld.Bytes>,
-    width: nat
-  )
-    requires step.value != 0
-  {
-    var scale := MaxScale(first, step, last);
-    var firstValue := Rescale(first, scale);
-    var stepValue := Rescale(step, scale);
-    var lastValue := Rescale(last, scale);
-    var count := TermCount(firstValue, stepValue, lastValue);
-    rendered == seq(count, i requires 0 <= i < count =>
-      RenderFixed(
-        firstValue + i * stepValue,
-        scale,
-        i == 0 && first.negativeZero && first.value == 0
-      )) &&
-    WidthRelation(rendered, width) &&
-    items == seq(count, i requires 0 <= i < count =>
-      if equalWidth then PadNumber(rendered[i], width) else rendered[i])
-  }
-
-  ghost predicate FragmentCutsRelation(
-    fragments: seq<BenchWorld.Bytes>,
-    output: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
-  {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|fragments|] == |output| &&
-    forall i: nat {:trigger cuts[i], cuts[i + 1]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1] <= |output| &&
-      output[cuts[i]..cuts[i + 1]] == fragments[i]
-  }
-
-  ghost predicate SequenceOutputWitnessRelation(
-    first: Decimal,
-    step: Decimal,
-    last: Decimal,
-    equalWidth: bool,
-    separator: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    rendered: seq<BenchWorld.Bytes>,
-    items: seq<BenchWorld.Bytes>,
-    width: nat,
-    fragments: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-    requires step.value != 0
-  {
-    SequenceItemsRelation(first, step, last, equalWidth, rendered, items, width) &&
-    fragments == seq(|items|, i requires 0 <= i < |items| =>
-      items[i] + (if i + 1 == |items| then ['\n'] else separator)) &&
-    FragmentCutsRelation(fragments, output, cuts)
-  }
-
-  ghost predicate SequenceOutputRelation(
-    first: Decimal,
-    step: Decimal,
-    last: Decimal,
-    equalWidth: bool,
-    separator: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
-    requires step.value != 0
-  {
-    exists rendered: seq<BenchWorld.Bytes>,
-      items: seq<BenchWorld.Bytes>,
-      width: nat,
-      fragments: seq<BenchWorld.Bytes>,
-      cuts: seq<nat> ::
-      SequenceOutputWitnessRelation(
-        first,
-        step,
-        last,
-        equalWidth,
-        separator,
-        output,
-        rendered,
-        items,
-        width,
-        fragments,
-        cuts
-      )
-  }
-
-  twostate predicate PreparedSpec(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    if HelpSelected(raw) then
-      plannedStdout == old(io.stdout()) + HelpText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if VersionSelected(raw) then
-      plannedStdout == old(io.stdout()) + VersionText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else
-      exists plan: NumberPlan ::
-        NumberPlanRelation(raw.operands, plan) &&
-        match plan
-        case NumbersErr(stderr) =>
-          plannedStdout == old(io.stdout()) &&
-          plannedStderr == old(io.stderr()) + stderr &&
-          exit == 1
-        case NumbersOk(first, step, last) =>
-          exists stdout: BenchWorld.Bytes ::
-            SequenceOutputRelation(
-              first,
-              step,
-              last,
-              raw.equalWidth,
-              Separator(raw),
-              stdout
-            ) &&
-            plannedStdout == old(io.stdout()) + stdout &&
-            plannedStderr == old(io.stderr()) &&
-            exit == 0
-  }
-
-  function Emits(raw: SeqSchema.SeqCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessagePart1(): BenchWorld.Bytes
-  {
-    "seq: write error: "
-  }
-
-  function StreamWriteErrorMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessagePart1() + message + StreamWriteErrorMessagePart2())
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: SeqCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/SeqSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "SeqCore.dfy"
-include "../Spec/SeqSpec.dfy"
 include "../Proof/SeqProof.dfy"
 
 module Seq {
   import BenchIO
-  import SP = SeqProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import SeqSchema
+  import CliTypes
+  import S = SeqSchema
   import Core = SeqCore
-  import SS = SeqSpec
+  import Proof = SeqProof
+  import Spec = SeqSpec
 
-  class {:termination false} SeqBenchmarkItem extends BenchItem.BenchmarkItemTwostate<SeqSchema.SeqCmdRaw> {
-    constructor()
-    {
-    }
+  class SeqBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.SeqCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,35 +21,27 @@ module Seq {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := SeqSchema.Schema();
+      schema := S.Schema();
     }
 
+    // A negative number is an operand, and the first operand ends the options.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := SeqSchema.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst, false, true);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: SeqSchema.SeqCmdRaw)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.SeqCmdRaw)
     {
-      raw := SeqSchema.Decode(parsed);
+      raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := SeqSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<SeqSchema.SeqCmdRaw>)
-    {
-      plan := SeqSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: SeqSchema.SeqCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.SeqCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdoutRegion, io.stderrRegion
-      ensures SS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      SP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

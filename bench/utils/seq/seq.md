@@ -132,3 +132,21 @@ seq 1 0.0000000000000000001 1.0000000000000000009
 outputs 1.0000000000000000007 twice and skips 1.0000000000000000008.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: `-s`, `-w`, integer and decimal operands with an optional exponent, leading white space and `+`,
+`--help` and `--version` in the C locale.
+
+Not implemented:
+
+- `-f`, `--format`: reported as an unsupported option. It needs the `printf` floating-point conversions.
+- `inf`, `infinity`, hexadecimal operands such as `0x10` and decimal exponents above 4932 or below -4932:
+  reported as an unsupported operand. An infinite `LAST` needs a run that does not end.
+- GNU's floating point. seq computes with exact decimals; GNU computes with 80-bit floating point, except
+  when it counts non-negative integers digit by digit. So the two can differ when a number of the run needs
+  more than 18 digits; GNU can print `-0.0` for a term that is zero after negative terms
+  (`seq -2.7 0.9 0.5`); and it rejects or rounds to zero numbers outside the range of its type, such as
+  `1e-4940`, or a number of thousands of digits.
+- Output as it is produced: seq builds the whole output before it writes it. A run with very many numbers needs
+  memory in proportion to its output, and prints nothing until it is complete.

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -68,7 +70,7 @@ def assert_same_result(
     ref_result: tuple[bytes, bytes, int],
     bench_result: tuple[bytes, bytes, int],
 ) -> None:
-    assert_result_matches_reference(ref_result, bench_result)
+    assert_result_matches_reference(ref_result, bench_result, ignore_stderr_when_exit_nonzero=False)
 
 
 # A sequence of many terms must render completely without stack exhaustion.
@@ -255,17 +257,6 @@ def test_help_version_precedence_matches_coreutils(args: list[str]) -> None:
         assert_result_matches_reference(ref, bench)
 
 
-def test_deferred_seq_regressions_placeholder() -> None:
-    # Not ported yet: these require broken-pipe handling, /dev/full write
-    # redirection, non-C locale availability, or glibc-specific long-double
-    # behavior that the current parity harness intentionally avoids.
-    # upstream: coreutils/tests/seq/seq-epipe.sh
-    # upstream: coreutils/tests/seq/seq-io-errors.sh
-    # upstream: coreutils/tests/seq/seq-locale.sh
-    # upstream: coreutils/tests/seq/seq-long-double.sh
-    pytest.skip("requires pipe, locale, or platform-specific seq fixtures")
-
-
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize("target", SEQ_VERIFY_TARGETS, ids=lambda path: path.name)
 def test_seq_verified_surface_targets(target: Path) -> None:
@@ -291,3 +282,147 @@ def test_extra_operand_diagnostic_escaping_matches_coreutils() -> None:
         ref = run_system_seq(args, cwd)
         bench = run_bench_seq(args, cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# GNU takes the digits after the point from FIRST and INCREMENT only.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["1", "3.0"],
+        ["0.1", "0.1", "0.99"],
+        ["1", "1", "2.50"],
+        ["1.0", "1", "3.55"],
+        ["3", "-0.5", "1.000"],
+        ["1", "1e-1", "1.2"],
+        ["-0.0", "1.00"],
+        ["1.5e1", "1", "17.000"],
+        ["100e-2", "3"],
+    ],
+)
+def test_precision_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/seq/seq-precision.sh
+    assert_same_result(run_system_seq(args, tmp_path), run_bench_seq(args, tmp_path))
+
+
+# -w takes its width from FIRST and LAST as they are typed, not from the printed numbers.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-w", "1", "5", "100"],
+        ["-w", "010", "012"],
+        ["-w", "007", "9"],
+        ["-w", "-1", "1"],
+        ["-w", "-.5", ".5", "1"],
+        ["-w", "-0.5", "0.1", "0.2"],
+        ["-w", "1e1", "1e1", "2e1"],
+        ["-w", "1.e2", "1", "101"],
+        ["-w", "1e-3", "1e-3", "3e-3"],
+        ["-w", "+005", "+7"],
+        ["-w", "  5", "7"],
+        ["-w", "1.5", "1", "3"],
+        ["-w", "5", "1.00"],
+        ["-w", "-0", "2", "10"],
+        ["-w", "1", "1", "2.000"],
+        ["-w", "0.5e1", "9.50"],
+        ["-w", "8", "1.5E+1"],
+    ],
+)
+def test_equal_width_from_operands_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/seq/seq.pl
+    assert_same_result(run_system_seq(args, tmp_path), run_bench_seq(args, tmp_path))
+
+
+# strtold skips white space and takes one sign; "nan" has its own diagnostic.
+@pytest.mark.parametrize(
+    "args",
+    [
+        [" 1", "3"],
+        ["\t\n+1", " +3"],
+        ["--", " -1", "1"],
+        ["+ 3"],
+        ["++1"],
+        ["1 "],
+        ["nan"],
+        ["1", "NaN(x_1)", "3"],
+        ["nan(a b)"],
+        ["1e"],
+        ["0x"],
+        ["0xg"],
+        ["1,5"],
+        ["x", "0", "3"],
+        ["1", "0", "x"],
+        ["1", "-0.0", "3"],
+        ["1", "0e5", "3"],
+        ["-wx"],
+        ["-s"],
+        ["--separator"],
+        ["--equal-width=1", "3"],
+        ["--e", "3"],
+        ["--ver"],
+        ["--nope", "3"],
+        ["-s", "-5", "1", "3"],
+        ["-s", "", "3"],
+        ["-s::", "-w", "8", "11"],
+        ["1", "--help"],
+        ["-s,", "-s;", "3"],
+    ],
+)
+def test_operand_syntax_and_options_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/seq/seq.pl
+    assert_same_result(run_system_seq(args, tmp_path), run_bench_seq(args, tmp_path))
+
+
+# Integers that need more than 64 bits are counted exactly, as GNU's digit-by-digit path does.
+def test_huge_integer_bounds_match_coreutils(tmp_path: Path) -> None:
+    # upstream: coreutils/tests/seq/seq-long-double.sh
+    args = ["99999999999999999999999999999998", "100000000000000000000000000000001"]
+    assert_same_result(run_system_seq(args, tmp_path), run_bench_seq(args, tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("args", "diagnostic"),
+    [
+        (["-f", "%g", "3"], "option '-f'"),
+        (["--format=%g", "3"], "option '--format'"),
+        (["inf"], "operand 'inf'"),
+        (["1", "Infinity"], "operand 'Infinity'"),
+        (["0x10", "0x12"], "operand '0x10'"),
+        (["1", "0x1.8p1"], "operand '0x1.8p1'"),
+        (["1e4933"], "operand '1e4933'"),
+        (["1", "1e-4933", "2"], "operand '1e-4933'"),
+    ],
+)
+def test_left_out_input_is_reported_as_unsupported(
+    tmp_path: Path, args: list[str], diagnostic: str
+) -> None:
+    # upstream: none - Documents the input that the benchmark leaves out.
+    expected = f"seq: {diagnostic} is not supported by this benchmark\n".encode()
+    assert run_bench_seq(args, tmp_path) == (b"", expected, 1)
+
+
+# A later error that GNU reports wins over input that the benchmark leaves out.
+@pytest.mark.parametrize(
+    "args", [["inf", "x"], ["0x1", "0", "3"], ["-f", "%g", "-z"], ["-f", "%g", "--version"]]
+)
+def test_gnu_errors_win_over_left_out_input(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/seq/seq.pl
+    assert_same_result(run_system_seq(args, tmp_path), run_bench_seq(args, tmp_path))
+
+
+@pytest.mark.parametrize("args", [["3"], ["--help"], ["--version"], ["x"]])
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/seq/seq-io-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_SEQ, BENCH_SEQ_DLL, "seq", args, tmp_path, failure
+    )
+
+
+# Nothing to print is nothing to write.
+def test_empty_sequence_with_full_stdout_matches_coreutils(tmp_path: Path) -> None:
+    # upstream: coreutils/tests/seq/seq-io-errors.sh
+    assert_failing_stdout_matches_reference(
+        COREUTILS_SEQ, BENCH_SEQ_DLL, "seq", ["5", "1"], tmp_path, StdoutFailure.FULL
+    )
