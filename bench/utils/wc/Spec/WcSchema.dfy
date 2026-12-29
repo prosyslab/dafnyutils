@@ -32,7 +32,7 @@ module WcSchema {
                         ]);
   }
 
-  // The reader stops at the first --help or --version. Without a selected count, wc shows lines, words and bytes.
+  // The reader stops at the first --help or --version.
   method Decode(parsed: ParsedArgs) returns (raw: WcCmdRaw)
   {
     raw := WcCmdRaw(ModeRun, false, false, false, false, false, parsed.positionals);
@@ -47,9 +47,6 @@ module WcSchema {
       case "wc.bytes" => raw := raw.(bytes := true);
       case "wc.max_line_length" => raw := raw.(maxLine := true);
       case _ =>
-    }
-    if !(raw.lines || raw.words || raw.chars || raw.bytes || raw.maxLine) {
-      raw := raw.(lines := true, words := true, bytes := true);
     }
   }
 }

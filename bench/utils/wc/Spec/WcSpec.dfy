@@ -162,6 +162,13 @@ Written by Paul Rubin and David MacKenzie.
     Largest(seq(|counts|, i requires 0 <= i < |counts| => counts[i].width), total.width)
   }
 
+  // Without a selected count, wc shows lines, words and bytes.
+  function CountsSelected(raw: WcCmdRaw): WcCmdRaw
+  {
+    if raw.lines || raw.words || raw.chars || raw.bytes || raw.maxLine then raw
+    else raw.(lines := true, words := true, bytes := true)
+  }
+
   // The selected counts in the order in which they are printed.
   function Shown(cmd: WcCmdRaw, counts: Counts): seq<nat>
   {
@@ -291,6 +298,7 @@ Written by Paul Rubin and David MacKenzie.
     reads io.stdinRegion
   {
     if raw.mode.ModeRun? then
+      var cmd := CountsSelected(raw);
       var inputs := InputsOf(raw.operands);
       var stdinFile := C.ObservedStandardFileResultFields(
                          old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
@@ -298,11 +306,11 @@ Written by Paul Rubin and David MacKenzie.
         InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
         io.stdin().bytes == after.bytes &&
         NumberWidth(
-          raw, old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()), stdinFile,
+          cmd, old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()), stdinFile,
           |Concat(seq(|results|, i requires 0 <= i < |results| =>
                     if i < |inputs| && inputs[i].Stdin? then C.ReadResultData(results[i]) else []))|,
           width) &&
-        RunReport(raw, "POSIXLY_CORRECT" in old(io.env()), results, width, ClosingWrites(inputs, stdinFile), report)
+        RunReport(cmd, "POSIXLY_CORRECT" in old(io.env()), results, width, ClosingWrites(inputs, stdinFile), report)
     else
       io.stdin().bytes == old(io.stdin()).bytes &&
       report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)

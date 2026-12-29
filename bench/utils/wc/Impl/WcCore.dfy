@@ -257,6 +257,7 @@ module WcCore {
     if raw.mode.ModeVersion? {
       return Printed(VersionText(), 0);
     }
+    var cmd := CountsSelected(raw);
     var variable := io.GetEnv("POSIXLY_CORRECT");
     var posix := variable.Ok?;
     assert posix <==> "POSIXLY_CORRECT" in io.env();
@@ -265,14 +266,14 @@ module WcCore {
     var results := ReadInputs(inputs, io);
     var delivered := |Concat(seq(|results|, i requires 0 <= i < |results| =>
                                if i < |inputs| && inputs[i].Stdin? then C.ReadResultData(results[i]) else []))|;
-    var width := WidthOf(raw, stdinFile, delivered, io);
+    var width := WidthOf(cmd, stdinFile, delivered, io);
     var closing: seq<Part> := [];
     if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF {
       var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
       closing := [Diag(CloseInputText(reason))];
     }
     assert closing == ClosingWrites(inputs, stdinFile);
-    report := Render(raw, posix, results, width, closing, io);
+    report := Render(cmd, posix, results, width, closing, io);
   }
 
   method Print(report: Report, failure: OutputFailure, io: BenchIO.IO) returns (exit: int)
