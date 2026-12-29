@@ -767,31 +767,49 @@ module CpSpec {
 
   // A hard link from `path` to the copy that was made of this source before. GNU overwrites a file that is there,
   // which the benchmark leaves out.
+  // The destination becomes another name of the copy at `path`. Where another file is in the way, GNU replaces it
+  // through a temporary name, which the benchmark leaves out. A destination that is such a name already stays as it
+  // is, which GNU reports as removing it.
   ghost predicate Aliased(
-    context: Observed, settings: Settings, job: Job, fs: FileSystem, path: Path, after: FileSystem,
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, path: Path, after: FileSystem,
     parts: seq<Part>, ok: bool)
   {
     hide *;
-    exists err: int ::
-      C.CreateHardLinkSpec(fs, context.now, context.trusted, after, path, job.dst, ok, err,
+    exists made: bool, err: int ::
+      C.CreateHardLinkSpec(fs, context.now, context.trusted, after, path, job.dst, made, err,
                            Follows(settings, job)) &&
-      parts ==
-      if ok then []
-      else if err == Errno.EEXIST then [Diag(LinkReplacement())]
-      else [Diag(LinkFailure("cp: cannot create hard link", job.dst, path, err))]
+      if made then ok && parts == []
+      else if err != Errno.EEXIST then
+        !ok && parts == [Diag(LinkFailure("cp: cannot create hard link", job.dst, path, err))]
+      else
+        exists there: bool ::
+          NamesCopy(context, after, path, Follows(settings, job), job.dst, there) &&
+          ok == there &&
+          parts == if !there then [Diag(LinkReplacement())]
+          else if raw.verbose then [Out(Removed(job.dst))]
+          else []
+  }
+
+  // `name` itself is the file that `path` leads to, through a symbolic link if the link call follows it.
+  ghost predicate NamesCopy(
+    context: Observed, fs: FileSystem, path: Path, follow: bool, name: Path, there: bool)
+  {
+    exists copy: Lookup, present: Lookup ::
+      Looked(context, fs, path, follow, copy) && Looked(context, fs, name, false, present) &&
+      there == (copy.Found? && present.Found? && copy.status.hostKey == present.status.hostKey)
   }
 
   // --update=older leaves a destination that is not older. It still remembers where the source went, and links
   // the destination to an earlier copy of the source.
   ghost predicate LeftNewer(
-    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, source: FileStatus,
-    ready: Readiness)
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, ready: Readiness)
   {
     if source.hostKey !in memory.copies then
       ready == Stopped(fs, WithCopy(memory, source.hostKey, job.dst), [], true)
     else
       exists after: FileSystem, parts: seq<Part>, ok: bool ::
-        Aliased(context, settings, job, fs, memory.copies[source.hostKey], after, parts, ok) &&
+        Aliased(context, settings, raw, job, fs, memory.copies[source.hostKey], after, parts, ok) &&
         ready == Stopped(after, memory, parts, ok)
   }
 
@@ -928,7 +946,7 @@ module CpSpec {
                            [Diag("cp: " + Quoted(job.src) + " and " + Quoted(job.dst) + " are the same file\n")],
                            false)
         else if settings.update == UpdateOlder && !IsDirectory(source) && NotOlder(target, source) then
-          LeftNewer(context, settings, job, fs, memory, source, ready)
+          LeftNewer(context, settings, raw, job, fs, memory, source, ready)
         else if !IsDirectory(source) && !overwrites then
           ready == if settings.update == UpdateNone then Stopped(fs, memory, [], true)
           else Stopped(fs, memory, [Diag("cp: not replacing " + Quoted(job.dst) + "\n")], false)
@@ -1565,7 +1583,7 @@ module CpSpec {
                                      Quoted(earlier) + "\n")], false, visit)
       else
         exists after: FileSystem, linked: seq<Part>, ok: bool ::
-          Aliased(context, settings, job, ready.after, earlier, after, linked, ok) &&
+          Aliased(context, settings, raw, job, ready.after, earlier, after, linked, ok) &&
           if ok then visit == Visit(after, memory, parts + linked, true, false, [])
           else Undone(context, raw, job, after, memory, ready.backup, parts + linked, false, visit)
     else

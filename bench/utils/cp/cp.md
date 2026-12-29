@@ -458,9 +458,10 @@ Operations that cp reports as not supported, without changing the file in questi
 
 - A recursive copy of a FIFO, a device or a socket (without `--copy-contents`): no operation creates such a file
   with its kind and device number.
-- Replacing an existing destination with a link: `-f` with `-l` or `-s`, or a later name of a copied file that
-  has to be linked over an existing destination (preserved links). GNU does it atomically through a temporary
-  name.
+- Replacing an existing destination with a link: `-f` with `-l` or `-s`, `-f` with `--attributes-only` where a
+  copied symbolic link is in the way, and a later name of a copied file whose destination is another file. GNU
+  links such a name with preserved links, and with `-u` also without them. GNU does it atomically through a
+  temporary name.
 - A backup name that GNU would shorten: the limit for a file name cannot be observed.
 
 Differences in what cp does:
@@ -470,3 +471,5 @@ Differences in what cp does:
   owner and group of the source anyway.
 - A FIFO or device that is read as a file has the content that the file model gives for it, and a source that
   never ends is outside the model.
+- A destination that already is a link to the earlier copy of the source is left as it is. GNU makes a temporary
+  link and renames it, which fails in a directory that cannot be written.

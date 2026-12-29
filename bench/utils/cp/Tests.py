@@ -473,6 +473,30 @@ def test_parents_destination_answer(
     assert_tree_parity(executables, args, tmp_path, parents_operands)
 
 
+# A destination that is already a link to the earlier copy stays one.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-dRu", "-T", "linked", "copies"],
+        ["-dRuv", "-T", "linked", "copies"],
+        ["-ruv", "--preserve=links", "-T", "linked", "copies"],
+        ["-uv", "linked/x", "linked/y", "copies"],
+    ],
+)
+def test_repeated_linked_copy(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: src/copy.c create_hard_link; lib/force-link.c force_linkat.
+    def prepare(tree: Path) -> None:
+        for name in ("linked", "copies"):
+            (tree / name).mkdir()
+            (tree / name / "x").write_bytes(b"1\n")
+            os.link(tree / name / "x", tree / name / "y")
+            os.utime(tree / name / "x", (1_000_000_000, 1_000_000_000))
+
+    assert_tree_parity(executables, args, tmp_path, prepare)
+
+
 # Preserve aliases across separate source operands without linking to the source.
 @pytest.mark.parametrize("option", ["-d", "--preserve=links", "--preserve=l,mode,timestamps"])
 def test_preserve_links(executables: tuple[Path, Path], tmp_path: Path, option: str) -> None:

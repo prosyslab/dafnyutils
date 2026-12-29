@@ -454,12 +454,12 @@ module CpCore {
   }
 
   method Alias(
-    settings: S.Settings, job: S.Job, path: Path, io: BenchIO.IO, ghost context: S.Observed)
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, path: Path, io: BenchIO.IO, ghost context: S.Observed)
     returns (parts: seq<Part>, ok: bool)
     requires Current(context, io)
-    modifies io.fsRegion
+    modifies io.fsRegion, io.statusObservationsRegion
     ensures Current(context, io)
-    ensures S.Aliased(context, settings, job, old(io.fs()), path, io.fs(), parts, ok)
+    ensures S.Aliased(context, settings, raw, job, old(io.fs()), path, io.fs(), parts, ok)
   {
     hide *;
     reveal Current, S.Aliased;
@@ -467,31 +467,39 @@ module CpCore {
     ok := result.Ok?;
     var err := C.ResultErrno(result);
     parts := [];
-    if !ok {
-      if err == Errno.EEXIST {
-        parts := [Diag(S.LinkReplacement())];
-      } else {
-        var part := LinkFailure("cp: cannot create hard link", job.dst, path, err, io);
-        parts := [part];
-      }
+    if ok {
+      return;
+    }
+    if err != Errno.EEXIST {
+      var part := LinkFailure("cp: cannot create hard link", job.dst, path, err, io);
+      parts := [part];
+      return;
+    }
+    ghost var after := io.fs();
+    var copy := Stat(path, S.Follows(settings, job), io, context);
+    var present := Stat(job.dst, false, io, context);
+    ok := copy.Found? && present.Found? && copy.status.hostKey == present.status.hostKey;
+    parts := if !ok then [Diag(S.LinkReplacement())] else if raw.verbose then [Out(S.Removed(job.dst))] else [];
+    assert S.NamesCopy(context, after, path, S.Follows(settings, job), job.dst, ok) by {
+      reveal S.NamesCopy;
     }
   }
 
   method LeaveNewer(
-    settings: S.Settings, job: S.Job, memory: S.Memory, source: FileStatus, io: BenchIO.IO,
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus, io: BenchIO.IO,
     ghost context: S.Observed)
     returns (prep: Prep)
     requires Current(context, io)
-    modifies io.fsRegion
+    modifies io.fsRegion, io.statusObservationsRegion
     ensures Current(context, io)
-    ensures S.LeftNewer(context, settings, job, old(io.fs()), memory, source, Readied(prep, io.fs()))
+    ensures S.LeftNewer(context, settings, raw, job, old(io.fs()), memory, source, Readied(prep, io.fs()))
   {
     hide *;
     reveal S.LeftNewer, Readied;
     if source.hostKey !in memory.copies {
       return Halt(S.WithCopy(memory, source.hostKey, job.dst), [], true);
     }
-    var parts, ok := Alias(settings, job, memory.copies[source.hostKey], io, context);
+    var parts, ok := Alias(settings, raw, job, memory.copies[source.hostKey], io, context);
     prep := Halt(memory, parts, ok);
   }
 
@@ -637,7 +645,7 @@ module CpCore {
                       false);
         }
         if settings.update == UpdateOlder && !S.IsDirectory(source) && S.NotOlder(target, source) {
-          prep := LeaveNewer(settings, job, memory, source, io, context);
+          prep := LeaveNewer(settings, raw, job, memory, source, io, context);
           return;
         }
         if !S.IsDirectory(source) && !S.Overwrites(settings) {
@@ -1518,7 +1526,7 @@ module CpCore {
                                    S.Quoted(earlier) + "\n")], false, io, context);
         return;
       }
-      var linked, ok := Alias(settings, job, earlier, io, context);
+      var linked, ok := Alias(settings, raw, job, earlier, io, context);
       if ok {
         done := Done(memory, parts + linked, true, false);
         return;
