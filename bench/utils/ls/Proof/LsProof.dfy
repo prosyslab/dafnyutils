@@ -255,33 +255,113 @@ module LsProof {
     EarlierIrreflexive(settings, a);
   }
 
-  // ---- The identities of the files
+  // ---- The calls on the live directories
 
-  // The identities of the files in `fs`; the directories above a directory are among them, so -R ends.
-  ghost function HostKeys(fs: FileSystem): set<HostInodeKey>
+  // ls holds one directory open, `handle`, and nothing has changed its entries since the open.
+  ghost predicate Held(context: Context, state: CwdContext, handle: int)
   {
-    set id: InodeId | id in fs.inodes :: fs.inodes[id].hostKey
+    handle !in context.start.capabilities && handle in state.capabilities &&
+    C.Extends(context.start.topology, state.topology) &&
+    state ==
+    context.start.(topology := state.topology, ordinal := state.ordinal,
+    capabilities := context.start.capabilities[handle := state.capabilities[handle]]) &&
+    state.capabilities[handle].openedVersion == |state.namespaceHistory| &&
+    C.DirectoryCapabilityReadCurrentFields(state.topology, state.capabilities[handle])
   }
 
-  lemma HandleKey(context: Context, first: map<int, DirHandleState>, handle: int, answer: IOResult<FileStatus>)
-    requires HandleStatus(context, first, handle, answer) && answer.Ok? && handle in first
-    ensures answer.v.hostKey in HostKeys(context.fs)
+  lemma OpenStep(
+    context: Context, state: CwdContext, path: Path, dots: bool, held: CwdContext, ok: bool, handle: int, err: int)
+    requires During(context, state)
+    requires C.OpenDirAtCwdSpec(context.fs, state, context.failures, held, path, dots, ok, handle, err)
+    ensures ok ==> Held(context, held, handle)
+    ensures !ok ==> During(context, held)
+  {
+    hide *;
+    reveal C.OpenDirAtCwdSpec, C.OpenDirFromCwdTargetContractFields, C.CwdContextReadStepFields, During, Held,
+           C.Extends, C.DirectoryCapabilityReadCurrentFields, C.DirectoryCapabilityAnchorCurrentFields;
+  }
+
+  lemma ReadStep(
+    context: Context, before: CwdContext, handle: int, response: DirectoryResponse, after: CwdContext)
+    requires C.CwdContextFields(context.fs, before)
+    requires Held(context, before, handle)
+    requires Step(context, DirectoryReadNext, handle, before, response, after)
+    ensures Held(context, after, handle)
+    ensures response.err == 0 && response.read.DirectoryItem? ==>
+              |after.capabilities[handle].remaining| < |before.capabilities[handle].remaining|
+  {
+    var cursor: nat :| C.ContextOperationSpec(
+        context.fs, before, context.directories, DirectoryReadNext, handle, 0, "", cursor, cursor, response, after);
+    ReadCall(context, before, handle, response, after, cursor);
+  }
+
+  lemma {:isolate_assertions} ReadCall(
+    context: Context, before: CwdContext, handle: int, response: DirectoryResponse, after: CwdContext, cursor: nat)
+    requires C.CwdContextFields(context.fs, before)
+    requires Held(context, before, handle)
+    requires C.ContextOperationSpec(
+               context.fs, before, context.directories, DirectoryReadNext, handle, 0, "", cursor, cursor, response, after)
+    ensures Held(context, after, handle)
+    ensures response.err == 0 && response.read.DirectoryItem? ==>
+              |after.capabilities[handle].remaining| < |before.capabilities[handle].remaining|
+  {
+    hide *;
+    reveal C.ContextOperationSpec, C.DirectoryRequestForContextFields, C.DirectoryOperationSpec,
+           C.DirectoryNextCapabilitiesFields, C.DirectoryNextPositionFields, C.DirectoryResponseFields,
+           C.CwdContextFields, C.LiveDirectoryTopologyFields, C.DirectoryCapabilityReadCurrentFields,
+           C.DirectoryCapabilityAnchorCurrentFields, C.DirectoryReadNextFields, Held;
+  }
+
+  lemma CloseStep(
+    context: Context, before: CwdContext, handle: int, response: DirectoryResponse, after: CwdContext)
+    requires Held(context, before, handle)
+    requires Step(context, DirectoryClose, handle, before, response, after)
+    ensures During(context, after)
+  {
+    var cursor: nat :| C.ContextOperationSpec(
+        context.fs, before, context.directories, DirectoryClose, handle, 0, "", cursor, cursor, response, after);
+    CloseCall(context, before, handle, response, after, cursor);
+  }
+
+  lemma CloseCall(
+    context: Context, before: CwdContext, handle: int, response: DirectoryResponse, after: CwdContext, cursor: nat)
+    requires Held(context, before, handle)
+    requires C.ContextOperationSpec(
+               context.fs, before, context.directories, DirectoryClose, handle, 0, "", cursor, cursor, response, after)
+    ensures During(context, after)
+  {
+    hide *;
+    reveal C.ContextOperationSpec, C.DirectoryRequestForContextFields, C.DirectoryOperationSpec,
+           C.DirectoryNextCapabilitiesFields, C.DirectoryNextPositionFields, Held, During;
+    assert after.capabilities == context.start.capabilities;
+  }
+
+  // The identity of an open directory is one of those known at the start, among them every directory above
+  // it, so -R ends.
+  lemma HandleKey(context: Context, held: CwdContext, handle: int, answer: IOResult<FileStatus>)
+    requires C.Extends(context.start.topology, held.topology)
+    requires HandleStatus(context, held, handle, answer) && answer.Ok?
+    ensures answer.v.hostKey in context.start.topology.objects.Keys
   {
     var ordinal: nat, next: nat :|
-      C.GetOpenDirectoryStatusSpec(
-        context.statuses, context.failures, ordinal, next, context.fs, first, handle, answer.Ok?,
+      C.GetOpenDirectoryCapabilityStatusSpec(
+        context.statuses, context.failures, ordinal, next, context.fs, held, handle, answer.Ok?,
         C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer));
-    var path := first[handle].path;
-    assert C.FileStatusStructureContractFields(context.fs, path, true, true, answer.v, 0) by {
-      reveal C.GetOpenDirectoryStatusSpec, C.GetOpenDirectoryStatusContractFields;
-    }
-    var expected := C.GetFileStatusResultFields(context.fs, path, true);
-    assert expected.Ok? && answer.v.hostKey == expected.v.hostKey by {
-      reveal C.FileStatusStructureContractFields, C.DirectoryStatusSameStructure, C.SampledStatusFields;
-    }
-    var resolved := C.ResolvePathForMetadataFields(context.fs, path, true).v;
-    var id := FsIdAt(context.fs, resolved);
-    assert id in context.fs.inodes && expected.v.hostKey == context.fs.inodes[id].hostKey;
+    StatusCall(context, held, handle, answer.v, C.ResultErrno(answer), ordinal, next);
+  }
+
+  lemma {:isolate_assertions} StatusCall(
+    context: Context, held: CwdContext, handle: int, status: FileStatus, err: int, ordinal: nat, next: nat)
+    requires C.Extends(context.start.topology, held.topology)
+    requires C.GetOpenDirectoryCapabilityStatusSpec(
+               context.statuses, context.failures, ordinal, next, context.fs, held, handle, true, status, err)
+    ensures status.hostKey in context.start.topology.objects.Keys
+  {
+    hide *;
+    reveal C.GetOpenDirectoryCapabilityStatusSpec, C.ObservedOpenDirectoryCapabilityResultFields,
+           C.GetOpenDirectoryCapabilityResultFields, C.CwdContextFields, C.LiveDirectoryTopologyFields,
+           C.LiveObjectRecordsFields, C.LiveRecordStatusFields, C.DirectoryCapabilityAnchorCurrentFields,
+           C.SampledStatusFields, C.Extends, FileStatusForRecord;
   }
 
   // ---- The sequences that the listing builds
@@ -297,9 +377,9 @@ module LsProof {
 
   lemma EnteredFrom(
     context: Context, settings: Settings, path: Path, operand: bool, ancestors: set<HostInodeKey>, handle: int,
-    first: map<int, DirHandleState>, tree: Tree, items: seq<Item>, readError: int, closeError: int,
+    held: CwdContext, tree: Tree, items: seq<Item>, readError: int, closeError: int,
     entries: seq<Entry>, diags: seq<seq<Part>>, shown: seq<Entry>, lines: seq<Part>, below: seq<Entry>)
-    requires Reading(context, handle, first, items, readError, closeError)
+    requires Reading(context, handle, held, items, readError, closeError)
     requires |entries| == |Kept(settings.hidden, items)| && |diags| == |entries|
     requires forall i | 0 <= i < |entries| ::
                Member(context, settings, path, Kept(settings.hidden, items)[i], entries[i], diags[i])
@@ -317,7 +397,7 @@ module LsProof {
                Larger(if AnyDiagnostic(Sequences.Concat(diags)) then 1 else 0, if AnyDiagnostic(lines) then 2 else 0),
                Larger(if readError == 0 && closeError == 0 then 0 else if operand then 2 else 1,
                       AllWorst(tree.children)))
-    ensures Entered(context, settings, path, operand, ancestors, handle, first, tree)
+    ensures Entered(context, settings, path, operand, ancestors, handle, held, tree)
   {
     hide Reading, Kept, Member, Arranged, Lines, Child, Subdirectories, Statuses, WidthsOf, Trouble, TotalLine,
       AllBlocks, AllWorst, AnyDiagnostic, Sequences.Concat;

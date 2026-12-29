@@ -5,7 +5,9 @@ import os
 import socket
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1147,6 +1149,56 @@ def test_posixly_correct_stops_options_like_gnu(tmp_path: Path) -> None:
     # upstream: coreutils/tests/ls/ls-misc.pl
     make_dated_files(tmp_path)
     assert_ls_identical(["alpha", "-n"], tmp_path, POSIXLY_CORRECT="1")
+
+
+def enter_removed_directory(directory: str) -> None:
+    """Start the child in a directory that no longer has a name."""
+    os.chdir(directory)
+    os.rmdir(directory)
+
+
+# A removed working directory has no name, but ls opens and examines "." and ".." from where it is.
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["-a"],
+        ["-A"],
+        ["-R"],
+        ["."],
+        ["-n"],
+        ["-s"],
+        ["-d"],
+        ["-nd"],
+        ["-n", ".."],
+        ["-d", "..", "."],
+        ["-n", "../kept", "missing"],
+    ],
+    ids=" ".join,
+)
+def test_removed_working_directory_matches_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/removed-directory.sh
+    (tmp_path / "kept").write_bytes(b"x")
+    os.utime(tmp_path / "kept", (1_000_000_000, 1_000_000_000))
+    results = []
+    for run in ("reference", "candidate"):
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        os.utime(gone, (1_100_000_000, 1_100_000_000))
+        options: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "check": False,
+            "env": parity_env(),
+            "timeout": 60,
+            "preexec_fn": partial(enter_removed_directory, str(gone)),
+        }
+        if run == "reference":
+            done = subprocess.run(["ls", *args], executable=str(COREUTILS_LS), **options)
+        else:
+            done = run_candidate(BENCH_LS_DLL, args, cwd=tmp_path, **options)
+        results.append((done.stdout, done.stderr, done.returncode))
+    assert results[1] == results[0]
 
 
 # What the benchmark leaves out is refused by name with the status 2.

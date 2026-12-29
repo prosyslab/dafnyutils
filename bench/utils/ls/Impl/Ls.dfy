@@ -56,7 +56,7 @@ module Ls {
     }
 
     method RunCore(raw: S.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.dirHandlesRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
+      modifies io.directoryStateRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
       ghost var report;

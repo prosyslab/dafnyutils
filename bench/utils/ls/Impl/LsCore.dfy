@@ -317,24 +317,38 @@ module LsCore {
 
   // ---- One name
 
-  ghost predicate Current(context: Context, io: BenchIO.IO)
-    reads io.fsRegion, io.trustedNativeFailuresRegion, io.dirHandlesRegion
+  // The observations of this run are those in `context`.
+  ghost predicate Observed(context: Context, io: BenchIO.IO)
+    reads io.fsRegion, io.trustedNativeFailuresRegion, io.directoryStateRegion
   {
     context.fs == io.fs() && context.statuses == io.statusObservations() &&
-    context.failures == io.trustedNativeFailures() && context.handles == io.dirHandles()
+    context.failures == io.trustedNativeFailures() && context.directories == io.directoryObservations()
+  }
+
+  // ls holds no directory open.
+  ghost predicate Current(context: Context, io: BenchIO.IO)
+    reads io.fsRegion, io.trustedNativeFailuresRegion, io.directoryStateRegion
+  {
+    Observed(context, io) && During(context, io.cwdContext())
   }
 
   method Status(path: Path, follow: bool, io: BenchIO.IO, ghost context: Context)
     returns (answer: IOResult<FileStatus>)
     requires Current(context, io)
-    modifies io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures StatusOf(context, path, follow, answer)
   {
+    hide *;
+    reveal Current, Observed, During, StatusOf;
+    ghost var state := io.cwdContext();
     ghost var ordinal := io.statusCursor();
-    answer := io.GetFileStatus(path, follow);
-    assert C.GetFileStatusSpec(
-        context.statuses, context.failures, ordinal, io.statusCursor(), context.fs, path, follow, answer.Ok?,
+    answer := io.GetFileStatusAtCwd(path, follow);
+    assert io.cwdContext() == state.(ordinal := state.ordinal + 1) by {
+      reveal C.CwdContextReadStepFields;
+    }
+    assert C.GetFileStatusAtCwdSpec(
+        context.statuses, context.failures, ordinal, io.statusCursor(), context.fs, state, path, follow, answer.Ok?,
         C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer));
   }
 
@@ -352,6 +366,7 @@ module LsCore {
     io: BenchIO.IO, ghost context: Context)
     returns (entry: Entry, diags: seq<Part>)
     requires Current(context, io)
+    modifies io.directoryStateRegion
     ensures Current(context, io)
     ensures Taken(context, settings, path, name, kind, answer, entry, diags)
   {
@@ -361,8 +376,14 @@ module LsCore {
       entry, diags := Entry(name, kind, Unavailable(C.ResultErrno(answer))), [line];
     case Ok(status) =>
       if settings.long && status.kind == SymlinkKind {
-        var link := io.ReadLink(path);
-        assert C.ReadLinkSpec(context.fs, context.failures, path, link);
+        ghost var state := io.cwdContext();
+        var link := io.ReadLinkAtCwd(path);
+        assert LinkOf(context, path, link) by {
+          assert C.ReadLinkAtCwdSpec(context.fs, state, context.failures, path, link);
+        }
+        assert io.cwdContext() == state.(ordinal := state.ordinal + 1) by {
+          reveal C.CwdContextReadStepFields;
+        }
         if link.Ok? {
           entry, diags := Entry(name, kind, Stated(status, CliTypes.Some(link.v))), [];
         } else {
@@ -377,7 +398,7 @@ module LsCore {
   method TakeOperand(settings: Settings, operand: string, io: BenchIO.IO, ghost context: Context)
     returns (entry: Entry, diags: seq<Part>)
     requires Current(context, io)
-    modifies io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures OperandTaken(context, settings, operand, entry, diags)
     ensures entry.name == operand
@@ -401,7 +422,7 @@ module LsCore {
   method TakeMember(settings: Settings, dir: Path, item: Item, io: BenchIO.IO, ghost context: Context)
     returns (entry: Entry, diags: seq<Part>)
     requires Current(context, io)
-    modifies io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures Member(context, settings, dir, item, entry, diags)
     ensures entry.name == item.name
@@ -496,59 +517,179 @@ module LsCore {
 
   // ---- Directories
 
-  // Reads an open directory to its end and closes it.
-  method ReadNames(handle: int, io: BenchIO.IO, ghost context: Context, ghost first: map<int, DirHandleState>)
-    returns (items: seq<Item>, readError: int, closeError: int)
-    requires context.fs == io.fs() && context.failures == io.trustedNativeFailures()
-    requires handle !in context.handles && handle in first && first == context.handles[handle := first[handle]]
-    requires io.dirHandles() == first
-    requires C.OpenDirectoryUnchangedFields(io.fs(), io.dirHandles(), io.directoryOrigins(), handle)
-    modifies io.dirHandlesRegion
-    ensures io.dirHandles() == context.handles
-    ensures Reading(context, handle, first, items, readError, closeError)
+  method Open(path: Path, dots: bool, io: BenchIO.IO, ghost context: Context)
+    returns (ok: bool, handle: int, err: int, ghost held: CwdContext)
+    requires Current(context, io)
+    modifies io.directoryStateRegion
+    ensures Observed(context, io) && held == io.cwdContext()
+    ensures Opened(context, path, dots, held, ok, handle, err)
+    ensures ok ==> Held(context, held, handle) && C.Extends(context.start.topology, held.topology)
+    ensures !ok ==> Current(context, io)
   {
-    hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
+    hide *;
+    reveal Current, Observed, Opened;
+    ghost var state := io.cwdContext();
+    var result := io.OpenDirAtCwd(path, dots);
+    ok, handle, err := result.Ok?, C.ResultValue(result, 0), C.ResultErrno(result);
+    held := io.cwdContext();
+    assert C.OpenDirAtCwdSpec(context.fs, state, context.failures, held, path, dots, ok, handle, err);
+    OpenStep(context, state, path, dots, held, ok, handle, err);
+    assert ok ==> C.Extends(context.start.topology, held.topology) by {
+      reveal Held;
+    }
+  }
+
+  // The status of the directory that ls has just opened.
+  method OpenStatus(handle: int, io: BenchIO.IO, ghost context: Context) returns (answer: IOResult<FileStatus>)
+    requires Observed(context, io) && Held(context, io.cwdContext(), handle)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Observed(context, io) && Held(context, io.cwdContext(), handle)
+    ensures io.cwdContext() == old(io.cwdContext()).(ordinal := io.cwdContext().ordinal)
+    ensures HandleStatus(context, old(io.cwdContext()), handle, answer)
+  {
+    hide *;
+    reveal Observed, Held, HandleStatus;
+    ghost var state := io.cwdContext();
+    ghost var ordinal := io.statusCursor();
+    assert C.DirectoryCapabilityAnchorCurrentFields(io.directoryTopology(), io.directoryCapabilities()[handle]) by {
+      reveal C.DirectoryCapabilityReadCurrentFields;
+    }
+    answer := io.GetOpenDirectoryCapabilityStatus(handle);
+    assert io.cwdContext() == state.(ordinal := state.ordinal + 1) by {
+      reveal C.CwdContextReadStepFields;
+    }
+    assert C.GetOpenDirectoryCapabilityStatusSpec(
+        context.statuses, context.failures, ordinal, io.statusCursor(), context.fs, state, handle, answer.Ok?,
+        C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer));
+  }
+
+  // One readdir of the open directory.
+  method ReadName(handle: int, io: BenchIO.IO, ghost context: Context)
+    returns (result: IOResult<DirectoryRead>, ghost response: DirectoryResponse)
+    requires Observed(context, io) && Held(context, io.cwdContext(), handle)
+    modifies io.directoryStateRegion
+    ensures Observed(context, io) && Held(context, io.cwdContext(), handle)
+    ensures Step(context, DirectoryReadNext, handle, old(io.cwdContext()), response, io.cwdContext())
+    ensures C.ResultErrno(result) == response.err && (result.Ok? <==> response.err == 0)
+    ensures result.Ok? ==> result.v == response.read
+    ensures handle in old(io.cwdContext()).capabilities && handle in io.cwdContext().capabilities
+    ensures result.Ok? && result.v.DirectoryItem? ==>
+              |io.cwdContext().capabilities[handle].remaining| <
+              |old(io.cwdContext()).capabilities[handle].remaining|
+  {
+    hide *;
+    reveal Observed;
+    assert handle in io.cwdContext().capabilities &&
+           C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(), io.directoryCapabilities()[handle]) by {
+      reveal Held;
+    }
+    ghost var layer := io.directoryState();
+    ghost var fs := io.fs();
+    ghost var state := io.cwdContext();
+    ghost var cursor := io.statusCursor();
+    assert C.DirectoryOperationCapabilitiesCurrentFields(
+        io.directoryTopology(), io.directoryCapabilities(), DirectoryReadNext, handle, 0) by {
+      reveal C.DirectoryOperationCapabilitiesCurrentFields;
+    }
+    result := io.ReadDirectoryCapability(handle);
+    assert io.directoryState().model == layer.model;
+    response := context.directories(
+      C.DirectoryRequestForContextFields(fs, state, DirectoryReadNext, handle, 0, "", cursor));
+    assert result == C.DirectoryReadResultFields(response) by {
+      reveal C.DirectoryRequestForContextFields;
+    }
+    assert C.ResultErrno(result) == response.err && (result.Ok? ==> result.v == response.read) by {
+      reveal C.DirectoryReadResultFields, C.ResultErrno, C.IOErrorErrno;
+    }
+    assert Step(context, DirectoryReadNext, handle, state, response, io.cwdContext()) by {
+      reveal Step;
+    }
+    ReadStep(context, state, handle, response, io.cwdContext());
+    assert handle in io.cwdContext().capabilities by {
+      reveal Held;
+    }
+  }
+
+  method Close(handle: int, io: BenchIO.IO, ghost context: Context) returns (err: int, ghost response: DirectoryResponse)
+    requires Observed(context, io) && Held(context, io.cwdContext(), handle)
+    modifies io.directoryStateRegion
+    ensures Current(context, io)
+    ensures Step(context, DirectoryClose, handle, old(io.cwdContext()), response, io.cwdContext())
+    ensures err == response.err
+  {
+    hide *;
+    reveal Current, Observed;
+    ghost var layer := io.directoryState();
+    ghost var fs := io.fs();
+    ghost var state := io.cwdContext();
+    ghost var cursor := io.statusCursor();
+    var result := io.CloseDirectoryCapability(handle);
+    err := C.ResultErrno(result);
+    assert io.directoryState().model == layer.model;
+    response := context.directories(
+      C.DirectoryRequestForContextFields(fs, state, DirectoryClose, handle, 0, "", cursor));
+    assert result == C.DirectoryUnitResultFields(response) by {
+      reveal C.DirectoryRequestForContextFields;
+    }
+    assert err == response.err by {
+      reveal C.DirectoryUnitResultFields, C.ResultErrno, C.IOErrorErrno;
+    }
+    assert Step(context, DirectoryClose, handle, state, response, io.cwdContext()) by {
+      reveal Step;
+    }
+    CloseStep(context, state, handle, response, io.cwdContext());
+  }
+
+  // Reads an open directory to its end and closes it.
+  method ReadNames(handle: int, io: BenchIO.IO, ghost context: Context, ghost held: CwdContext)
+    returns (items: seq<Item>, readError: int, closeError: int)
+    requires Observed(context, io) && Held(context, io.cwdContext(), handle)
+    requires io.cwdContext() == held.(ordinal := io.cwdContext().ordinal)
+    modifies io.directoryStateRegion
+    ensures Current(context, io)
+    ensures Reading(context, handle, held, items, readError, closeError)
+  {
+    hide *;
+    reveal Current, Observed;
+    assert handle in io.cwdContext().capabilities by {
+      reveal Held;
+    }
     items, readError := [], 0;
-    ghost var states: seq<map<int, DirHandleState>> := [first];
-    ghost var last := first;
+    ghost var states: seq<CwdContext> := [io.cwdContext()];
+    ghost var final: DirectoryResponse;
+    ghost var last: CwdContext;
     while true
-      invariant handle in io.dirHandles() && io.dirHandles() == context.handles[handle := io.dirHandles()[handle]]
-      invariant C.OpenDirectoryUnchangedFields(io.fs(), io.dirHandles(), io.directoryOrigins(), handle)
-      invariant |states| == |items| + 1 && states[0] == first && states[|items|] == io.dirHandles()
+      invariant Observed(context, io) && Held(context, io.cwdContext(), handle)
+      invariant handle in io.cwdContext().capabilities
+      invariant |states| == |items| + 1 && states[0] == held.(ordinal := states[0].ordinal)
+      invariant states[|items|] == io.cwdContext()
       invariant forall k | 0 <= k < |items| :: Gave(context, handle, states[k], items[k], states[k + 1])
       invariant readError == 0
-      decreases io.dirHandles()[handle].remaining
+      decreases |io.cwdContext().capabilities[handle].remaining|
     {
-      ghost var before := io.dirHandles();
-      var entry := io.ReadDir(handle);
+      ghost var before := io.cwdContext();
+      var entry;
+      ghost var response;
+      entry, response := ReadName(handle, io, context);
       if entry.Err? || entry.v.DirectoryEnd? {
         readError := C.ResultErrno(entry);
-        last := io.dirHandles();
-        assert C.ReadDirSpec(context.fs, before, context.failures, last, handle, false, "", UnknownDirentKind,
-                             readError);
-        assert last == before by {
-          reveal C.ReadDirSpec, C.ReadDirContractFields;
-        }
+        final, last := response, io.cwdContext();
         break;
       }
-      assert C.ReadDirSpec(context.fs, before, context.failures, io.dirHandles(), handle, true, entry.v.name,
-                           entry.v.kind, 0);
-      assert handle in io.dirHandles() && io.dirHandles()[handle].remaining < before[handle].remaining &&
-             io.dirHandles() == context.handles[handle := io.dirHandles()[handle]] by {
-        reveal C.ReadDirSpec, C.ReadDirContractFields;
+      assert Gave(context, handle, before, Item(entry.v.name, entry.v.kind), io.cwdContext()) by {
+        reveal Gave;
       }
-      assert Gave(context, handle, before, Item(entry.v.name, entry.v.kind), io.dirHandles());
       items := items + [Item(entry.v.name, entry.v.kind)];
-      states := states + [io.dirHandles()];
+      states := states + [io.cwdContext()];
     }
-    ghost var end := states[|items|];
-    var closed := io.CloseDir(handle);
-    closeError := C.ResultErrno(closed);
-    assert C.CloseDirSpec(last, context.failures, context.handles, handle, closed.Ok?, closeError) &&
-           io.dirHandles() == context.handles by {
-      reveal C.CloseDirSpec, C.CloseDirContractFields;
+    assert Step(context, DirectoryReadNext, handle, states[|items|], final, last) && readError == final.err &&
+           (final.err == 0 ==> final.read == DirectoryEnd);
+    ghost var answer;
+    closeError, answer := Close(handle, io, context);
+    assert Step(context, DirectoryClose, handle, last, answer, io.cwdContext()) && closeError == answer.err;
+    assert Reading(context, handle, held, items, readError, closeError) by {
+      reveal Reading;
     }
-    assert C.ReadDirSpec(context.fs, end, context.failures, last, handle, false, "", UnknownDirentKind, readError);
   }
 
   method KeptCore(hidden: Hidden, items: seq<Item>) returns (kept: seq<Item>)
@@ -601,40 +742,27 @@ module LsCore {
     ancestors: set<HostInodeKey>, ghost universe: set<HostInodeKey>)
     returns (tree: Tree)
     requires Current(context, io)
-    requires universe == HostKeys(context.fs) && ancestors <= universe
-    modifies io.dirHandlesRegion, io.statusObservationsRegion
+    requires universe == context.start.topology.objects.Keys && ancestors <= universe
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures Listed(context, settings, path, operand, ancestors, tree)
     decreases universe - ancestors, 1
   {
+    hide *;
+    reveal Current, Observed, Listed, Stopped;
     var serious := if operand then 2 else 1;
     var dots := settings.hidden == ShowAll;
-    var result := io.OpenDir(path, dots);
-    if result.Err? {
-      var err := C.ResultErrno(result);
+    var ok, handle, err;
+    ghost var held;
+    ok, handle, err, held := Open(path, dots, io, context);
+    if !ok {
       var line := CannotLine("cannot open directory", path, err, io);
       tree := Stopped(line.text, serious);
-      assert io.dirHandles() == context.handles by {
-        reveal C.OpenDirSpec, C.OpenDirContractFields;
-      }
-      assert C.OpenDirSpec(context.fs, context.handles, context.failures, io.dirHandles(), path, dots, false, 0, err);
       return;
-    }
-    var handle := result.v;
-    ghost var first := io.dirHandles();
-    assert C.OpenDirSpec(context.fs, context.handles, context.failures, first, path, dots, true, handle, 0);
-    assert handle !in context.handles && handle in first && first == context.handles[handle := first[handle]] by {
-      reveal C.OpenDirSpec, C.OpenDirContractFields;
     }
     var inside := ancestors;
     if settings.recursive {
-      ghost var ordinal := io.statusCursor();
-      var answer := io.GetOpenDirectoryStatus(handle);
-      assert HandleStatus(context, first, handle, answer) by {
-        assert C.GetOpenDirectoryStatusSpec(
-            context.statuses, context.failures, ordinal, io.statusCursor(), context.fs, first, handle, answer.Ok?,
-            C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer));
-      }
+      var answer := OpenStatus(handle, io, context);
       if answer.Err? {
         var line := CannotLine("cannot determine device and inode of", path, C.ResultErrno(answer), io);
         tree := Stopped(line.text, serious);
@@ -643,16 +771,13 @@ module LsCore {
                         Utf8.Encode(": not listing already-listed directory\n"), 2);
       }
       if answer.Err? || answer.v.hostKey in ancestors {
-        var closed := io.CloseDir(handle);
-        assert io.dirHandles() == context.handles by {
-          reveal C.CloseDirSpec, C.CloseDirContractFields;
-        }
+        var _, _ := Close(handle, io, context);
         return;
       }
-      HandleKey(context, first, handle, answer);
+      HandleKey(context, held, handle, answer);
       inside := ancestors + {answer.v.hostKey};
     }
-    tree := ListOpened(settings, path, operand, io, context, ancestors, inside, universe, handle, first);
+    tree := ListOpened(settings, path, operand, io, context, ancestors, inside, universe, handle, held);
   }
 
   // The subdirectories of one directory, in order.
@@ -661,8 +786,8 @@ module LsCore {
     inside: set<HostInodeKey>, ghost universe: set<HostInodeKey>)
     returns (children: seq<Tree>, blocks: seq<Block>, worst: nat)
     requires Current(context, io)
-    requires universe == HostKeys(context.fs) && inside <= universe
-    modifies io.dirHandlesRegion, io.statusObservationsRegion
+    requires universe == context.start.topology.objects.Keys && inside <= universe
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures |children| == |below|
     ensures forall m | 0 <= m < |below| :: Child(context, settings, path, below[m].name, inside, children[m])
@@ -692,22 +817,20 @@ module LsCore {
   method ListOpened(
     settings: Settings, path: Path, operand: bool, io: BenchIO.IO, ghost context: Context,
     ghost ancestors: set<HostInodeKey>, inside: set<HostInodeKey>, ghost universe: set<HostInodeKey>,
-    handle: int, ghost first: map<int, DirHandleState>)
+    handle: int, ghost held: CwdContext)
     returns (tree: Tree)
-    requires context.fs == io.fs() && context.statuses == io.statusObservations()
-    requires context.failures == io.trustedNativeFailures()
-    requires handle !in context.handles && handle in first && first == context.handles[handle := first[handle]]
-    requires io.dirHandles() == first
-    requires C.OpenDirectoryUnchangedFields(io.fs(), io.dirHandles(), io.directoryOrigins(), handle)
-    requires universe == HostKeys(context.fs)
+    requires Observed(context, io) && Held(context, io.cwdContext(), handle)
+    requires io.cwdContext() == held.(ordinal := io.cwdContext().ordinal)
+    requires universe == context.start.topology.objects.Keys
     requires settings.recursive ==> inside - ancestors != {} && ancestors <= inside && inside <= universe
-    modifies io.dirHandlesRegion, io.statusObservationsRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Current(context, io)
-    ensures Entered(context, settings, path, operand, inside, handle, first, tree)
+    ensures Entered(context, settings, path, operand, inside, handle, held, tree)
     decreases universe - ancestors, 0
   {
-    hide Member, Arranged, Line, Reading, Listed, CannotText, Entered, Child;
-    var items, readError, closeError := ReadNames(handle, io, context, first);
+    hide *;
+    reveal Current, Observed, AllBlocks, AllWorst, Trouble, TotalLine;
+    var items, readError, closeError := ReadNames(handle, io, context, held);
     var kept := KeptCore(settings.hidden, items);
     var entries: seq<Entry>, diags: seq<seq<Part>> := [], [];
     for i := 0 to |kept|
@@ -756,7 +879,7 @@ module LsCore {
     var block := Block(if settings.headers then CliTypes.Some(path) else CliTypes.None,
                        reported + trouble + total + lines);
     tree := Tree([block] + blocksBelow, worst, children);
-    EnteredFrom(context, settings, path, operand, inside, handle, first, tree, items, readError, closeError,
+    EnteredFrom(context, settings, path, operand, inside, handle, held, tree, items, readError, closeError,
                 entries, diags, shown, lines, below);
   }
 
@@ -819,11 +942,11 @@ module LsCore {
     ghost universe: set<HostInodeKey>)
     returns (report: Report)
     requires Current(context, io)
-    requires universe == HostKeys(context.fs)
-    modifies io.dirHandlesRegion, io.statusObservationsRegion
+    requires universe == context.start.topology.objects.Keys
+    modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Listing(context, settings, directories, operands, count, report)
   {
-    hide OperandTaken, Arranged, Line, Listed, CannotText, Listing;
+    hide OperandTaken, Arranged, Line, Listed, CannotText, Listing, During;
     var seen: seq<Entry>, diags: seq<seq<Part>> := [], [];
     for i := 0 to |operands|
       invariant Current(context, io)
@@ -872,11 +995,12 @@ module LsCore {
 
   method ListRun(raw: LsCmdRaw, now: int, io: BenchIO.IO) returns (report: Report)
     requires forall j | 0 <= j < |raw.given| :: !Refused(raw.given[j])
-    modifies io.dirHandlesRegion, io.statusObservationsRegion
-    ensures Run(Context(io.fs(), io.statusObservations(), io.trustedNativeFailures(), old(io.dirHandles())),
-                raw, io.env(), now, report)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Run(Context(io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                        old(io.directoryObservations()), old(io.cwdContext())), raw, io.env(), now, report)
   {
-    hide Refused, ChosenField, ChosenUnits, Listed, Listing, StyleReport, CliText.NotSupportedText;
+    hide Refused, ChosenField, ChosenUnits, Listed, Listing, StyleReport, CliText.NotSupportedText, During,
+      C.Extends;
     var variable := io.GetEnv("TIME_STYLE");
     var text := if raw.style.Some? then raw.style.value else if variable.Ok? then variable.v else "locale";
     assert text == StyleText(raw, io.env());
@@ -896,20 +1020,24 @@ module LsCore {
     var settings := Settings(
       raw.hidden, raw.long, raw.blocks, key, raw.reverse, field, FollowFor(raw), raw.recursive,
       raw.recursive, units, fileUnits, if style.Form? then style.form else LocaleForm, now);
-    ghost var context := Context(io.fs(), io.statusObservations(), io.trustedNativeFailures(), io.dirHandles());
+    ghost var context := Context(io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                                 io.directoryObservations(), io.cwdContext());
+    assert Current(context, io) by {
+      reveal During, C.Extends;
+    }
     if raw.operands == [] && !raw.directories {
-      var tree := ListDirectory(settings, ".", true, io, context, {}, HostKeys(context.fs));
+      var tree := ListDirectory(settings, ".", true, io, context, {}, context.start.topology.objects.Keys);
       var parts := FlattenCore(tree.blocks);
       report := Report(parts, tree.worst);
     } else {
       report := ListOperands(
         settings, raw.directories, if raw.operands == [] then ["."] else raw.operands, |raw.operands|, io, context,
-        HostKeys(context.fs));
+        context.start.topology.objects.Keys);
     }
   }
 
   method Prepare(raw: LsCmdRaw, io: BenchIO.IO) returns (report: Report)
-    modifies io.dirHandlesRegion, io.statusObservationsRegion, io.nowRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion, io.nowRegion
     ensures PreparedSpec(raw, io, report)
   {
     hide Refused, Refusal, Run;
@@ -952,7 +1080,7 @@ module LsCore {
   }
 
   method RunCore(raw: LsCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
-    modifies io.dirHandlesRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
+    modifies io.directoryStateRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
     ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
     hide PreparedSpec;

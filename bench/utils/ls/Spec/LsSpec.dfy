@@ -527,11 +527,11 @@ Written by Richard M. Stallman and David MacKenzie.
 
   // ---- One name
 
-  // What the run looks at. Each open starts from the handles at the start, because ls closes a directory
-  // before it reads the next one.
+  // What the run looks at. `start` is the working directory, with or without a name, and the directories
+  // that are open at the start.
   datatype Context = Context(
     ghost fs: FileSystem, ghost statuses: StatusTimeObservations, ghost failures: NativeFailureRequest -> int,
-    ghost handles: map<int, DirHandleState>)
+    ghost directories: DirectoryObservations, ghost start: CwdContext)
 
   datatype Look =
     | Unasked                                               // no status call: the name and its type suffice
@@ -543,13 +543,29 @@ Written by Richard M. Stallman and David MacKenzie.
   // A name as a directory gives it.
   datatype Item = Item(name: string, kind: DirectoryEntryKind)
 
-  // The answer of some status call on the file system of the run.
+  // A state of the run while ls holds no directory open: that of the start, except that the directories
+  // that ls has opened may stay known.
+  ghost predicate During(context: Context, state: CwdContext)
+  {
+    C.Extends(context.start.topology, state.topology) &&
+    state == context.start.(topology := state.topology, ordinal := state.ordinal)
+  }
+
+  // The answer of some status call of the run. A relative path starts at the working directory.
   ghost predicate StatusOf(context: Context, path: Path, follow: bool, answer: IOResult<FileStatus>)
   {
-    exists ordinal: nat, next: nat ::
-      C.GetFileStatusSpec(
-        context.statuses, context.failures, ordinal, next, context.fs, path, follow, answer.Ok?,
+    exists state: CwdContext, ordinal: nat, next: nat ::
+      During(context, state) &&
+      C.GetFileStatusAtCwdSpec(
+        context.statuses, context.failures, ordinal, next, context.fs, state, path, follow, answer.Ok?,
         C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer))
+  }
+
+  // The answer of some readlink call of the run.
+  ghost predicate LinkOf(context: Context, path: Path, link: IOResult<Path>)
+  {
+    exists state: CwdContext ::
+      During(context, state) && C.ReadLinkAtCwdSpec(context.fs, state, context.failures, path, link)
   }
 
   // The status of an operand. By default ls follows a link only if it names a directory, and keeps an error
@@ -592,7 +608,7 @@ Written by Richard M. Stallman and David MacKenzie.
     case Ok(status) =>
       if settings.long && status.kind == SymlinkKind then
         exists link: IOResult<Path> ::
-          C.ReadLinkSpec(context.fs, context.failures, path, link) &&
+          LinkOf(context, path, link) &&
           if link.Ok? then entry.look == Stated(status, CliTypes.Some(link.v)) && diags == []
           else
             entry.look == Stated(status, CliTypes.None) &&
@@ -946,25 +962,45 @@ Written by Richard M. Stallman and David MacKenzie.
     Tree([Block(CliTypes.None, [Diag(diagnostic)])], worst, [])
   }
 
-  // One read of the open directory `handle` that gave `item` and left the handles `after`.
-  ghost predicate Gave(
-    context: Context, handle: int, before: map<int, DirHandleState>, item: Item, after: map<int, DirHandleState>)
+  // The open of the directory `path`. On success `handle` is open in the state `held`.
+  ghost predicate Opened(
+    context: Context, path: Path, dots: bool, held: CwdContext, ok: bool, handle: int, err: int)
   {
-    C.ReadDirSpec(context.fs, before, context.failures, after, handle, true, item.name, item.kind, 0)
+    exists state: CwdContext ::
+      During(context, state) &&
+      C.OpenDirAtCwdSpec(context.fs, state, context.failures, held, path, dots, ok, handle, err)
   }
 
-  // The names that reading an open directory gives until it ends or fails, and the close that follows.
-  ghost predicate Reading(
-    context: Context, handle: int, first: map<int, DirHandleState>, items: seq<Item>, readError: int,
-    closeError: int)
+  // One readdir or closedir of the open directory `handle`.
+  ghost predicate Step(
+    context: Context, operation: DirectoryOperation, handle: int, before: CwdContext, response: DirectoryResponse,
+    after: CwdContext)
   {
-    exists states: seq<map<int, DirHandleState>> ::
-      |states| == |items| + 1 && states[0] == first &&
+    exists cursor: nat ::
+      C.ContextOperationSpec(
+        context.fs, before, context.directories, operation, handle, 0, "", cursor, cursor, response, after)
+  }
+
+  // One read of the open directory `handle` that gave `item`.
+  ghost predicate Gave(context: Context, handle: int, before: CwdContext, item: Item, after: CwdContext)
+  {
+    exists response: DirectoryResponse ::
+      Step(context, DirectoryReadNext, handle, before, response, after) &&
+      response.err == 0 && response.read.DirectoryItem? && item == Item(response.read.name, response.read.kind)
+  }
+
+  // The names that reading the directory held open in `held` gives until it ends or fails, and the close that
+  // follows. Only the count of calls may have moved since the open.
+  ghost predicate Reading(
+    context: Context, handle: int, held: CwdContext, items: seq<Item>, readError: int, closeError: int)
+  {
+    exists states: seq<CwdContext> ::
+      |states| == |items| + 1 && states[0] == held.(ordinal := states[0].ordinal) &&
       (forall k | 0 <= k < |items| :: Gave(context, handle, states[k], items[k], states[k + 1])) &&
-      exists last: map<int, DirHandleState>, closed: map<int, DirHandleState>, ok: bool ::
-        C.ReadDirSpec(context.fs, states[|items|], context.failures, last, handle, false, "", UnknownDirentKind,
-                      readError) &&
-        C.CloseDirSpec(last, context.failures, closed, handle, ok, closeError)
+      exists final: DirectoryResponse, last: CwdContext, answer: DirectoryResponse, closed: CwdContext ::
+        Step(context, DirectoryReadNext, handle, states[|items|], final, last) && readError == final.err &&
+        (final.err == 0 ==> final.read == DirectoryEnd) &&
+        Step(context, DirectoryClose, handle, last, answer, closed) && closeError == answer.err
   }
 
   ghost function Trouble(path: Path, readError: int, closeError: int): seq<Part>
@@ -974,12 +1010,11 @@ Written by Richard M. Stallman and David MacKenzie.
   }
 
   // The status of the open directory, by which -R knows the directories above it.
-  ghost predicate HandleStatus(
-    context: Context, first: map<int, DirHandleState>, handle: int, answer: IOResult<FileStatus>)
+  ghost predicate HandleStatus(context: Context, held: CwdContext, handle: int, answer: IOResult<FileStatus>)
   {
     exists ordinal: nat, next: nat ::
-      C.GetOpenDirectoryStatusSpec(
-        context.statuses, context.failures, ordinal, next, context.fs, first, handle, answer.Ok?,
+      C.GetOpenDirectoryCapabilityStatusSpec(
+        context.statuses, context.failures, ordinal, next, context.fs, held, handle, answer.Ok?,
         C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer))
   }
 
@@ -1004,33 +1039,33 @@ Written by Richard M. Stallman and David MacKenzie.
   {
     var serious := if operand then 2 else 1;
     var dots := settings.hidden == ShowAll;
-    exists ok: bool, handle: int, err: int, first: map<int, DirHandleState>
-      {:trigger C.OpenDirSpec(context.fs, context.handles, context.failures, first, path, dots, ok, handle, err)} ::
-      C.OpenDirSpec(context.fs, context.handles, context.failures, first, path, dots, ok, handle, err) &&
+    exists held: CwdContext, ok: bool, handle: int, err: int
+      {:trigger Opened(context, path, dots, held, ok, handle, err)} ::
+      Opened(context, path, dots, held, ok, handle, err) &&
       if !ok then tree == Stopped(CannotText("cannot open directory", path, err), serious)
-      else if !settings.recursive then Entered(context, settings, path, operand, ancestors, handle, first, tree)
+      else if !settings.recursive then Entered(context, settings, path, operand, ancestors, handle, held, tree)
       else
         exists answer: IOResult<FileStatus> ::
-          HandleStatus(context, first, handle, answer) &&
+          HandleStatus(context, held, handle, answer) &&
           if answer.Err? then
             tree == Stopped(CannotText("cannot determine device and inode of", path, C.ResultErrno(answer)), serious)
           else if answer.v.hostKey in ancestors then
             tree == Stopped(Utf8.Encode("ls: ") + Quote.SpecQuoteFBytes(Utf8.Encode(path)) +
                             Utf8.Encode(": not listing already-listed directory\n"), 2)
           else
-            Entered(context, settings, path, operand, ancestors + {answer.v.hostKey}, handle, first, tree)
+            Entered(context, settings, path, operand, ancestors + {answer.v.hostKey}, handle, held, tree)
   }
 
   // The listing of an open directory: the errors of its names in the order of the reads, then those of the
   // directory, the total and one line for each name, and with -R its subdirectories in the order of the lines.
   ghost predicate Entered(
     context: Context, settings: Settings, path: Path, operand: bool, ancestors: set<HostInodeKey>, handle: int,
-    first: map<int, DirHandleState>, tree: Tree)
+    held: CwdContext, tree: Tree)
     decreases tree, 0
   {
     exists items: seq<Item>, readError: int, closeError: int, entries: seq<Entry>, diags: seq<seq<Part>>,
       shown: seq<Entry>, lines: seq<Part> ::
-      Reading(context, handle, first, items, readError, closeError) &&
+      Reading(context, handle, held, items, readError, closeError) &&
       var kept := Kept(settings.hidden, items);
       |entries| == |kept| && |diags| == |kept| &&
       (forall i | 0 <= i < |kept| :: Member(context, settings, path, kept[i], entries[i], diags[i])) &&
@@ -1141,7 +1176,8 @@ Written by Richard M. Stallman and David MacKenzie.
       case ModeUsageError(error) =>
         report == Rejected(CliText.OptionErrorText("ls", error) + CliText.TryHelpText("ls"), 2)
       case ModeRun =>
-        Run(Context(old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()), old(io.dirHandles())),
+        Run(Context(old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()),
+                    old(io.directoryObservations()), old(io.cwdContext())),
             raw, old(io.env()), old(io.now()), report)
   }
 

@@ -138,7 +138,9 @@ sorts them and lists those that are not directories; `ListDirectory` then opens 
 directory, reads its names to the end, asks for a status where the display or the
 order needs one, sorts, and renders. With `-R` it lists the subdirectories in the same
 way and keeps the identities of the directories above, so that a cycle is reported
-and the recursion ends.
+and the recursion ends. Names are resolved by the calls that start at the working
+directory itself (`GetFileStatusAtCwd`, `OpenDirAtCwd`, `ReadLinkAtCwd`), so `ls`
+also works in a removed one.
 
 ### Proof idea
 
@@ -146,11 +148,12 @@ and the recursion ends.
 report of its listing: the names that the reads gave, one status answer for each
 name that needs one, an order of these entries, and one write for each line.
 `Listing` does the same for the operands, and `Child` connects a directory to the
-listings below it. The answers of status calls and reads are those of the IO
-contracts, so the relation does not count calls.
-[LsProof](../bench/utils/ls/Proof/LsProof.dfy) shows that the order of entries is a
-strict order, which makes the merge sort of the Core correct, and that a SIZE has one
-reading. [LsCalendar](../bench/utils/ls/Proof/LsCalendar.dfy) turns seconds into the
+listings below it. The answers of the calls are those of the IO contracts for the
+live directory calls, made from a state that differs from the one at the start only
+in what opening directories has added, so the relation does not count calls.
+[LsProof](../bench/utils/ls/Proof/LsProof.dfy) shows that opening, reading and closing
+one directory keeps that state, that the order of entries is a strict order, which
+makes the merge sort of the Core correct, and that a SIZE has one reading. [LsCalendar](../bench/utils/ls/Proof/LsCalendar.dfy) turns seconds into the
 calendar date that [LsTime](../bench/utils/ls/Spec/LsTime.dfy) states.
 
 ## mkdir
