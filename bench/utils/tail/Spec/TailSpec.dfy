@@ -1,32 +1,24 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "TailSchema.dfy"
-include "TailRecordSpec.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module TailSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import TailSchema
-  import TailRecordSpec
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened TailSchema
 
-  datatype InputObservation = InputObservation(
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-    stdoutFragment: BenchWorld.Bytes,
-    stderrFragment: BenchWorld.Bytes,
-    failed: bool,
-    hasHeader: bool
-  )
-
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: tail [OPTION]... [FILE]...\n"
     + "Print the last 10 lines of each FILE to standard output.\n"
@@ -95,7 +87,7 @@ module TailSpec {
     + "or available locally via: info '(coreutils) tail invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "tail (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -107,527 +99,360 @@ module TailSpec {
     + "and Jim Meyering.\n"
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  const OnWriteError := OutputFailure("tail: write error", 1, AtExit)
+
+  // The largest count, INTMAX_MAX. GNU reads every larger number as this one.
+  const MaxCount: nat := 9223372036854775807
+
+  predicate IsDigit(ch: char)
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    '0' <= ch <= '9'
   }
 
-  opaque function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  // The number of digits at the start of `text`.
+  ghost function DigitCount(text: string): (count: nat)
+    ensures count <= |text| && (count < |text| ==> !IsDigit(text[count]))
+    ensures forall i | 0 <= i < count :: IsDigit(text[i])
   {
-    ErrorPrefix(err) + SE.SpecQuoteAfBytes(Utf8.Encode(path)) + ErrorInfix(err) +
-    Utf8.Encode(ErrnoText(err)) + DiagnosticSuffix()
+    if text == "" || !IsDigit(text[0]) then 0 else 1 + DigitCount(text[1..])
   }
 
-
-  function InvalidCountMessage(unit: TailSchema.CountUnit, value: string): BenchWorld.Bytes
+  ghost function DigitsValue(digits: string): nat
+    requires forall i | 0 <= i < |digits| :: IsDigit(digits[i])
   {
-    var displayValue := if |value| > 0 && value[0] == '-' then value[1..] else value;
-    Utf8.Encode(InvalidCountPrefix(unit)) + SE.SpecLocaleQuoteBytes(Utf8.Encode(displayValue)) + DiagnosticSuffix()
-  }
-
-
-  function StandardInputName(): string
-  {
-    "standard input"
-  }
-
-  function HeaderText(name: string): BenchWorld.Bytes
-  {
-    HeaderPrefix() + Utf8.Encode(name) + HeaderSuffix()
-  }
-
-
-  function InputsFromOperands(operands: seq<string>): seq<TailSchema.Input>
-    decreases |operands|
-  {
-    if |operands| == 0 then
-      []
+    if digits == "" then 0
     else
-      [(if operands[0] == "-" then TailSchema.Stdin(StandardInputName()) else TailSchema.File(operands[0]))] +
-      InputsFromOperands(operands[1..])
+      assert IsDigit(digits[|digits| - 1]);
+      DigitsValue(digits[..|digits| - 1]) * 10 + (digits[|digits| - 1] as int - '0' as int)
   }
 
-  function HelpBeforeOther(raw: TailSchema.TailCmdRaw): bool
+  // GNU takes white space and then a sign before the digits of a count.
+  predicate IsSpace(ch: char)
   {
-    raw.seenHelp &&
-    (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) &&
-    (raw.invalidCountTokenIndex == -1 || raw.helpTokenIndex <= raw.invalidCountTokenIndex)
+    ch == ' ' || '\t' <= ch <= '\r'
   }
 
-  function VersionBeforeInvalid(raw: TailSchema.TailCmdRaw): bool
+  ghost function SkipSpace(text: string): string
   {
-    raw.seenVersion &&
-    (raw.invalidCountTokenIndex == -1 || raw.versionTokenIndex <= raw.invalidCountTokenIndex)
+    if text != "" && IsSpace(text[0]) then SkipSpace(text[1..]) else text
   }
 
-  function Command(raw: TailSchema.TailCmdRaw): TailSchema.TailCmd
+  // A multiplier is "b" for 512, or a letter for a power of 1024 (also with "iB"), or of 1000 with "B" or "D".
+  predicate IsSuffix(suffix: string)
   {
-    var mode :=
-      if HelpBeforeOther(raw) then
-        TailSchema.ModeHelp
-      else if VersionBeforeInvalid(raw) then
-        TailSchema.ModeVersion
-      else if raw.invalidCountTokenIndex != -1 then
-        TailSchema.ModeInvalidCount
+    suffix == "" || suffix == "b" ||
+    (suffix != "" && suffix[0] in "kKmMGTPEZYRQ" && suffix[1..] in ["", "iB", "B", "D"])
+  }
+
+  function Exponent(letter: char): nat
+  {
+    match letter
+    case 'k' => 1 case 'K' => 1 case 'm' => 2 case 'M' => 2 case 'G' => 3 case 'T' => 4 case 'P' => 5
+    case 'E' => 6 case 'Z' => 7 case 'Y' => 8 case 'R' => 9 case 'Q' => 10 case _ => 0
+  }
+
+  function Power(base: nat, exponent: nat): nat
+  {
+    if exponent == 0 then 1 else base * Power(base, exponent - 1)
+  }
+
+  function Multiplier(suffix: string): nat
+    requires IsSuffix(suffix)
+  {
+    if suffix == "" then 1
+    else if suffix == "b" then 512
+    else Power(if suffix[1..] in ["B", "D"] then 1000 else 1024, Exponent(suffix[0]))
+  }
+
+  function Clamp(count: nat): nat
+  {
+    if count <= MaxCount then count else MaxCount
+  }
+
+  // What GNU makes of the text of a count: a number, or one of its two diagnostics.
+  datatype Count = Amount(value: nat) | NotANumber | BelowZero
+
+  // A count is digits and a multiplier. A multiplier without digits counts once, but then nothing may stand
+  // before it. A negative number other than -0 is out of range.
+  ghost function CountValue(text: string): Count
+  {
+    var signed := SkipSpace(text);
+    var rest := if signed != "" && signed[0] in "+-" then signed[1..] else signed;
+    var digits := DigitCount(rest);
+    if digits > 0 then
+      if !IsSuffix(rest[digits..]) then NotANumber
+      else if signed[0] == '-' && DigitsValue(rest[..digits]) > 0 then BelowZero
+      else Amount(Clamp(DigitsValue(rest[..digits]) * Multiplier(rest[digits..])))
+    else if text != "" && IsSuffix(text) then Amount(Clamp(Multiplier(text)))
+    else NotANumber
+  }
+
+  // A first "-" of a value is dropped; "-n -5" asks for the same as "-n 5". A first "+" stays.
+  function CountBody(text: string): string
+  {
+    if text != "" && text[0] == '-' then text[1..] else text
+  }
+
+  ghost predicate Refused(count: CountArg)
+  {
+    !CountValue(CountBody(count.text)).Amount?
+  }
+
+  // GNU reads the counts in order and ends at the first one that it refuses.
+  ghost predicate Refuses(counts: seq<CountArg>)
+  {
+    exists i | 0 <= i < |counts| :: Refused(counts[i])
+  }
+
+  ghost predicate FirstRefused(counts: seq<CountArg>, i: nat)
+  {
+    i < |counts| && Refused(counts[i]) && forall j: nat | j < i :: !Refused(counts[j])
+  }
+
+  ghost function BadCountText(count: CountArg): Bytes
+  {
+    "tail: invalid number of " + (if count.unit.CountLines? then "lines" else "bytes") + ": " +
+    StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(CountBody(count.text))) +
+    (if CountValue(CountBody(count.text)).BelowZero? then ": Value too large for defined data type" else "") + "\n"
+  }
+
+  // With `fromStart` the first `count` lines or bytes are left out; otherwise the last `count` are printed.
+  datatype Selection = Selection(unit: CountUnit, fromStart: bool, count: nat)
+
+  // A "+" before any count, or an old form with "+", counts from the start for the whole run.
+  predicate FromStart(raw: TailCmdRaw)
+  {
+    (raw.oldForm != "" && raw.oldForm[0] == '+') ||
+    exists i | 0 <= i < |raw.counts| :: raw.counts[i].text != "" && raw.counts[i].text[0] == '+'
+  }
+
+  // The number of an old form, 10 without digits; b counts blocks of 512 bytes.
+  ghost function OldNumber(form: string): nat
+    requires form != ""
+  {
+    var digits := DigitCount(form[1..]);
+    var number := if digits == 0 then 10 else Clamp(DigitsValue(form[1..][..digits]));
+    if form[|form| - 1] == 'b' then Clamp(number * 512) else number
+  }
+
+  function OldUnit(form: string): CountUnit
+  {
+    if form != "" && form[|form| - 1] in "bc" then CountBytes else CountLines
+  }
+
+  // The last -c or -n counts. Without one the old form counts, and without that the last 10 lines are printed.
+  // "+NUM" starts with line or byte NUM, so it leaves out one less.
+  ghost function SelectionOf(raw: TailCmdRaw): Selection
+    requires !Refuses(raw.counts)
+  {
+    var unit := if raw.counts != [] then raw.counts[|raw.counts| - 1].unit else OldUnit(raw.oldForm);
+    var number :=
+      if raw.counts != [] then
+        var last := raw.counts[|raw.counts| - 1];
+        assert !Refused(last);
+        CountValue(CountBody(last.text)).value
+      else if raw.oldForm != "" then OldNumber(raw.oldForm)
+      else 10;
+    var fromStart := FromStart(raw);
+    Selection(unit, fromStart, if fromStart && 0 < number < MaxCount then number - 1 else number)
+  }
+
+  // GNU opens nothing if nothing can be printed.
+  predicate PrintsNothing(selection: Selection)
+  {
+    selection.count == (if selection.fromStart then MaxCount else 0)
+  }
+
+  function Delimiter(raw: TailCmdRaw): RawByte
+  {
+    if raw.zeroTerminated then '\0' else '\n'
+  }
+
+  // `records` are the records of `data`: each ends with the delimiter, except that the last one may lack it.
+  ghost predicate RecordsOf(data: Bytes, delimiter: RawByte, records: seq<Bytes>)
+  {
+    Concat(records) == data &&
+    forall i | 0 <= i < |records| ::
+      records[i] != [] && delimiter !in records[i][..|records[i]| - 1] &&
+      (i + 1 < |records| ==> records[i][|records[i]| - 1] == delimiter)
+  }
+
+  // How many of `total` lines or bytes are left out at the start.
+  function Skipped(selection: Selection, total: nat): (skipped: nat)
+    ensures skipped <= total
+  {
+    if selection.fromStart then (if selection.count <= total then selection.count else total)
+    else if total <= selection.count then 0 else total - selection.count
+  }
+
+  // `output` is what the selection keeps of `data`.
+  ghost predicate Selected(selection: Selection, delimiter: RawByte, data: Bytes, output: Bytes)
+  {
+    match selection.unit
+    case CountBytes =>
+      var skipped := Skipped(selection, |data|);
+      output == data[skipped..]
+    case CountLines =>
+      exists records: seq<Bytes> ::
+        RecordsOf(data, delimiter, records) && output == Concat(records[(Skipped(selection, |records|))..])
+  }
+
+  // What one operand gives: the result of its read, or the failure of fstat on standard input.
+  datatype Outcome = Taken(result: IOResult<Bytes>) | NoStatus(error: IOError)
+
+  // Every file is read. For standard input GNU asks for the status first, which fails if it is closed.
+  ghost predicate InputTaken(
+    fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, stdinFile: IOResult<StandardFile>,
+    input: Input, before: InputState, after: InputState, outcome: Outcome
+  )
+  {
+    if input.Stdin? && stdinFile.Err? then outcome == NoStatus(stdinFile.e) && after == before
+    else outcome.Taken? && InputRead(input, fs, streams, before, after, outcome.result)
+  }
+
+  // outcomes[i] is what inputs[i] gave, in this order.
+  ghost predicate InputsTaken(
+    fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, stdinFile: IOResult<StandardFile>,
+    inputs: seq<Input>, before: InputState, after: InputState, outcomes: seq<Outcome>
+  )
+  {
+    |outcomes| == |inputs| &&
+    exists states: seq<InputState> ::
+      |states| == |inputs| + 1 && states[0] == before && states[|inputs|] == after &&
+      forall i: nat | i < |inputs| ::
+        InputTaken(fs, streams, stdinFile, inputs[i], states[i], states[i + 1], outcomes[i])
+  }
+
+  // A file that cannot be opened gets no header.
+  predicate Opened(outcome: Outcome)
+  {
+    !(outcome.Taken? && outcome.result.Err? && C.ReadResultStage(outcome.result) == OpenFailed)
+  }
+
+  predicate Failed(outcome: Outcome)
+  {
+    outcome.NoStatus? || outcome.result.Err?
+  }
+
+  // The read failed, not the open or the close.
+  predicate ReadBroke(outcome: Outcome)
+  {
+    outcome.Taken? && outcome.result.Err? && C.ReadResultStage(outcome.result) !in {OpenFailed, CloseFailed}
+  }
+
+  // GNU ends the run at a read that fails while it copies the rest of an input: always when it counts bytes, and
+  // with lines from the start once the lines to leave out are read. It does so for a directory on ext4 and
+  // overlayfs.
+  predicate EndsRun(selection: Selection, delimiter: RawByte, outcome: Outcome)
+  {
+    ReadBroke(outcome) &&
+    (selection.unit.CountBytes? ||
+     (selection.fromStart && multiset(C.ReadResultData(outcome.result))[delimiter] >= selection.count))
+  }
+
+  // The data from which the printed part is selected. After a failed read GNU prints nothing from the end.
+  function DataOf(selection: Selection, outcome: Outcome): Bytes
+  {
+    if outcome.NoStatus? || (ReadBroke(outcome) && !selection.fromStart) then []
+    else C.ReadResultData(outcome.result)
+  }
+
+  // The header of an operand. All but the first one start a new paragraph.
+  function HeaderText(input: Input, first: bool): Bytes
+  {
+    (if first then "" else "\n") + "==> " +
+    Utf8.Encode(if input.Stdin? then "standard input" else input.path) + " <==\n"
+  }
+
+  ghost function Diagnostic(input: Input, outcome: Outcome): Bytes
+  {
+    match outcome
+    case NoStatus(error) => "tail: cannot fstat 'standard input': " + Utf8.Encode(ErrorReason(error)) + "\n"
+    case Taken(result) =>
+      if result.Ok? then []
       else
-        TailSchema.ModeRun;
-    var inputs := InputsFromOperands(raw.operands);
-    var runInputs :=
-      if mode == TailSchema.ModeRun && |inputs| == 0
-      then [TailSchema.Stdin(StandardInputName())]
-      else inputs;
-    TailSchema.TailCmd(
-      mode,
-      raw.selection,
-      raw.headerMode,
-      raw.zeroTerminated,
-      raw.invalidCountUnit,
-      raw.invalidCountValue,
-      runInputs
-    )
+        var name := if input.Stdin? then "'standard input'"
+                    else StringEscaping.SpecQuoteAfBytes(Utf8.Encode(input.path));
+        var reason := Utf8.Encode(ErrorReason(result.e)) + "\n";
+        if input.Stdin? || C.IOErrorIsReadFailure(result.e) then "tail: error reading " + name + ": " + reason
+        else "tail: cannot open " + name + " for reading: " + reason
   }
 
-  function IsStdinInput(input: TailSchema.Input): bool
-  {
-    match input
-    case Stdin(_) => true
-    case File(_) => false
-  }
-
-  function InputName(input: TailSchema.Input): string
-  {
-    match input
-    case Stdin(displayName) => displayName
-    case File(path) => path
-  }
-
-  ghost predicate ReadResultRelation(
-    cmd: TailSchema.TailCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    i: nat,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
+  // The two writes for operand `i`: its header and what is selected of its data, then its diagnostic.
+  ghost predicate InputWrite(
+    selection: Selection, delimiter: RawByte, headers: bool, inputs: seq<Input>, outcomes: seq<Outcome>, i: nat,
+    write: seq<Part>
   )
-    requires i < |cmd.inputs|
+    requires i < |outcomes| <= |inputs|
   {
-    match cmd.inputs[i]
-    case Stdin(_) =>
-      result == IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-    case File(path) => result == IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
+    exists selected: Bytes ::
+      Selected(selection, delimiter, DataOf(selection, outcomes[i]), selected) &&
+      write ==
+      [Out((if headers && Opened(outcomes[i]) then
+              HeaderText(inputs[i], forall j: nat | j < i :: !Opened(outcomes[j]))
+            else []) + selected),
+       Diag(Diagnostic(inputs[i], outcomes[i]))]
   }
 
-  ghost predicate DropFirstBytesRelation(
-    data: BenchWorld.Bytes,
-    count: nat,
-    out: BenchWorld.Bytes
+  // GNU closes standard input at the end if it was an operand. That fails if the descriptor was never open.
+  ghost function ClosingWrites(inputs: seq<Input>, stdinFile: IOResult<StandardFile>): seq<Part>
+  {
+    if Stdin in inputs && stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF
+    then [Diag("tail: -: " + Utf8.Encode(C.CLocaleErrnoTextResult(Errnos.EBADF)) + "\n")]
+    else []
+  }
+
+  // The report of a run that took `outcomes` from the first inputs and that ends with the writes `closing`.
+  ghost predicate RunReport(
+    selection: Selection, delimiter: RawByte, headers: bool, inputs: seq<Input>, outcomes: seq<Outcome>,
+    closing: seq<Part>, report: Report
   )
+    requires |outcomes| <= |inputs|
   {
-    out == data[(if count < |data| then count else |data|)..]
+    exists writes: seq<seq<Part>> ::
+      |writes| == |outcomes| &&
+      (forall i: nat | i < |outcomes| ::
+         InputWrite(selection, delimiter, headers, inputs, outcomes, i, writes[i])) &&
+      report == Report(Concat(writes) + closing,
+                       if closing != [] || exists i: nat | i < |outcomes| :: Failed(outcomes[i]) then 1 else 0)
   }
 
-  ghost predicate TakeLastBytesRelation(
-    data: BenchWorld.Bytes,
-    count: nat,
-    out: BenchWorld.Bytes
-  )
-  {
-    out == data[(if |data| <= count then 0 else |data| - count)..]
-  }
-
-  // Deferred GNU behavior: follow mode, PID waiting, retry, inotify,
-  // overflow-sensitive suffix families beyond the finite exa-scale model, and
-  // huge sparse/device cases are outside this benchmark slice.  The World
-  // relation models finite decoded byte/record counts supplied by TailSchema,
-  // including GNU-compatible leading obsolete count tokens.
-  ghost predicate RenderDataRelation(
-    cmd: TailSchema.TailCmd,
-    data: BenchWorld.Bytes,
-    out: BenchWorld.Bytes
-  )
-  {
-    if cmd.selection.unit == TailSchema.CountBytes then
-      if cmd.selection.fromStart then
-        DropFirstBytesRelation(
-          data,
-          if cmd.selection.amount == 0 then 0 else cmd.selection.amount - 1,
-          out
-        )
-      else
-        TakeLastBytesRelation(data, cmd.selection.amount, out)
-    else
-      var delimiter := TailRecordSpec.RecordDelimiter(cmd.zeroTerminated);
-      if cmd.selection.fromStart then
-        TailRecordSpec.DropFirstRecordsRelation(
-          data,
-          if cmd.selection.amount == 0 then 0 else cmd.selection.amount - 1,
-          delimiter,
-          out
-        )
-      else
-        TailRecordSpec.TakeLastRecordsRelation(
-          data,
-          cmd.selection.amount,
-          delimiter,
-          out
-        )
-  }
-
-  function ShouldPrintHeaders(cmd: TailSchema.TailCmd): bool
-  {
-    cmd.headerMode == TailSchema.HeadersAlways ||
-    (cmd.headerMode == TailSchema.HeadersMultiple && |cmd.inputs| > 1)
-  }
-
-  function SuppressZeroTrailingSelection(cmd: TailSchema.TailCmd): bool
-  {
-    !cmd.selection.fromStart && cmd.selection.amount == 0
-  }
-
-  function HeaderForInput(cmd: TailSchema.TailCmd, input: TailSchema.Input, printedHeaders: int): BenchWorld.Bytes
-  {
-    if ShouldPrintHeaders(cmd) then
-      (if printedHeaders == 0 then [] else ['\n']) +
-      HeaderText(InputName(input))
-    else
-      []
-  }
-
-  function ResultHasHeader(cmd: TailSchema.TailCmd, result: BenchWorld.IOResult<BenchWorld.Bytes>): bool
-  {
-    match result
-    case Ok(_) => !SuppressZeroTrailingSelection(cmd)
-    case Err(err) => IOContract.IOErrorIsDirectory(err) || ((err.StreamFailure? || (err.ReadFailure? && err.readStage == BenchWorld.CloseFailed)) && !SuppressZeroTrailingSelection(cmd))
-  }
-
-  ghost predicate OutputFragmentRelation(
-    cmd: TailSchema.TailCmd,
-    input: TailSchema.Input,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                printedHeaders: nat,
-                                fragment: BenchWorld.Bytes
-  )
-  {
-    match result
-    case Ok(data) =>
-      if SuppressZeroTrailingSelection(cmd) then
-        fragment == []
-      else
-        exists rendered: BenchWorld.Bytes ::
-          RenderDataRelation(cmd, data, rendered) &&
-          fragment == HeaderForInput(cmd, input, printedHeaders) + rendered
-    case Err(err) =>
-      if (err.StreamFailure? || (err.ReadFailure? && err.readStage == BenchWorld.CloseFailed)) && !SuppressZeroTrailingSelection(cmd) then
-        exists rendered: BenchWorld.Bytes ::
-          RenderDataRelation(cmd, err.partial, rendered) &&
-          fragment == HeaderForInput(cmd, input, printedHeaders) + rendered
-      else
-        fragment == (if IOContract.IOErrorIsDirectory(err)
-                     then HeaderForInput(cmd, input, printedHeaders)
-                     else [])
-  }
-
-  function ErrorPiece(input: TailSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): BenchWorld.Bytes
-  {
-    match input
-    case Stdin(_) => if result.Err? then StdinReadErrorMessage(result.e) else []
-    case File(path) =>
-      match result
-      case Ok(_) => []
-      case Err(err) => ErrorMessage(path, err)
-  }
-
-  function HadErrorPiece(input: TailSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): bool
-  {
-    match input
-    case Stdin(_) => result.Err?
-    case File(_) =>
-      match result
-      case Ok(_) => false
-      case Err(_) => true
-  }
-
-  function StdinReadErrorMessage(error: BenchWorld.IOError): BenchWorld.Bytes
-  {
-    StdinReadErrorPrefix() + Utf8.Encode(ErrnoText(error)) + DiagnosticSuffix()
-  }
-
-
-  ghost predicate StdinTraceRelation(
-    cmd: TailSchema.TailCmd, before: BenchWorld.Bytes, after: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    states: seq<BenchWorld.Bytes>
-  )
-  {
-    |states| == |cmd.inputs| + 1 && states[0] == before && states[|cmd.inputs|] == after &&
-    forall i: nat | i < |cmd.inputs| ::
-      states[i + 1] == (if cmd.inputs[i].Stdin? then
-                          IOContract.ObservedReadStdinRemainingFields(states[i], observations) else states[i])
-  }
-
-  ghost predicate InputObservationRelation(
-    cmd: TailSchema.TailCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    i: nat,
-    observation: InputObservation,
-    priorHeaderCount: nat,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires i < |cmd.inputs|
-  {
-    ReadResultRelation(cmd, preFs, preStdin, i, observation.result, preStreams) &&
-    OutputFragmentRelation(
-      cmd,
-      cmd.inputs[i],
-      observation.result,
-      priorHeaderCount,
-      observation.stdoutFragment
-    ) &&
-    observation.stderrFragment == ErrorPiece(cmd.inputs[i], observation.result) &&
-    observation.failed == HadErrorPiece(cmd.inputs[i], observation.result) &&
-    observation.hasHeader == ResultHasHeader(cmd, observation.result)
-  }
-
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
-  {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i: nat {:trigger cuts[i], cuts[i + 1]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1] <= |combined| &&
-      cuts[i + 1] == cuts[i] + |fragments[i]| &&
-      combined[cuts[i]..cuts[i + 1]] == fragments[i]
-  }
-
-  ghost function ObservationStdoutFragments(
-    observations: seq<InputObservation>
-  ): seq<BenchWorld.Bytes>
-  {
-    seq(
-    |observations|,
-    i requires 0 <= i < |observations| => observations[i].stdoutFragment
-      )
-  }
-
-  ghost function ObservationStderrFragments(
-    observations: seq<InputObservation>
-  ): seq<BenchWorld.Bytes>
-  {
-    seq(
-    |observations|,
-    i requires 0 <= i < |observations| => observations[i].stderrFragment
-      )
-  }
-
-  ghost predicate InputTraceWitnessRelation(
-    cmd: TailSchema.TailCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    postStdin: BenchWorld.Bytes,
-    stdoutPart: BenchWorld.Bytes,
-    stderrPart: BenchWorld.Bytes,
-    hadError: bool,
-    observations: seq<InputObservation>,
-    headerCounts: seq<nat>,
-    stdoutCuts: seq<nat>,
-    stderrCuts: seq<nat>,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    exists stdinStates: seq<BenchWorld.Bytes> ::
-      StdinTraceRelation(cmd, preStdin, postStdin, preStreams, stdinStates) &&
-      |observations| == |cmd.inputs| &&
-      |headerCounts| == |observations| + 1 &&
-      headerCounts[0] == 0 &&
-      (forall i: nat {:trigger headerCounts[i], headerCounts[i + 1]} |
-         i < |observations| ::
-         headerCounts[i + 1] ==
-         headerCounts[i] + (if observations[i].hasHeader then 1 else 0)) &&
-      (forall i: nat {:trigger observations[i]} | i < |observations| ::
-         InputObservationRelation(
-           cmd,
-           preFs,
-           stdinStates[i],
-           i,
-           observations[i],
-           headerCounts[i],
-           preStreams
-         )) &&
-      FragmentsConcatenate(
-        ObservationStdoutFragments(observations),
-        stdoutPart,
-        stdoutCuts
-      ) &&
-      FragmentsConcatenate(
-        ObservationStderrFragments(observations),
-        stderrPart,
-        stderrCuts
-      ) &&
-      hadError == (exists i: nat :: i < |observations| && observations[i].failed)
-  }
-
-  ghost predicate InputTraceRelation(
-    cmd: TailSchema.TailCmd,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    postStdin: BenchWorld.Bytes,
-    stdoutPart: BenchWorld.Bytes,
-    stderrPart: BenchWorld.Bytes,
-    hadError: bool,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-  {
-    exists observations: seq<InputObservation>,
-      headerCounts: seq<nat>,
-      stdoutCuts: seq<nat>,
-      stderrCuts: seq<nat> ::
-      InputTraceWitnessRelation(
-        cmd,
-        preFs,
-        preStdin,
-        postStdin,
-        stdoutPart,
-        stderrPart,
-        hadError,
-        observations,
-        headerCounts,
-        stdoutCuts,
-        stderrCuts,
-        preStreams
-      )
-  }
-
-  twostate predicate PreparedSpec(raw: TailSchema.TailCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  // A bad count decides first, then a digit among the options, --help or --version.
+  twostate predicate PreparedSpec(raw: TailCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    var cmd := Command(raw);
-    if cmd.mode == TailSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + HelpText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == TailSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + VersionText() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == TailSchema.ModeInvalidCount then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + InvalidCountMessage(cmd.invalidCountUnit, cmd.invalidCountValue) &&
-      exit == 1
-    else if SuppressZeroTrailingSelection(cmd) then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
+    if Refuses(raw.counts) then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      exists i: nat :: FirstRefused(raw.counts, i) && report == Rejected(BadCountText(raw.counts[i]), 1)
+    else if !raw.mode.ModeRun? then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == if raw.mode.ModeDigit? then
+        Rejected("tail: option used in invalid context -- " + Utf8.EncodeChar(raw.mode.digit) + "\n", 1)
+      else Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
+    else if PrintsNothing(SelectionOf(raw)) then
+      io.stdin().bytes == old(io.stdin()).bytes && report == Report([], 0)
     else
-      exists stdoutPart: BenchWorld.Bytes, stderrPart: BenchWorld.Bytes, hadError: bool ::
-        InputTraceRelation(
-          cmd,
-          old(io.fs()),
-          old(io.stdin()),
-          io.stdin(),
-          stdoutPart,
-          stderrPart,
-          hadError,
-          old(io.trustedStreams())
-        ) &&
-        plannedStdout == old(io.stdout()) + stdoutPart &&
-        plannedStderr == old(io.stderr()) + stderrPart &&
-        exit == (if hadError then 1 else 0)
+      var selection := SelectionOf(raw);
+      var inputs := InputsOf(raw.operands);
+      var headers := raw.headers.Always? || (raw.headers.ByNumber? && |inputs| > 1);
+      var stdinFile := C.ObservedStandardFileResultFields(
+                         old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+      exists count: nat, outcomes: seq<Outcome>, after: InputState ::
+        count <= |inputs| &&
+        InputsTaken(old(io.fs()), old(io.trustedStreams()), stdinFile, inputs[..count], old(io.stdin()), after,
+                    outcomes) &&
+        io.stdin().bytes == after.bytes &&
+        // The inputs are taken up to the first one that ends the run.
+        (forall i: nat | i + 1 < count :: !EndsRun(selection, Delimiter(raw), outcomes[i])) &&
+        var ended := count > 0 && EndsRun(selection, Delimiter(raw), outcomes[count - 1]);
+        (count < |inputs| ==> ended) &&
+        RunReport(selection, Delimiter(raw), headers, inputs, outcomes,
+                  if ended then [] else ClosingWrites(inputs, stdinFile), report)
   }
 
-  function Emits(raw: TailSchema.TailCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: TailSchema.TailCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: TailSchema.TailCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: TailCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
-  function ErrorPrefix(err: BenchWorld.IOError): BenchWorld.Bytes
-  {
-    if IOContract.IOErrorIsReadFailure(err) then "tail: error reading " else "tail: cannot open "
-  }
-
-  function ErrorInfix(err: BenchWorld.IOError): BenchWorld.Bytes
-  {
-    if IOContract.IOErrorIsReadFailure(err) then ": " else " for reading: "
-  }
-
-  function InvalidCountPrefix(unit: TailSchema.CountUnit): string
-  {
-    "tail: invalid number of " + (if unit == TailSchema.CountLines then "lines" else "bytes") + ": "
-  }
-
-  function HeaderPrefix(): BenchWorld.Bytes { "==> " }
-  function HeaderSuffix(): BenchWorld.Bytes { " <==\n" }
-  function DiagnosticSuffix(): BenchWorld.Bytes { "\n" }
-  function StdinReadErrorPrefix(): BenchWorld.Bytes { "tail: error reading 'standard input': " }
-  function StreamWriteErrorText(message: string): string { "tail: write error: " + message + "\n" }
-
 }

@@ -237,18 +237,22 @@ mean either `tail ./+4` or `tail -n +4`.
 
 ## Benchmark scope
 
-Implemented: line and byte selection (`-n`, `-c`, `+NUM`, the GNU count suffixes through exa
-scale and the leading obsolete forms `-NUM`, `+NUM`, `-NUMl`, `-NUMc` and `-NUMb`), `-z`, `-q`,
-`--silent`, `-v`, `--help` and `--version`, for finite byte streams. A close failure after
-reading keeps the selected bytes and header and reports `tail: error reading`.
+Implemented: line and byte selection (`-n`, `-c`, `+NUM`), the count forms of GNU (white space, sign, multipliers,
+quiet overflow), the old forms `-NUM` and `+NUM` with `b`, `c` or `l` as the first argument, `-z`, `-q`,
+`--silent`, `-v`, `--help`, `--version`, file and standard-input operands, read diagnostics, a closed standard input
+and the diagnostics for a standard output that rejects writes or is closed, in the C locale.
 
 Not implemented:
 
-- Follow mode: `-f`/`--follow`, PID waiting, retry and inotify behavior are outside the finite
-  `World` input model. Obsolete forms with follow markers, such as `-1f`, are also left out.
-- The `Z`, `Y`, `R` and `Q` count suffix families, which overflow on the reference platform for
-  nonzero counts.
-- Sparse files, special devices, procfs and sysfs, descriptor-position effects and huge seek
-  stress cases: they need host effects that `World` does not represent.
-- All ordered native read, write and close phases: the whole-read API cannot represent them.
-  See [the API model limits](../../../docs/core-api.md#trust-limits-and-api-changes).
+- Follow mode: `-f`, `-F`, `--follow`, an old form that ends in `f`, and the options that serve it, `--retry`,
+  `--pid`, `-s`, `--sleep-interval`, `--max-unchanged-stats`, `--debug` and `---disable-inotify`. They are refused
+  as unsupported, also where GNU would only ignore them or warn, and their values are not checked.
+- `---presume-input-pipe`, an internal option of GNU's tests: refused as unsupported.
+- The environment variable `_POSIX2_VERSION`, which changes the first arguments that GNU reads as old forms: tail
+  behaves as GNU does without it.
+- Endless inputs: tail reads each input completely before it prints. `yes | tail -n +1 | head -n 1` prints a line
+  in GNU; here it does not end.
+- A large output that cannot be written: GNU tail then says `tail: error writing 'standard output': REASON` at
+  once and stops; tail reads all operands and says `tail: write error` at the end.
+- A directory on another file system than ext4 and overlayfs: there GNU may continue after `tail -c 1 DIR FILE`,
+  and tail ends the run.

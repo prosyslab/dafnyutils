@@ -1,12 +1,19 @@
 """Check tail line and byte selection parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -529,10 +537,9 @@ def test_version_exits_successfully() -> None:
 
 # Deferred upstream regressions are inventoried with their unsupported host effects.
 def test_deferred_tail_regressions_inventory() -> None:
-    # Not ported: tail.pl f-pipe-1 follow-mode regression.
-    # Not ported: `-f` follow mode requires blocking stream observation.
-    # Not ported: procfs/sysfs, /dev/zero, and /dev/urandom cases require
-    # special device and quasi-seekable host effects outside World.
+    # Not ported: tail.pl f-pipe-1 follow-mode regression; -f is unsupported.
+    # Not ported: procfs/sysfs, /dev/zero and /dev/urandom cases. tail reads
+    # every input completely before it prints, so an endless input does not end.
     # Not ported: this is a seek/buffering stress regression rather than
     # an observable World-level semantic difference for regular files.
     # upstream: coreutils/tests/tail/tail.pl
@@ -605,3 +612,335 @@ def test_unicode_filename_header_matches_coreutils() -> None:
         ref = run_system_tail(["-v", "é"], cwd)
         bench = run_bench_tail(["-v", "é"], cwd)
         assert_result_matches_reference(ref, bench)
+
+
+def assert_exact_parity(args: list[str], cwd: Path, *, input_data: bytes = b"") -> None:
+    ref = run_system_tail(args, cwd, input_data=input_data)
+    bench = run_bench_tail(args, cwd, input_data=input_data)
+    assert bench == ref
+
+
+def write_selection_fixture(cwd: Path) -> None:
+    (cwd / "a").write_bytes(b"a1\na2\na3\n")
+    (cwd / "b").write_bytes(b"b1\nb2")
+    (cwd / "long").write_bytes(b"".join(f"{i}\n".encode() for i in range(600)))
+    (cwd / "d").mkdir()
+
+
+# Counts follow gnulib: white space and a sign before the digits, the multipliers and quiet overflow.
+@pytest.mark.parametrize(
+    "count",
+    [
+        " -5",
+        "--5",
+        " -0",
+        "+-5",
+        "",
+        "-+2",
+        " +2",
+        "- 1",
+        "-- 1",
+        "--x",
+        " -5x",
+        "--99999999999999999999",
+        "+1K",
+        "1Q",
+        "+0Q",
+        "9223372036854775807",
+        "+9223372036854775806",
+        "+9223372036854775807",
+        "99999999999999999999",
+        "+99999999999999999999",
+        "1kiB",
+        "1KD",
+        "1mB",
+        "1Z",
+        "b",
+        "1c",
+    ],
+)
+def test_count_forms_match_coreutils(tmp_path: Path, count: str) -> None:
+    # upstream: coreutils/tests/tail/tail.pl
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(["-n", count, "a"], tmp_path)
+    assert_exact_parity(["-c", count, "long"], tmp_path)
+
+
+# A "+" before any count counts from the start for the whole run.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n", "+2", "-n", "1", "a"],
+        ["-n", "1", "-n", "+2", "a"],
+        ["-c", "+3", "-n", "1", "a"],
+        ["-n", "+3", "-c", "2", "a"],
+        ["-c", "1x", "-n", "y", "a"],
+        ["-v", "-n", "0", "a"],
+        ["-n", "+0", "-v", "a"],
+    ],
+)
+def test_last_count_and_sticky_start_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/tail/tail.pl
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# A count that can print nothing opens nothing.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n", "0", "a", "missing"],
+        ["-c", "-0", "d"],
+        ["-v", "-n", "+9223372036854775807", "a", "missing"],
+        ["-n", "+9223372036854775808", "missing"],
+    ],
+)
+def test_counts_that_print_nothing_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/tail/tail.pl
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# A directory ends the run when GNU counts bytes, or when it has left out the lines before "+NUM".
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["d", "a"],
+        ["-n", "1", "d", "a"],
+        ["-n", "+2", "d", "a"],
+        ["-n", "+1", "d", "a"],
+        ["-n", "+0", "d", "a"],
+        ["-c", "1", "d", "a"],
+        ["-c", "100000", "d", "a"],
+        ["-c", "+1", "d", "a"],
+        ["-c", "+5", "d", "a"],
+        ["-q", "-c", "1", "d", "a"],
+        ["a", "d", "a"],
+        ["-v", "d"],
+    ],
+)
+def test_directory_operands_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# An old form counts only as the first argument before at most one file; a digit elsewhere is refused.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-5", "long"],
+        ["+590", "long"],
+        ["+2", "a"],
+        ["-l", "long"],
+        ["-b", "long"],
+        ["+", "long"],
+        ["-", "a"],
+        ["-2c", "long"],
+        ["+2l", "a"],
+        ["+3b", "long"],
+        ["-05", "long"],
+        ["-0", "a"],
+        ["+0", "a"],
+        ["+c", "long"],
+        ["-99999999999999999999999", "a"],
+        ["+99999999999999999999999", "a"],
+        ["-5", "--", "a"],
+        ["-5", "--", "-x"],
+        ["+2", "--", "a", "b"],
+        ["+2", "a", "b"],
+        ["+2", "-"],
+        ["+2", "-x"],
+        ["+2a", "a"],
+        ["+x", "a"],
+        ["-cl", "a"],
+        ["-c", "a"],
+        ["-5", "a", "b"],
+        ["-5x", "a"],
+        ["-2v", "a"],
+        ["-v", "-5", "a"],
+        ["-n1", "-5"],
+        ["-5", "-n", "3", "a"],
+        ["-5", "-v"],
+        ["-5", "--help"],
+        ["--help", "-5"],
+        ["+2", "--help"],
+        ["-n", "x", "-5"],
+        ["-5", "-n", "x"],
+        ["-n", "1", "-5x", "a"],
+        ["a", "-5"],
+        ["-5", "a", "d"],
+        ["--", "+2"],
+    ],
+)
+def test_old_count_forms_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/tail/tail.pl
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(args, tmp_path, input_data=b"s1\ns2\ns3\n")
+
+
+# A bad count ends the run at once; --help before it wins.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n", "x", "--help"],
+        ["--help", "-n", "x"],
+        ["--version", "-n", "x"],
+        ["--quiet=3"],
+        ["--s", "a"],
+        ["--he"],
+        ["--v"],
+        ["--ver"],
+    ],
+)
+def test_early_exits_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    assert_exact_parity(args, tmp_path)
+
+
+# Follow mode and the options that only serve it are refused, not reported as invalid.
+@pytest.mark.parametrize(
+    "args, option",
+    [
+        (["-f"], "-f"),
+        (["-F"], "-F"),
+        (["--follow"], "--follow"),
+        (["--follow=name"], "--follow"),
+        (["--retry"], "--retry"),
+        (["--pid=1"], "--pid"),
+        (["-s", "1"], "-s"),
+        (["--sleep-interval=1"], "--sleep-interval"),
+        (["--debug"], "--debug"),
+        (["--max-unchanged-stats=2"], "--max-unchanged-stats"),
+        (["---disable-inotify"], "---disable-inotify"),
+        (["---presume-input-pipe"], "---presume-input-pipe"),
+        (["-5f"], "-f"),
+        (["+f"], "-f"),
+        (["+2bf"], "-f"),
+    ],
+)
+def test_follow_options_are_unsupported(tmp_path: Path, args: list[str], option: str) -> None:
+    # upstream: none - The options are declared and refused, as the scope says.
+    stdout, stderr, exit_code = run_bench_tail([*args, "a"], tmp_path)
+    assert (stdout, exit_code) == (b"", 1)
+    assert stderr == f"tail: option '{option}' is not supported by this benchmark\n".encode()
+
+
+# A bad count or a digit wins over a refused option, as GNU reports it.
+@pytest.mark.parametrize("args", [["-f", "-n", "x"], ["--retry", "-5", "a"]])
+def test_errors_win_over_unsupported_options(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - GNU stops at these errors.
+    assert_exact_parity(args, tmp_path)
+
+
+# Long count texts and many operands do not exhaust the stack.
+def test_long_count_texts_match_coreutils(tmp_path: Path) -> None:
+    # upstream: none - Guards the loops that read counts and operands.
+    write_selection_fixture(tmp_path)
+    assert_exact_parity(["-n", "1" * 30000, "a"], tmp_path)
+    assert_exact_parity(["-n", " " * 30000 + "1", "a"], tmp_path)
+    assert_exact_parity(["-" + "1" * 30000, "a"], tmp_path)
+    assert_exact_parity(["+" + "1" * 30000, "a"], tmp_path)
+    assert_exact_parity(["a"] * 3000, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a"],
+        ["-n", "0", "-"],
+        ["-c0", "-"],
+        ["-n", "+2"],
+        ["-c", "2"],
+        ["-v", "-c", "2", "-", "a"],
+        ["a", "-", "b"],
+        ["-c", "1", "-", "d"],
+    ],
+)
+def test_closed_standard_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/close-stdout.sh
+    write_selection_fixture(tmp_path)
+    options: dict = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        "preexec_fn": partial(os.close, 0),
+    }
+    ref = subprocess.run(["tail", *args], executable=str(COREUTILS_TAIL), **options)
+    bench = run_candidate(BENCH_TAIL_DLL, args, **options)
+    assert (bench.stdout, bench.stderr, bench.returncode) == (
+        ref.stdout,
+        ref.stderr,
+        ref.returncode,
+    )
+
+
+# Standard input that is a directory fails at the read, which can end the run.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-n", "+1", "-", "a"],
+        ["-n", "+2", "-", "a"],
+        ["-c", "1", "-", "a"],
+        ["-n", "1", "-", "a"],
+        ["-n", "0"],
+    ],
+)
+def test_directory_standard_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    write_selection_fixture(tmp_path)
+    options: dict = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    results = []
+    # Each program gets its own descriptor: GNU moves the offset of a directory that it reads.
+    for candidate in (False, True):
+        descriptor = os.open(tmp_path / "d", os.O_RDONLY)
+        try:
+            if candidate:
+                done = run_candidate(BENCH_TAIL_DLL, args, stdin=descriptor, **options)
+            else:
+                done = subprocess.run(
+                    ["tail", *args], executable=str(COREUTILS_TAIL), stdin=descriptor, **options
+                )
+        finally:
+            os.close(descriptor)
+        results.append((done.stdout, done.stderr, done.returncode))
+    assert results[1] == results[0]
+
+
+# A rejected write is reported at the end of the run, without its reason if a read failed before it.
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a"],
+        ["a", "d"],
+        ["nofile", "a", "nofile"],
+        ["-c", "1", "d", "a"],
+        ["-n", "1", "a", "d"],
+        ["-c", "1", "a", "d"],
+        ["-n0", "-v", "a"],
+        ["-n", "0", "a"],
+        ["--help"],
+        ["--version"],
+        ["-n", "x"],
+        ["-5", "a", "b"],
+    ],
+)
+def test_failing_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    write_selection_fixture(tmp_path)
+    assert_failing_stdout_matches_reference(
+        COREUTILS_TAIL, BENCH_TAIL_DLL, "tail", args, tmp_path, failure
+    )

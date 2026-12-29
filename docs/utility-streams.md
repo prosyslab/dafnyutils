@@ -280,25 +280,20 @@ implementation builds each list with a loop whose invariant is the definition fo
 
 ### Implementation
 
-[`RenderData`](../bench/utils/tail/Impl/TailCore.dfy) selects a suffix containing the
-last requested bytes or records, or drops the units preceding a requested
-one-based start position. [`RecordCuts`](../bench/utils/tail/Impl/TailRecordCore.dfy)
-builds the record boundary list used to choose that suffix. The operand loop adds
-headers and diagnostics, retains data from stream and file-close failures, and
-handles zero-length trailing selections and directory-error headers separately.
-This is finite input selection; follow mode and waiting for future writes are
-outside the modeled slice.
+[`Prepare`](../bench/utils/tail/Impl/TailCore.dfy) reads the old first argument and the counts with loops.
+`ReadInputs` reads the operands up to the first one that ends the run, and `Render` makes two writes for each:
+its header with the selected data, and its diagnostic. GNU ends the run at a failed read while it copies the
+rest of an input, so a directory ends it when GNU counts bytes. A count that can print nothing opens no file.
+`Select` takes a byte range, or cuts the data after the end of a record that `RecordEnds` found in one pass.
 
 ### Proof idea
 
-[`DropFirstRecordsRelation` and `TakeLastRecordsRelation`](../bench/utils/tail/Spec/TailRecordSpec.dfy)
-describe a complete record partition and the boundary where the retained suffix
-begins. [`RenderDataRelation`](../bench/utils/tail/Spec/TailSpec.dfy) selects the byte or
-record relation and accounts for the one-based start convention. The input trace
-then relates observations, header counts, fragments, and status.
-[`RecordCutsGiveRelation`, `RenderDataGivesRelation`, and `BuildPrefixWitness`](../bench/utils/tail/Proof/TailProof.dfy)
-connect the computed boundaries and operand accumulators to these partition and
-trace properties, including failure-dependent output.
+[`TailSpec`](../bench/utils/tail/Spec/TailSpec.dfy) says what is printed as one relation: `CountValue` gives the
+number that a count text stands for, `FromStart` whether a `+` was given, `Selected` cuts the data of an input
+after the left-out records (`RecordsOf`) or bytes, `EndsRun` names the failure that stops the run, and
+`RunReport` puts the headers, data and diagnostics of the operands together. The loops establish these
+relations directly. [`TailProof`](../bench/utils/tail/Proof/TailProof.dfy) only adds the arithmetic of clamping
+a count and the split of a concatenation at a record.
 
 ## tee
 

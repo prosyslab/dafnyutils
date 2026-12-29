@@ -1,25 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/TailSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "TailCore.dfy"
-include "../Spec/TailSpec.dfy"
 include "../Proof/TailProof.dfy"
 
 module Tail {
   import BenchIO
-  import CP = TailProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import TailSchema
-  import Exec = TailCore
-  import CS = TailSpec
+  import CliTypes
+  import S = TailSchema
+  import Core = TailCore
+  import Proof = TailProof
+  import Spec = TailSpec
 
-  class {:termination false} TailBenchmarkItem extends BenchItem.BenchmarkItemTwostate<TailSchema.TailCmdRaw> {
-    constructor()
-    {
-    }
+  class TailBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.TailCmdRaw> {
+    constructor() {}
 
     method Name() returns (name: string)
     {
@@ -28,41 +21,46 @@ module Tail {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := TailSchema.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.TailCmdRaw)
     {
-      cfg := TailSchema.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: TailSchema.TailCmdRaw)
+    method EndsEarly(raw: S.TailCmdRaw) returns (ends: bool)
     {
-      raw := TailSchema.Decode(parsed);
+      ends := Core.AnyRefused(raw.counts);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    // An old form such as -5 is taken out before getopt_long reads the rest. An old form that asks to follow,
+    // such as -5f, is refused like -f.
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.TailCmdRaw>)
+      decreases *
     {
-      msg := TailSchema.FormatParseError(err);
+      if S.TakesOldForm(argv) {
+        var form := argv[1];
+        if form[|form| - 1] == 'f' {
+          plan := PlanOptions([argv[0], "-f"] + argv[2..], posixlyCorrect);
+        } else {
+          plan := PlanOptions([argv[0]] + argv[2..], posixlyCorrect);
+          if plan.CliRun? {
+            plan := CliTypes.CliRun(plan.raw.(oldForm := form));
+          }
+        }
+      } else {
+        plan := PlanOptions(argv, posixlyCorrect);
+      }
     }
 
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<TailSchema.TailCmdRaw>)
-    {
-      var failurePlan := TailSchema.PlanParseFailure(err, argv);
-      match failurePlan
-      case TailRun(raw) =>
-        plan := CliTypes.CliRun(raw);
-      case TailParseError(error) =>
-        var msg := TailSchema.FormatParseError(error);
-        plan := CliTypes.CliEarlyExit(1, [], msg);
-    }
-
-    method RunCore(raw: TailSchema.TailCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.TailCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-      ensures CS.Spec(raw, io, exit)
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Exec.RunCore(raw, io);
-      CP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
