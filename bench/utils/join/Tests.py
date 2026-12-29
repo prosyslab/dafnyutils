@@ -175,6 +175,36 @@ def test_stdin_operand(executables, side):
         ["-é"],
         ["-a1=2"],
         ["-j", "0x1"],
+        # "missing operand after" names the last argument, up to the first separator of an -o list.
+        ["one", "-o", "1.1,2.2"],
+        ["one", "-o1.1,2.2"],
+        ["one", "-o", "1.1 2.2"],
+        ["one", "--"],
+        ["one", "-i"],
+        ["-o", "0", "a", "b", "c"],
+        ["-j1", "-o", "0", "x", "y", "z"],
+        ["-j1", "-j2", "fixtures/9a.left", "fixtures/9a.right"],
+        ["-o", "", "-", "-"],
+        ["-o", ",1.1", "-", "-"],
+        ["-o", "1.", "-", "-"],
+        ["-j", "99999999999999999999", "-", "-"],
+        ["-1", "99999999999999999999", "-a1", "-", "-"],
+        ["-o", "1.99999999999999999999", "-", "-"],
+        ["-j", "-9223372036854775809", "-", "-"],
+        ["-j", " +2", "-", "-"],
+        ["-j", "2K", "-", "-"],
+        ["-a", " 1", "-", "-"],
+        ["-t", "", "-t", "\n", "-", "-"],
+        ["-j", "1" * 100000, "missing", "missing"],
+        ["-a", " " * 100000 + "1", "missing", "missing"],
+        ["-t", "x" * 100000, "missing", "missing"],
+        ["-o", "1.1," * 20000 + "x", "missing", "missing"],
+        # A refused argument and a command-line error: the first one wins.
+        ["-o", "3.1", "-Q"],
+        ["-Q", "-o", "3.1"],
+        ["-", "-", "x", "--bad"],
+        ["-o", "0", "--bad", "-"],
+        ["-t:", "-t,", "-Q"],
     ],
 )
 def test_argument_or_informational_result(executables, args):
@@ -237,19 +267,100 @@ def test_write_failure(executables):
     assert actual.stderr == expected.stderr
 
 
+# Warnings come between the output lines where GNU prints them; a rejected write ends the run as in GNU.
+@pytest.mark.integration
+@pytest.mark.parametrize("redirect", ["", ">/dev/full", ">&-", "2>/dev/full", "2>&-"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["u", "v"],
+        ["--check-order", "u", "v"],
+        ["-a1", "-a2", "u", "v"],
+        ["disorder", "one"],
+        ["-a1", "disorder", "empty"],
+        ["--header", "disorder", "disorder"],
+        ["empty", "disorder"],
+        ["v", "v"],
+    ],
+)
+def test_order_and_descriptors(executables, tmp_path, args, redirect):
+    # upstream: coreutils/tests/join/join.pl chkodr cases and coreutils/tests/misc/write-errors.sh.
+    reference, candidate = executables
+    files = {
+        "u": b"b 1\na 2\nc 3\n",
+        "v": b"a x\nc y\n",
+        "disorder": b"c 1\nb 2\na 3\n",
+        "one": b"a\n",
+        "empty": b"",
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    script = f'exec "$0" "$@" {redirect}'
+    expected = subprocess.run(
+        ["bash", "-c", f'exec -a join "$0" "$@" {redirect}', str(reference), *args],
+        cwd=tmp_path,
+        capture_output=True,
+        env=parity_env(),
+        check=False,
+    )
+    actual = subprocess.run(
+        ["bash", "-c", script, "dotnet", str(candidate), *args],
+        cwd=tmp_path,
+        capture_output=True,
+        env=parity_env(),
+        check=False,
+    )
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        expected.returncode,
+        expected.stdout,
+        expected.stderr,
+    )
+
+
+# Long inputs, long lines and wide lines give the same output.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "left,right,args",
+    [
+        ("many", "many", []),
+        ("many", "one", ["-a1", "-a2"]),
+        ("wide", "wide", ["-o", "auto"]),
+        ("long", "long", []),
+    ],
+)
+def test_long_input(executables, tmp_path, left, right, args):
+    # upstream: coreutils/tests/join/join.pl, extended to sizes that a recursive implementation cannot take.
+    reference, candidate = executables
+    files = {
+        "many": b"".join(b"%06d x %d\n" % (i, i) for i in range(20000)),
+        "one": b"a\n",
+        "wide": b"a " + b"f " * 30000 + b"\n",
+        "long": b"k" * 70000 + b" 1\n",
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    expected = run_coreutils_utility(reference, "join", [*args, left, right], tmp_path)
+    actual = run_bench_utility(candidate, [*args, left, right], tmp_path)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+
+
 # Verify every task-local proof module independently of the runtime oracle cases.
 @pytest.mark.integration
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize(
     "filename",
     [
+        "Spec/JoinArgsSpec.dfy",
         "Spec/JoinDataSpec.dfy",
+        "Spec/JoinSpec.dfy",
+        "Proof/JoinArgsProof.dfy",
         "Proof/JoinDataProof.dfy",
+        "Proof/JoinPlanProof.dfy",
+        "Proof/JoinProof.dfy",
+        "Impl/JoinArgsCore.dfy",
         "Impl/JoinDataCore.dfy",
         "Impl/JoinPlanCore.dfy",
-        "Spec/JoinSpec.dfy",
         "Impl/JoinCore.dfy",
-        "Proof/JoinProof.dfy",
         "Impl/Join.dfy",
     ],
 )

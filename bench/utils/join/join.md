@@ -44,3 +44,15 @@ blanks on the line ignored;
 - fields in the output are separated by a space;
 - each output line consists of the join field, the remaining
 fields from file1, then the remaining fields from file2.
+
+## Benchmark scope
+
+Implemented: all options and operand forms, standard input, and the diagnostics for arguments, files, input order
+and a standard output that rejects writes or is closed.
+
+Not implemented:
+
+- A named pipe (FIFO) as `FILE1` or `FILE2`: `join` opens both files before it reads them, so that it reports an open
+  failure of the second file before any data. The model opens a file again to read it, so the first open takes the
+  writer and the run waits for a second one. With `printf 'a x\n' > fifo &` and a file `one` that holds `a`, GNU
+  `join one fifo` prints `a x`.

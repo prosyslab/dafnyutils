@@ -208,24 +208,23 @@ arithmetic of clamping a count and the split of a concatenation at a record.
 
 ### Implementation
 
-[`Records`, `Tiles`, and `Render`](../bench/utils/join/Impl/JoinDataCore.dfy) split binary
-input into records and fields, compare join keys and group equal-key runs. Each
-matched pair of runs emits its Cartesian product in GNU order; unmatched runs
-follow `-a`/`-v`, and field lists, filler, headers and NUL delimiters control the
-rendered rows. [`JoinPlanCore`](../bench/utils/join/Impl/JoinPlanCore.dfy) accounts for
-read-ahead when locating order warnings and the first fatal order error, so
-previous output and diagnostic order remain observable.
+[`ScanArgs`](../bench/utils/join/Impl/JoinArgsCore.dfy) goes through the arguments once, keeps what they have set
+and returns the first refusal. [`ReadLines`](../bench/utils/join/Impl/JoinDataCore.dfy) splits a file into lines and
+fields, and `MakeTiles` groups the lines with one key. [`MergeFiles`](../bench/utils/join/Impl/JoinPlanCore.dfy)
+finds for each file the line that GNU warns about and the read that ends the run, collects the output of the blocks
+and cuts it where the warnings come.
 
 ### Proof idea
 
-[`RecordCuts`, `Fields`, `Tiles`, and `PrintedRow`](../bench/utils/join/Spec/JoinDataSpec.dfy)
-constrain exact input partitions, maximal key-match rectangles and every output
-field. Row coordinates prescribe Cartesian ordering; output partitions prevent
-missing or extra rows. `ReadLayout`, `FirstWarning`, and `FirstFatal` constrain
-the warning/error positions independently of the implementation's scans.
-The local algorithms construct these witnesses before the IO proof composes
-reads and writes into the principal `Spec` contract. Key comparison, field
-selection and warning policy add no native trust.
+The arguments are a sequence in command-line order, and
+[`JoinArgsSpec`](../bench/utils/join/Spec/JoinArgsSpec.dfy) says for each position what GNU refuses there, which
+earlier operand it takes as the value of `-o`, `-j1` or `-j2`, and which two operands are the files. The data is
+described in [`JoinDataSpec`](../bench/utils/join/Spec/JoinDataSpec.dfy): the lines are the data cut at the
+delimiter, the fields the line cut at blanks or at the `-t` byte, and the blocks cover both files with whole runs of
+lines that share a key. [`JoinSpec`](../bench/utils/join/Spec/JoinSpec.dfy) orders the reads of GNU by stages: the
+first lines, the header, then the lines behind each block. A warning, a failed read and a fatal disorder are
+properties of one read, and the report holds the output printed before each of them. The loops of the scanner and of
+the plan keep these relations for a prefix of the arguments and of the lines.
 
 ## nl
 

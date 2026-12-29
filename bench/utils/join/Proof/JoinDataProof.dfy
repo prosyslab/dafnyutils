@@ -1,99 +1,116 @@
-include "../Spec/JoinDataSpec.dfy"
+include "../Spec/JoinSpec.dfy"
 
+// Facts about lines, fields and blocks.
 module JoinDataProof {
-  import JoinSchema
-  import D = JoinDataSpec
-  import BW = BenchWorld
+  import opened BenchWorld
+  import opened JoinArgsSpec
+  import opened JoinDataSpec
+  import opened Sequences
 
-  lemma TileBounds(cmd: JoinSchema.JoinCmdRaw, left: seq<D.Line>, right: seq<D.Line>, t: D.Tile)
-    requires D.TileRelation(cmd,left,right,t)
-    ensures D.TileBounds(left,right,t)
+  lemma ConcatSnoc<T>(pieces: seq<seq<T>>, piece: seq<T>)
+    ensures Concat(pieces + [piece]) == Concat(pieces) + piece
   {
-    reveal D.TileRelation();
+    assert (pieces + [piece])[..|pieces|] == pieces;
   }
 
-  lemma QuotientBound(q: nat, height: nat, width: nat)
-    requires width > 0
-    requires q < height*width
-    ensures q/width < height
-    ensures q%width < width
+  lemma JoinSnoc(fields: seq<Bytes>, field: Bytes, separator: Bytes)
+    ensures Join(fields + [field], separator) ==
+            if fields == [] then field else Join(fields, separator) + separator + field
   {
-    if q/width >= height {
-      var difference := q/width-height;
-      assert difference >= 0;
-      assert difference*width >= 0;
-      calc {
-         height*width;
-      <= height*width+difference*width;
-      == (height+difference)*width;
-      == (q/width)*width;
-      <= q;
+    var all := fields + [field];
+    var earlier: seq<Bytes> := seq(|fields|, i requires 0 <= i < |fields| =>
+      (if i == 0 then [] else separator) + fields[i]);
+    var last := (if fields == [] then [] else separator) + field;
+    assert seq(|all|, i requires 0 <= i < |all| => (if i == 0 then [] else separator) + all[i]) == earlier + [last];
+    ConcatSnoc(earlier, last);
+  }
+
+  lemma TerminatedStart(delimiter: RawByte)
+    ensures Concat(Terminated([], delimiter)) == []
+  {
+    assert Terminated([], delimiter) == [];
+  }
+
+  lemma TerminatedSnoc(texts: seq<Bytes>, text: Bytes, delimiter: RawByte)
+    ensures Concat(Terminated(texts + [text], delimiter)) == Concat(Terminated(texts, delimiter)) + text + [delimiter]
+  {
+    assert Terminated(texts + [text], delimiter) == Terminated(texts, delimiter) + [text + [delimiter]];
+    ConcatSnoc(Terminated(texts, delimiter), text + [delimiter]);
+  }
+
+  lemma BlankStart()
+    ensures BlankCut([], [], [], [])
+  {
+    var parts: seq<Bytes> := seq(0, i requires 0 <= i < 0 => []);
+    assert parts == [];
+  }
+
+  lemma BlankEnd(line: Bytes, fields: seq<Bytes>, gaps: seq<Bytes>, tail: Bytes)
+    requires BlankCut(line, fields, gaps, []) && AllBlank(tail)
+    ensures BlankCut(line + tail, fields, gaps, tail)
+  {
+  }
+
+  lemma BlankWord(line: Bytes, fields: seq<Bytes>, gaps: seq<Bytes>, gap: Bytes, word: Bytes)
+    requires BlankCut(line, fields, gaps, []) && AllBlank(gap) && IsWord(word) && (fields != [] ==> gap != [])
+    ensures BlankCut(line + gap + word, fields + [word], gaps + [gap], [])
+  {
+    var fields', gaps' := fields + [word], gaps + [gap];
+    var parts: seq<Bytes> := seq(|fields|, i requires 0 <= i < |fields| => gaps[i] + fields[i]);
+    assert seq(|fields'|, i requires 0 <= i < |fields'| => gaps'[i] + fields'[i]) == parts + [gap + word];
+    ConcatSnoc(parts, gap + word);
+  }
+
+  lemma CompareAt(a: Bytes, b: Bytes, i: nat)
+    requires i <= |a| && i <= |b| && a[..i] == b[..i]
+    requires i == |a| || i == |b| || a[i] != b[i]
+    ensures a == b <==> i == |a| && i == |b|
+    ensures Less(a, b) <==> (i == |a| < |b|) || (i < |a| && i < |b| && a[i] < b[i])
+    ensures Less(b, a) <==> (i == |b| < |a|) || (i < |a| && i < |b| && b[i] < a[i])
+  {
+    if a == b {
+      assert i == |a|;
+    }
+    if i == |a| && i == |b| {
+      assert a == a[..i] == b[..i] == b;
+    }
+    FirstDifference(a, b, i);
+    assert b[..i] == a[..i];
+    FirstDifference(b, a, i);
+  }
+
+  lemma FirstDifference(a: Bytes, b: Bytes, i: nat)
+    requires i <= |a| && i <= |b| && a[..i] == b[..i]
+    requires i == |a| || i == |b| || a[i] != b[i]
+    ensures Less(a, b) <==> (i == |a| < |b|) || (i < |a| && i < |b| && a[i] < b[i])
+  {
+    if Less(a, b) {
+      var k: nat :| k <= |a| && k <= |b| && a[..k] == b[..k] &&
+                    (k == |a| < |b| || (k < |a| && k < |b| && a[k] < b[k]));
+      if k < i {
+        assert a[k] == a[..i][k] == b[..i][k] == b[k];
       }
+      if i < k {
+        assert a[i] == a[..k][i] == b[..k][i] == b[i];
+      }
+      assert k == i;
     }
   }
 
-  lemma AppendConcat(parts: seq<BW.Bytes>, output: BW.Bytes, cuts: seq<nat>, part: BW.Bytes)
-    requires D.Concat(parts,output,cuts)
-    ensures D.Concat(parts+[part],output+part,cuts+[|output+part|])
+  // The blocks so far reach line l of file 1 and line r of file 2.
+  ghost predicate Covered(o: Options, left: seq<Line>, right: seq<Line>, tiles: seq<Tile>, l: nat, r: nat)
   {
-    forall i: nat {:trigger (cuts+[|output+part|])[i]} | i < |parts|+1
-      ensures (cuts+[|output+part|])[i] <= (cuts+[|output+part|])[i+1] <= |output+part| &&
-              (output+part)[(cuts+[|output+part|])[i]..(cuts+[|output+part|])[i+1]] == (parts+[part])[i]
-    {
-      if i < |parts| {
-        assert cuts[i] <= cuts[i+1] <= |output|;
-        assert (output+part)[cuts[i]..cuts[i+1]] == output[cuts[i]..cuts[i+1]];
-      }
-    }
+    (if tiles == [] then l == Start(o, left) && r == Start(o, right)
+     else tiles[0].l == Start(o, left) && tiles[0].r == Start(o, right) &&
+          tiles[|tiles| - 1].le == l && tiles[|tiles| - 1].re == r) &&
+    (forall b: nat | b < |tiles| :: IsTile(o, left, right, tiles[b])) &&
+    (forall b: nat | b + 1 < |tiles| :: tiles[b].le == tiles[b + 1].l && tiles[b].re == tiles[b + 1].r)
   }
 
-  lemma AppendReadTile(t: D.Tile, b: nat, events: seq<D.Read>, start: nat, end: nat, tail: seq<D.Read>)
-    requires D.ReadTile(t,b,events,start,end)
-    ensures D.ReadTile(t,b,events+tail,start,end)
+  lemma CoverNext(o: Options, left: seq<Line>, right: seq<Line>, tiles: seq<Tile>, l: nat, r: nat, tile: Tile)
+    requires Covered(o, left, right, tiles, l, r)
+    requires tile.l == l && tile.r == r && IsTile(o, left, right, tile)
+    ensures Covered(o, left, right, tiles + [tile], tile.le, tile.re)
   {
-    assert (events+tail)[start..start+t.le-t.l] == events[start..start+t.le-t.l];
-    assert (events+tail)[start+t.le-t.l..end] == events[start+t.le-t.l..end];
-  }
-
-  lemma ExtendSegment(data: BW.Bytes, delimiter: char, line: D.Line, lo: nat, hi: nat, p: nat, q: nat)
-    requires p <= q <= |data|
-    requires D.RecordSegment(data[..p],delimiter,line,lo,hi)
-    ensures D.RecordSegment(data[..q],delimiter,line,lo,hi)
-  {
-    assert lo < hi <= p;
-    var e := hi-(if data[hi-1] == delimiter then 1 else 0);
-    assert (data[..p])[lo..e] == data[lo..e] == (data[..q])[lo..e];
-  }
-
-  lemma AppendRecord(data: BW.Bytes, delimiter: char, lines: seq<D.Line>, cuts: seq<nat>,
-                     p: nat, q: nat, next: nat, line: D.Line)
-    requires p <= q <= |data|
-    requires p < next <= |data|
-    requires next == (if q < |data| then q+1 else q)
-    requires q < |data| ==> data[q] == delimiter
-    requires line.text == data[p..q] && delimiter !in line.text
-    requires D.RecordCuts(data[..p],delimiter,lines,cuts)
-    requires p > 0 ==> data[p-1] == delimiter
-    ensures D.RecordCuts(data[..next],delimiter,lines+[line],cuts+[next])
-  {
-    var extended := lines+[line];
-    var newCuts := cuts+[next];
-    forall i: nat {:trigger extended[i]} | i < |extended|
-      ensures D.RecordSegment(data[..next],delimiter,extended[i],newCuts[i],newCuts[i+1]) &&
-              (i+1<|extended| ==> (data[..next])[newCuts[i+1]-1] == delimiter)
-    {
-      if i < |lines| {
-        assert D.RecordSegment(data[..p],delimiter,lines[i],cuts[i],cuts[i+1]);
-        ExtendSegment(data,delimiter,lines[i],cuts[i],cuts[i+1],p,next);
-        if i+1 == |lines| { assert cuts[i+1] == p; }
-      } else {
-        if q == |data| {
-          assert |line.text| > 0;
-          assert line.text[|line.text|-1] == data[q-1];
-          assert data[q-1] != delimiter;
-        }
-        assert D.RecordSegment(data[..next],delimiter,line,p,next);
-      }
-    }
   }
 }

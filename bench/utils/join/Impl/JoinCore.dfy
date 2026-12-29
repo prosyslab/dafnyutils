@@ -1,120 +1,231 @@
+include "JoinArgsCore.dfy"
 include "JoinPlanCore.dfy"
+include "../Proof/JoinProof.dfy"
 
 module JoinCore {
-  import S = JoinSchema
-  import Spec = JoinSpec
-  import Plan = JoinPlanCore
-  import BW = BenchWorld
   import BenchIO
-  import Errno = Errnos
   import C = IOContract
+  import CliText
+  import Errnos
   import R = Results
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened JoinSchema
+  import opened JoinArgsSpec
+  import opened JoinDataSpec
+  import opened JoinSpec
+  import opened Sequences
+  import opened JoinArgsCore
+  import opened JoinDataCore
+  import opened JoinPlanCore
+  import opened JoinProof
 
-  method Probe(io: BenchIO.IO, operand: string) returns (result: BW.IOResult<BW.Bytes>)
-    ensures result == Spec.Probe(io.fs(),io.trustedStreams(),operand)
-  {
-    if operand == "-" { result := R.Ok([]); }
-    else { result := io.ProbeReadFile(operand); }
-  }
-  method Read(io: BenchIO.IO, operand: string) returns (result: BW.IOResult<BW.Bytes>)
+  // GNU opens a file with a name; standard input is open already.
+  method Probe(io: BenchIO.IO, operand: string) returns (result: IOResult<Bytes>)
     modifies io.stdinRegion
-    ensures result == Spec.ReadInput(old(io.fs()),old(io.trustedStreams()),old(io.stdin()),operand)
-    ensures io.stdin() == Spec.Remaining(old(io.trustedStreams()),old(io.stdin()),operand)
+    ensures result == Opening(old(io.fs()), old(io.trustedStreams()), old(io.stdin()), operand)
+    ensures io.stdin() == AfterOpening(old(io.stdin()), operand)
   {
-    if operand == "-" { result := io.ReadStdin(); }
-    else { result := io.ReadFile(operand); }
+    if operand == "-" {
+      result := R.Ok([]);
+    } else {
+      result := io.ProbeReadFile(operand);
+    }
   }
-  method Prepare(cmd: S.JoinCmdRaw, io: BenchIO.IO) returns (output: BW.Bytes, diagnostic: BW.Bytes, exit: int)
+
+  method ReadInput(io: BenchIO.IO, input: Input) returns (result: IOResult<Bytes>)
     modifies io.stdinRegion
-    ensures Spec.Prepared(cmd,io,output,diagnostic,exit)
+    ensures InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), result)
   {
-    output := []; diagnostic := []; exit := 0;
-    var mode := Spec.Mode(cmd);
-    if mode == S.Help {
-      output := Spec.HelpText();
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    if mode == S.Version {
-      output := Spec.VersionText();
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    if mode.Error? {
-      diagnostic := Spec.ArgumentMessage(mode.error); exit := 1;
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    var op1 := cmd.operands[0]; var op2 := cmd.operands[1];
-    var p1 := Probe(io,op1);
-    if p1.Err? {
-      var reason := io.GetCLocaleErrnoText(C.ResultErrno(p1));
-      diagnostic := Spec.FileError(op1,reason); exit := 1;
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    var p2 := Probe(io,op2);
-    if p2.Err? {
-      var reason := io.GetCLocaleErrnoText(C.ResultErrno(p2));
-      diagnostic := Spec.FileError(op2,reason); exit := 1;
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    if op1 == "-" && op2 == "-" {
-      if cmd.mode == S.RunWithRangeError {
-        var reason := io.GetCLocaleErrnoText(Errno.ERANGE);
-        diagnostic := Spec.BothStdinError(reason);
-      } else { diagnostic := Spec.BothStdin; }
-      exit := 1;
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    var first := Read(io,op1);
-    if Spec.FirstReadAborts(cmd,first) {
-      var reason := io.GetCLocaleErrnoText(C.ResultErrno(first));
-      diagnostic := Spec.ReadError(reason); exit := 1;
-      assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
-      return;
-    }
-    var second := Read(io,op2);
-    output, diagnostic, exit := Plan.Join(cmd,io,first,second);
-    assert Spec.Prepared(cmd,io,output,diagnostic,exit) by { reveal Spec.Prepared(); }
+    match input
+    case Stdin => result := io.ReadStdin();
+    case File(path) => result := io.ReadFile(path);
   }
-  method Emit(io: BenchIO.IO, output: BW.Bytes, diagnostic: BW.Bytes, normal: int) returns (exit: int)
+
+  method Suppressed(args: seq<Arg>) returns (unpaired1: bool, unpaired2: bool)
+    ensures unpaired1 == exists p | 0 <= p < |args| :: args[p].Unpairable? && FileNumber(args[p].text) == 1
+    ensures unpaired2 == exists p | 0 <= p < |args| :: args[p].Unpairable? && FileNumber(args[p].text) == 2
+  {
+    unpaired1, unpaired2 := false, false;
+    for i := 0 to |args|
+      invariant unpaired1 == exists p | 0 <= p < i :: args[p].Unpairable? && FileNumber(args[p].text) == 1
+      invariant unpaired2 == exists p | 0 <= p < i :: args[p].Unpairable? && FileNumber(args[p].text) == 2
+    {
+      if args[i].Unpairable? {
+        var isNumber, outOfRange, value := ParseNumber(args[i].text);
+        var file := if isNumber && !outOfRange && (value == 1 || value == 2) then value else 0;
+        assert file == FileNumber(args[i].text);
+        unpaired1 := unpaired1 || file == 1;
+        unpaired2 := unpaired2 || file == 2;
+      }
+    }
+  }
+
+  method ChosenOptions(raw: JoinCmdRaw, s: Scan, late: seq<Setter>) returns (o: Options)
+    requires Scanned(raw.args, |raw.args|, s) && late == LateSetters(raw.args)
+    ensures o == JoinOptions(raw)
+  {
+    var args := raw.args;
+    var values1 := SideValues(s.setters + late, 1);
+    var values2 := SideValues(s.setters + late, 2);
+    var unpaired1, unpaired2 := Suppressed(args);
+    var fillers := FillerTexts(args);
+    var split := SplitAt(args);
+    var separator := OutputSeparator(args);
+    o := Options(
+      if values1 == [] then 0 else values1[0], if values2 == [] then 0 else values2[0], raw.ignoreCase, split,
+      separator, if fillers == [] then [] else Utf8.Encode(fillers[0]), if raw.zero then '\0' else '\n',
+      unpaired1, unpaired2, !exists p | 0 <= p < |args| :: args[p].Unpairable? && args[p].suppress, raw.header,
+      Format("auto") in args, s.columns, raw.order);
+  }
+
+  method MissingText(raw: JoinCmdRaw, files: nat) returns (text: Bytes)
+    ensures text == MissingOperandText(raw, files)
+  {
+    var args := raw.args;
+    if files == 0 {
+      text := "join: missing operand\n" + CliText.TryHelpText("join");
+      return;
+    }
+    var named := raw.last;
+    if args != [] && args[|args| - 1].Format? && args[|args| - 1].text != "auto" {
+      var pieces := SplitList(raw.last);
+      named := pieces[0];
+    }
+    var quoted := QuoteText(named);
+    text := "join: missing operand after " + quoted + "\n" + CliText.TryHelpText("join");
+  }
+
+  method RunFiles(raw: JoinCmdRaw, o: Options, files: seq<string>, ranged: bool, io: BenchIO.IO)
+    returns (report: Report)
+    requires |files| == 2 && ranged == RangeErrorLeft(raw.args)
+    modifies io.stdinRegion
+    ensures FilesRun(raw, o, files, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), report)
+  {
+    var opened1 := Probe(io, files[0]);
+    if CannotOpen(opened1) {
+      var reason := io.GetCLocaleErrnoText(C.ResultErrno(opened1));
+      report := Rejected(FileErrorText(files[0], reason), 1);
+      return;
+    }
+    var opened2 := Probe(io, files[1]);
+    if CannotOpen(opened2) {
+      var reason := io.GetCLocaleErrnoText(C.ResultErrno(opened2));
+      report := Rejected(FileErrorText(files[1], reason), 1);
+      return;
+    }
+    if files[0] == "-" && files[1] == "-" {
+      var reason := io.GetCLocaleErrnoText(Errnos.ERANGE);
+      report := Rejected(BothStdinText(ranged, reason), 1);
+      return;
+    }
+    ghost var fs, streams, before := old(io.fs()), old(io.trustedStreams()), old(io.stdin());
+    ghost var start := io.stdin();
+    assert start == AfterOpening(AfterOpening(before, files[0]), files[1]);
+    assert io.fs() == fs && io.trustedStreams() == streams;
+    ghost var first, middle;
+    report, first, middle := ReadFiles(o, files, io);
+    OpenedAndRead(raw, o, files, fs, streams, before, start, first, middle, io.stdin(), report);
+  }
+
+  method ReadFiles(o: Options, files: seq<string>, io: BenchIO.IO)
+    returns (report: Report, ghost first: IOResult<Bytes>, ghost middle: InputState)
+    requires |files| == 2
+    modifies io.stdinRegion
+    ensures ReadRun(o, files, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), first, middle, io.stdin(), report)
+  {
+    var inputs := InputsOf(files);
+    var result1 := ReadInput(io, inputs[0]);
+    first, middle := result1, io.stdin();
+    if FirstReadFails(o.delimiter, result1) {
+      var reason := io.GetCLocaleErrnoText(C.ResultErrno(result1));
+      report := Rejected(ReadErrorText(reason), 1);
+      return;
+    }
+    var result2 := ReadInput(io, inputs[1]);
+    var left := ReadLines(o, result1);
+    var right := ReadLines(o, result2);
+    var tiles := MakeTiles(o, left, right);
+    var m := Merge(left, right, tiles, ReadingFails(result1), ReadingFails(result2));
+    report := MergeFiles(o, m, files, io, result1, result2);
+    assert Joined(o, files, result1, result2, report);
+  }
+
+  method Prepare(raw: JoinCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    var args := raw.args;
+    var fault, s := ScanArgs(args);
+    if fault != [] {
+      report := Rejected(fault, 1);
+      return;
+    }
+    if raw.errors != [] {
+      var message := CliText.ParseErrorText("join", raw.errors[0]);
+      report := Rejected(message, 1);
+      return;
+    }
+    if !raw.mode.ModeRun? {
+      var text := if raw.mode.ModeHelp? then HelpText() else VersionText();
+      report := Printed(text, 0);
+      return;
+    }
+    var files, left1, left2 := FilePositions(args, s);
+    ListedFiles(args, files);
+    if |files| < 2 {
+      var message := MissingText(raw, |files|);
+      report := Rejected(message, 1);
+      return;
+    }
+    var late := (if left1 then Settings(0, 0) else []) + (if left2 then Settings(0, 1) else []);
+    LateSettersAre(args, left1, left2);
+    var lateFault := SettersFault(s.setters, late);
+    ScannedSetters(args, s);
+    if lateFault != [] {
+      report := Rejected(lateFault, 1);
+      return;
+    }
+    var o := ChosenOptions(raw, s, late);
+    var operands := [args[files[0]].text, args[files[1]].text];
+    TheFiles(args, files);
+    ScannedRange(args, s);
+    report := RunFiles(raw, o, operands, s.ranged, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.Emitted(old(io.trustedStreams()),old(io.stdout()),old(io.stderr()),io.stdout(),io.stderr(),output,diagnostic,normal,exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
     if output != [] {
-      var written := io.WriteStdout(output);
-      outErr := C.ResultErrno(written);
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostic;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors+Spec.WriteError(message);
-    }
-    assert errors == diagnostic+(if outErr==0 then [] else Spec.WriteError(C.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var reported := io.WriteStderr(errors);
-      errErr := C.ResultErrno(reported);
-      assert C.WriteStderrSpec(old(io.stderr()),io.trustedStreams(),io.stderr(),errors,C.WriteResultCommitted(reported),errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then 1 else normal;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
-  twostate predicate CoreSummary(raw: S.JoinCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
-  {
-    exists output: BW.Bytes, diagnostic: BW.Bytes, normal: int ::
-      Spec.Prepared(raw,io,output,diagnostic,normal) &&
-      Spec.Emitted(old(io.trustedStreams()),old(io.stdout()),old(io.stderr()),io.stdout(),io.stderr(),output,diagnostic,normal,exit)
-  }
-  method RunCore(raw: S.JoinCmdRaw, io: BenchIO.IO) returns (exit: int)
+
+  method RunCore(raw: JoinCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw,io,exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var output, diagnostic, normal := Prepare(raw,io);
-    exit := Emit(io,output,diagnostic,normal);
+    var prepared := Prepare(raw, io);
+    report := prepared;
+    exit := Print(prepared, io);
   }
 }

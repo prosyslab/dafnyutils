@@ -1,20 +1,26 @@
 include "JoinDataSpec.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/StringEscaping.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
 
 module JoinSpec {
-  import S = JoinSchema
-  import D = JoinDataSpec
-  import BW = BenchWorld
   import BenchIO
-  import Errno = Errnos
   import C = IOContract
-  import R = Results
-  import U = Utf8Semantics
-  import E = StringEscaping
-  import CliTypes
+  import CliText
+  import Decimal
+  import Errnos
+  import Result = Results
+  import StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened JoinArgsSpec
+  import opened JoinDataSpec
+  import opened JoinSchema
+  import opened Sequences
 
-  function HelpText(): BW.Bytes {
+  function HelpText(): Bytes
+  {
     "Usage: join [OPTION]... FILE1 FILE2\n"
     + "For each pair of input lines with identical join fields, write a line to\n"
     + "standard output.  The default join field is the first, delimited by blanks.\n"
@@ -77,7 +83,9 @@ module JoinSpec {
     + "Full documentation <https://www.gnu.org/software/coreutils/join>\n"
     + "or available locally via: info '(coreutils) join invocation'\n"
   }
-  function VersionText(): BW.Bytes {
+
+  function VersionText(): Bytes
+  {
     "join (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
     + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
@@ -87,188 +95,386 @@ module JoinSpec {
     + "Written by Mike Haertel.\n"
   }
 
-  const TryHelp: BW.Bytes := "Try 'join --help' for more information.\n"
-  const DisorderSummary: BW.Bytes := "join: input is not in sorted order\n"
-  const BothStdin: BW.Bytes := "join: both files cannot be standard input\n"
 
-  function NatText(n: nat): BW.Bytes
-    decreases n
-  { if n < 10 then [('0' as int+n) as char] else NatText(n/10)+[('0' as int+n%10) as char] }
-  function Quote(text: string): BW.Bytes { E.SpecLocaleQuoteBytes(U.Encode(text)) }
-  function ParseErrorText(err: CliTypes.ParseError): BW.Bytes {
-    var token := U.Encode(err.rawToken);
-    if err.kind == CliTypes.UnknownOption then
-      (if |token|>2 && token[..2] == "--" then "join: unrecognized option '"+token+"'\n"
-       else "join: invalid option -- '"+(if |token|>1 then [token[1]] else [])+"'\n")+TryHelp
-    else if err.kind == CliTypes.MissingValue then
-      (if |token|>2 && token[..2] == "--" then "join: option '"+token+"' requires an argument\n"
-       else "join: option requires an argument -- '"+(if |token|>1 then [token[|token|-1]] else [])+"'\n")+TryHelp
-    else if err.kind == CliTypes.Ambiguous then
-      "join: option '"+token+"' is ambiguous; possibilities: "+
-      (if |token| >= 3 && token[..3] == "--=" then
-         "'--ignore-case' '--check-order' '--nocheck-order' '--zero-terminated' '--header' '--help' '--version'"
-       else "'--header' '--help'")+"\n"+TryHelp
-    else "join: option '"+token+"' doesn't allow an argument\n"+TryHelp
+  const OnWriteError := OutputFailure("join: write error", 1, AtNextOutput)
+
+  function FileErrorText(operand: string, reason: string): Bytes
+  {
+    "join: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(operand)) + ": " + Utf8.Encode(reason) + "\n"
   }
-  function ArgumentMessage(error: S.ArgumentError): BW.Bytes {
-    match error
-    case Missing => "join: missing operand\n"+TryHelp
-    case MissingAfter(text) => "join: missing operand after "+Quote(text)+"\n"+TryHelp
-    case Extra(text) => "join: extra operand "+E.SpecQuoteAfBytes(U.Encode(text))+"\n"+TryHelp
-    case BadField(text) => "join: invalid field number: "+Quote(text)+"\n"
-    case BadFile(text) => "join: invalid file number: "+Quote(text)+"\n"
-    case BadFormat(text,kind) => "join: "+(if kind == 1 then "invalid field specifier: " else "invalid file number in field spec: ")+Quote(text)+"\n"
-    case IncompatibleFields(a,b) => "join: incompatible join fields "+NatText(a)+", "+NatText(b)+"\n"
-    case ConflictingFiller => "join: conflicting empty-field replacement strings\n"
-    case MultiTab(text) => "join: multi-character tab "+Quote(text)+"\n"
-    case IncompatibleTabs => "join: incompatible tabs\n"
-    case Parse(error) => ParseErrorText(error)
+
+  function ReadErrorText(reason: string): Bytes
+  {
+    "join: read error: " + Utf8.Encode(reason) + "\n"
   }
-  function Mode(cmd: S.JoinCmdRaw): S.Mode {
-    if !S.IsRunning(cmd) then cmd.mode
-    else if |cmd.operands| == 0 then S.Error(S.Missing)
-    else if |cmd.operands| == 1 then S.Error(S.MissingAfter(cmd.operands[0]))
-    else if |cmd.operands| > 2 then S.Error(S.Extra(cmd.operands[2])) else S.Run
+
+  // The message has a reason if errno still holds the range error of a number.
+  function BothStdinText(rangeError: bool, reason: string): Bytes
+  {
+    if rangeError then "join: both files cannot be standard input: " + Utf8.Encode(reason) + "\n"
+    else "join: both files cannot be standard input\n"
   }
-  function FileError(path: string, message: string): BW.Bytes {
-    "join: "+E.SpecQuoteFBytes(U.Encode(path))+": "+U.Encode(message)+"\n"
+
+  // The part of a line that "%.*s" shows: up to a NUL and at most INT_MAX bytes.
+  predicate Shown(line: Bytes, shown: Bytes)
+  {
+    |shown| <= |line| && |shown| <= 2147483647 && shown == line[..|shown|] && '\0' !in shown &&
+    (|shown| == |line| || |shown| == 2147483647 || line[|shown|] == '\0')
   }
-  function BothStdinError(message: string): BW.Bytes {
-    "join: both files cannot be standard input: "+U.Encode(message)+"\n"
+
+  function DisorderText(operand: string, number: nat, shown: Bytes): Bytes
+  {
+    "join: " + Utf8.Encode(operand) + ":" + Utf8.Encode(Decimal.NatText(number)) + ": is not sorted: " + shown + "\n"
   }
-  function ReadError(message: string): BW.Bytes { "join: read error: "+U.Encode(message)+"\n" }
-  function WriteError(message: string): BW.Bytes { "join: write error: "+U.Encode(message)+"\n" }
-  function OrderError(path: string, line: nat, display: BW.Bytes): BW.Bytes {
-    "join: "+U.Encode(path)+":"+NatText(line)+": is not sorted: "+display+"\n"
+
+  const UnsortedText: Bytes := "join: input is not in sorted order\n"
+
+  ghost function JoinOptions(raw: JoinCmdRaw): Options
+  {
+    var args := raw.args;
+    var split := SplitAt(args);
+    var fillers := FillerTexts(args);
+    Options(
+      JoinIndex(args, 1), JoinIndex(args, 2), raw.ignoreCase, split, OutputSeparator(args),
+      if fillers == [] then [] else Utf8.Encode(fillers[0]),
+      if raw.zero then '\0' else '\n',
+      exists p | 0 <= p < |args| :: args[p].Unpairable? && FileNumber(args[p].text) == 1,
+      exists p | 0 <= p < |args| :: args[p].Unpairable? && FileNumber(args[p].text) == 2,
+      !exists p | 0 <= p < |args| :: args[p].Unpairable? && args[p].suppress,
+      raw.header, Format("auto") in args, Columns(args, |args|), raw.order)
   }
-  function ReadFailed(result: BW.IOResult<BW.Bytes>): bool {
-    result.Err? && C.ReadResultStage(result) != BW.CloseFailed
+
+  // ---- The order of the reads ----
+
+  // GNU reads in stages: stage -2 the first line of each file, stage -1 with --header the second ones, and stage
+  // b >= 0 the lines that follow the lines of block b, those of file 1 first. Reading line |lines| finds the end.
+  datatype Read = Read(stage: int, side: nat, line: nat)
+
+  predicate Before(a: Read, b: Read)
+  {
+    a.stage < b.stage || (a.stage == b.stage && (a.side < b.side || (a.side == b.side && a.line < b.line)))
   }
-  function CloseFailed(result: BW.IOResult<BW.Bytes>): bool {
-    result.Err? && C.ReadResultStage(result) == BW.CloseFailed
+
+  // The two files as join takes them apart, with their blocks and whether a read failed.
+  datatype Merge = Merge(left: seq<Line>, right: seq<Line>, tiles: seq<Tile>, failed1: bool, failed2: bool)
+
+  function LinesAt(m: Merge, side: nat): seq<Line>
+  {
+    if side == 1 then m.left else m.right
   }
-  ghost predicate UsableData(cmd: S.JoinCmdRaw, result: BW.IOResult<BW.Bytes>, data: BW.Bytes) {
-    var raw := C.ReadResultData(result);
-    if !ReadFailed(result) then data == raw else
-    |data| <= |raw| && data == raw[..|data|] &&
-    (data == [] || data[|data|-1] == D.Delimiter(cmd)) &&
-    forall i: nat | |data| <= i < |raw| :: raw[i] != D.Delimiter(cmd)
+
+  predicate Holds(t: Tile, side: nat, line: int)
+  {
+    if side == 1 then t.l <= line < t.le else t.r <= line < t.re
   }
-  function FirstReadAborts(cmd: S.JoinCmdRaw, result: BW.IOResult<BW.Bytes>): bool {
-    ReadFailed(result) && D.Delimiter(cmd) !in C.ReadResultData(result)
+
+  predicate IsRead(o: Options, m: Merge, q: Read)
+  {
+    (q.side == 1 || q.side == 2) && q.line <= |LinesAt(m, q.side)| &&
+    if q.line == 0 then q.stage == -2
+    else if o.header && q.line == 1 then q.stage == -1
+    else 0 <= q.stage < |m.tiles| && Holds(m.tiles[q.stage], q.side, q.line - 1)
   }
-  ghost predicate DisplayPrefix(text: BW.Bytes, display: BW.Bytes) {
-    |display| <= |text| && |display| <= 2147483647 && display == text[..|display|] && '\0' !in display &&
-    (|display| == |text| || |display| == 2147483647 || text[|display|] == '\0')
+
+  // Block b is in the merge: both files still had a line. After the merge one file is read alone.
+  predicate Merging(m: Merge, b: int)
+    requires 0 <= b < |m.tiles|
+  {
+    m.tiles[b].l < |m.left| && m.tiles[b].r < |m.right|
   }
-  ghost predicate WarningDiagnostic(cmd: S.JoinCmdRaw, left: seq<D.Line>, right: seq<D.Line>,
-                                    events: seq<D.Read>, index: nat, output: BW.Bytes) {
-    if index == |events| then output == [] else
-    index < |events| &&
-    var e := events[index];
-    var lines := if e.side == 1 then left else right;
-    e.index < |lines| && |cmd.operands| == 2 &&
-    exists display: BW.Bytes :: DisplayPrefix(lines[e.index].text,display) &&
-                                output == OrderError(cmd.operands[if e.side == 1 then 0 else 1],e.index+1,display)
+
+  // ---- Disorder warnings ----
+
+  // The line of read `q` sorts before the one that it follows, and GNU checks it: with --check-order always,
+  // by default once a block of the merge had a line without a partner. The line after a header is not checked.
+  predicate Disorder(o: Options, m: Merge, q: Read)
+    requires IsRead(o, m, q)
+  {
+    var lines := LinesAt(m, q.side);
+    o.order != NoCheckOrder && 0 < q.line < |lines| && !(o.header && q.line == 1) &&
+    Less(Key(o, q.side, lines[q.line]), Key(o, q.side, lines[q.line - 1])) &&
+    (o.order == CheckOrder || exists b | 0 <= b < q.stage && b < |m.tiles| :: Merging(m, b) && !Pair(m.tiles[b]))
   }
-  datatype JoinWitnessData = JoinWitnessData(ldata: BW.Bytes, rdata: BW.Bytes, left: seq<D.Line>, right: seq<D.Line>,
-                                             tiles: seq<D.Tile>, events: seq<D.Read>, readCuts: seq<nat>, w1: nat, w2: nat, stop: nat,
-                                             message1: BW.Bytes, message2: BW.Bytes)
-  opaque ghost predicate JoinStructure(cmd: S.JoinCmdRaw, first: BW.IOResult<BW.Bytes>, second: BW.IOResult<BW.Bytes>,
-                                                                                                            w: JoinWitnessData) {
-    var ldata := w.ldata; var rdata := w.rdata; var left := w.left; var right := w.right;
-                                                                    var tiles := w.tiles; var events := w.events; var readCuts := w.readCuts;
-                                                                                                                  var w1 := w.w1; var w2 := w.w2; var stop := w.stop;
-                                                                                                                                                  |cmd.operands| == 2 &&
-                                                                                                                                                  UsableData(cmd,first,ldata) && UsableData(cmd,second,rdata) &&
-                                                                                                                                                  D.Records(cmd,ldata,left) && D.Records(cmd,rdata,right) &&
-                                                                                                                                                  D.ReadLayout(cmd,left,right,tiles,events,readCuts) &&
-                                                                                                                                                  D.FirstWarning(cmd,left,right,tiles,events,1,w1) && D.FirstWarning(cmd,left,right,tiles,events,2,w2) &&
-                                                                                                                                                  D.FirstFatal(cmd,left,right,tiles,events,w1,w2,ReadFailed(first),ReadFailed(second),stop)
+
+  // join warns about a file once: at its first such line.
+  ghost predicate Warns(o: Options, m: Merge, q: Read)
+  {
+    IsRead(o, m, q) && Disorder(o, m, q) &&
+    forall p: Read | IsRead(o, m, p) && p.side == q.side && p.line < q.line :: !Disorder(o, m, p)
   }
-  opaque ghost predicate JoinWitness(cmd: S.JoinCmdRaw, first: BW.IOResult<BW.Bytes>, second: BW.IOResult<BW.Bytes>,
-                                                                                                          w: JoinWitnessData, output: BW.Bytes, diagnostics: BW.Bytes, exit: int) {
-    var left := w.left; var right := w.right; var tiles := w.tiles;
-                                              var events := w.events; var readCuts := w.readCuts;
-                                                                      var w1 := w.w1; var w2 := w.w2; var stop := w.stop;
-                                                                                                      var message1 := w.message1; var message2 := w.message2;
-                                                                                                                                  |cmd.operands| == 2 && JoinStructure(cmd,first,second,w) &&
-                                                                                                                                  D.BodyOutput(cmd,left,right,tiles,events,readCuts,stop,output) &&
-                                                                                                                                  WarningDiagnostic(cmd,left,right,events,w1,message1) && WarningDiagnostic(cmd,left,right,events,w2,message2) &&
-                                                                                                                                  var warning1 := if w1 <= stop then message1 else [];
-                                                                                                                                  var warning2 := if w2 <= stop then message2 else [];
-                                                                                                                                  var warnings := if w1 <= w2 then warning1+warning2 else warning2+warning1;
-                                                                                                                                  var fatalOrder := cmd.order == S.CheckOrder && (stop == w1 || stop == w2) && stop < |events|;
-                                                                                                                                  diagnostics == warnings +
-                                                                                                                                  (if stop < |events| then if fatalOrder then [] else
-                                                                                                                                                           ReadError(C.CLocaleErrnoTextResult(C.ResultErrno(if events[stop].side == 1 then first else second)))
-                                                                                                                                   else if CloseFailed(first) then FileError(cmd.operands[0],C.CLocaleErrnoTextResult(C.ResultErrno(first)))
-                                                                                                                                   else if CloseFailed(second) then FileError(cmd.operands[1],C.CLocaleErrnoTextResult(C.ResultErrno(second)))
-                                                                                                                                   else if w1 < |events| || w2 < |events| then DisorderSummary else []) &&
-                                                                                                                                  exit == (if stop < |events| || CloseFailed(first) || CloseFailed(second) || w1 < |events| || w2 < |events| then 1 else 0)
+
+  ghost predicate WarnedInMerge(o: Options, m: Merge, side: nat)
+  {
+    exists q: Read :: Warns(o, m, q) && q.side == side && 0 <= q.stage < |m.tiles| && Merging(m, q.stage)
   }
-  opaque ghost predicate JoinResult(cmd: S.JoinCmdRaw, first: BW.IOResult<BW.Bytes>, second: BW.IOResult<BW.Bytes>,
-                                                                                                         output: BW.Bytes, diagnostics: BW.Bytes, exit: int) {
-    exists certificate: JoinWitnessData :: JoinWitness(cmd,first,second,certificate,output,diagnostics,exit)
+
+  // GNU gets to read `q` unless the run stops first. After the merge it reads the rest of a file for -a or -v,
+  // and else only to look for disorder that it has not reported for both files: the first of these reads always,
+  // the following ones until it has warned about the file.
+  ghost predicate Performed(o: Options, m: Merge, q: Read)
+    requires IsRead(o, m, q)
+  {
+    q.stage < 0 || Merging(m, q.stage) || (if q.side == 1 then o.unpaired1 else o.unpaired2) ||
+    (o.order != NoCheckOrder && !(WarnedInMerge(o, m, 1) && WarnedInMerge(o, m, 2)) &&
+     ((forall b | 0 <= b < q.stage :: Merging(m, b)) ||
+      forall p: Read | p.side == q.side && p.line < q.line :: !Warns(o, m, p)))
   }
-  ghost function Probe(fs: BW.FileSystem, observations: (BW.TrustedStreamRequest)->BW.TrustedStreamResult,
-                       operand: string): BW.IOResult<BW.Bytes> {
-    if operand == "-" then R.Ok([]) else C.ObservedOpenReadFileResultFields(fs,observations,operand)
+
+  // ---- The end of the run ----
+
+  // A read at which join ends at once: one that failed, or with --check-order the first disorder.
+  ghost predicate Fatal(o: Options, m: Merge, q: Read)
+  {
+    IsRead(o, m, q) && Performed(o, m, q) &&
+    ((q.line == |LinesAt(m, q.side)| && (if q.side == 1 then m.failed1 else m.failed2)) ||
+     (o.order == CheckOrder && Warns(o, m, q)))
   }
-  ghost function ReadInput(fs: BW.FileSystem, observations: (BW.TrustedStreamRequest)->BW.TrustedStreamResult,
-                           input: BW.Bytes, operand: string): BW.IOResult<BW.Bytes> {
-    if operand == "-" then C.ObservedReadStdinResultFields(input,observations)
-    else C.ObservedReadFileResultFields(fs,observations,operand)
+
+  ghost predicate Stops(o: Options, m: Merge, stop: Read)
+  {
+    Fatal(o, m, stop) && forall q: Read | Fatal(o, m, q) :: !Before(q, stop)
   }
-  ghost function Remaining(observations: (BW.TrustedStreamRequest)->BW.TrustedStreamResult,
-                           input: BW.Bytes, operand: string): BW.Bytes {
-    if operand == "-" then C.ObservedReadStdinRemainingFields(input,observations) else input
+
+  // The run got past read `q`, or ended there.
+  ghost predicate Reached(o: Options, m: Merge, q: Read)
+  {
+    forall stop: Read | Stops(o, m, stop) :: !Before(stop, q)
   }
-  opaque twostate predicate Prepared(cmd: S.JoinCmdRaw, io: BenchIO.IO, output: BW.Bytes, diagnostics: BW.Bytes, exit: int)
+
+  // The warning that join prints at read `q`.
+  ghost predicate Warned(o: Options, m: Merge, q: Read)
+  {
+    Warns(o, m, q) && Performed(o, m, q) && Reached(o, m, q)
+  }
+
+  // ---- The report ----
+
+  // ---- What a merge prints ----
+
+  ghost predicate StopsNotBefore(o: Options, m: Merge, b: int)
+  {
+    forall stop: Read | Stops(o, m, stop) :: b <= stop.stage
+  }
+
+  // The header is printed once the first lines of both files are read.
+  ghost function Header(o: Options, m: Merge): Bytes
+  {
+    if StopsNotBefore(o, m, -1) then HeaderText(o, m.left, m.right) else []
+  }
+
+  // A single line is printed before the next line is read, so also when that read ends the run.
+  ghost function BeforeReads(o: Options, m: Merge, b: nat): Bytes
+    requires b < |m.tiles|
+  {
+    var t := m.tiles[b];
+    if InFiles(t, m.left, m.right) && !Pair(t) && StopsNotBefore(o, m, b) then TileText(o, m.left, m.right, t) else []
+  }
+
+  // The pairs of a block are printed after the reads of its stage.
+  ghost function AfterReads(o: Options, m: Merge, b: nat): Bytes
+    requires b < |m.tiles|
+  {
+    var t := m.tiles[b];
+    if InFiles(t, m.left, m.right) && Pair(t) && StopsNotBefore(o, m, b + 1) then TileText(o, m.left, m.right, t) else []
+  }
+
+  // The output of the header and the first n blocks.
+  ghost function Blocks(o: Options, m: Merge, n: nat): Bytes
+    requires n <= |m.tiles|
+  {
+    var texts: seq<Bytes> := seq(n, b requires 0 <= b < n => BeforeReads(o, m, b) + AfterReads(o, m, b));
+    Header(o, m) + Concat(texts)
+  }
+
+  // The warnings of the run in print order; there is at most one for each file.
+  ghost predicate Warnings(o: Options, m: Merge, warnings: seq<Read>)
+  {
+    (forall q: Read :: q in warnings <==> Warned(o, m, q)) &&
+    forall i, j | 0 <= i < j < |warnings| :: Before(warnings[i], warnings[j])
+  }
+
+  ghost predicate WarningText(m: Merge, files: seq<string>, q: Read, text: Bytes)
+    requires |files| == 2
+  {
+    (q.side == 1 || q.side == 2) && q.line < |LinesAt(m, q.side)| &&
+    exists shown: Bytes :: Shown(LinesAt(m, q.side)[q.line].text, shown) &&
+                           text == DisorderText(files[q.side - 1], q.line + 1, shown)
+  }
+
+  // The run ended at a read of `side` that failed.
+  ghost predicate FailedAt(o: Options, m: Merge, side: nat)
+  {
+    exists stop: Read :: Stops(o, m, stop) && stop.side == side && stop.line == |LinesAt(m, side)|
+  }
+
+  predicate ReadingFails(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) != CloseFailed
+  }
+
+  predicate ClosingFails(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) == CloseFailed
+  }
+
+  // How the run ends: after a failed read join says so, and a fatal disorder was its last word. Otherwise it
+  // closes both files and then reports disorder.
+  ghost function Ending(o: Options, m: Merge, files: seq<string>, first: IOResult<Bytes>, second: IOResult<Bytes>): Bytes
+    requires |files| == 2
+  {
+    if FailedAt(o, m, 1) && first.Err? then ReadErrorText(ErrorReason(first.e))
+    else if FailedAt(o, m, 2) && second.Err? then ReadErrorText(ErrorReason(second.e))
+    else if exists stop: Read :: Stops(o, m, stop) then []
+    else if first.Err? && ClosingFails(first) then FileErrorText(files[0], ErrorReason(first.e))
+    else if second.Err? && ClosingFails(second) then FileErrorText(files[1], ErrorReason(second.e))
+    else if exists q: Read :: Warned(o, m, q) then UnsortedText
+    else []
+  }
+
+  // The output is cut into `chunks` where the warnings come: the warning of a read follows the output that join
+  // printed before the reads of its stage. The closing line follows all output.
+  ghost predicate CutReport(
+    o: Options, m: Merge, files: seq<string>, first: IOResult<Bytes>, second: IOResult<Bytes>,
+    warnings: seq<Read>, chunks: seq<Bytes>, report: Report
+  )
+    requires |files| == 2
+  {
+    Warnings(o, m, warnings) && |chunks| == |warnings| + 1 && Concat(chunks) == Blocks(o, m, |m.tiles|) &&
+    |report.parts| == 2 * |warnings| + 2 &&
+    (forall i: nat | i < |warnings| ::
+       0 <= warnings[i].stage < |m.tiles| &&
+       Concat(chunks[..i + 1]) == Blocks(o, m, warnings[i].stage) + BeforeReads(o, m, warnings[i].stage) &&
+       report.parts[2 * i] == Out(chunks[i]) && report.parts[2 * i + 1].Diag? &&
+       WarningText(m, files, warnings[i], report.parts[2 * i + 1].text)) &&
+    report.parts[2 * |warnings|] == Out(chunks[|warnings|]) &&
+    report.parts[2 * |warnings| + 1] == Diag(Ending(o, m, files, first, second)) &&
+    report.exit ==
+    if (exists q: Read :: Fatal(o, m, q)) || ClosingFails(first) || ClosingFails(second) || warnings != []
+    then 1 else 0
+  }
+
+  ghost predicate MergeReport(
+    o: Options, m: Merge, files: seq<string>, first: IOResult<Bytes>, second: IOResult<Bytes>, report: Report
+  )
+    requires |files| == 2
+  {
+    exists warnings: seq<Read>, chunks: seq<Bytes> :: CutReport(o, m, files, first, second, warnings, chunks, report)
+  }
+
+  // ---- The run ----
+
+  // The lines of one file as far as they were read.
+  ghost predicate LinesRead(o: Options, result: IOResult<Bytes>, lines: seq<Line>)
+  {
+    LinesOf(C.ReadResultData(result), o.delimiter, ReadingFails(result),
+            seq(|lines|, i requires 0 <= i < |lines| => lines[i].text)) &&
+    forall i: nat | i < |lines| :: FieldsOf(lines[i].text, o.split, lines[i].fields)
+  }
+
+  ghost predicate Joined(
+    o: Options, files: seq<string>, first: IOResult<Bytes>, second: IOResult<Bytes>, report: Report
+  )
+    requires |files| == 2
+  {
+    exists left: seq<Line>, right: seq<Line>, tiles: seq<Tile> ::
+      LinesRead(o, first, left) && LinesRead(o, second, right) && Tiles(o, left, right, tiles) &&
+      MergeReport(o, Merge(left, right, tiles, ReadingFails(first), ReadingFails(second)), files, first, second, report)
+  }
+
+  // GNU opens a file with a name; standard input is open already.
+  ghost function Opening(fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, before: InputState,
+                         operand: string): IOResult<Bytes>
+  {
+    if operand == "-" then Result.Ok([]) else C.ObservedOpenReadFileResultFields(fs, before, streams, operand)
+  }
+
+  function AfterOpening(before: InputState, operand: string): InputState
+  {
+    if operand == "-" then before else C.InputAfterFileRead(before)
+  }
+
+  predicate CannotOpen(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) == OpenFailed
+  }
+
+  // The file that fails its first read gives no line, so join ends before it reads the second.
+  predicate FirstReadFails(delimiter: RawByte, result: IOResult<Bytes>)
+  {
+    ReadingFails(result) && delimiter !in C.ReadResultData(result)
+  }
+
+  // The model reads a whole file at once, the first file before the second.
+  ghost predicate ReadRun(
+    o: Options, files: seq<string>, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    before: InputState, first: IOResult<Bytes>, middle: InputState, after: InputState, report: Report
+  )
+    requires |files| == 2
+  {
+    var inputs := InputsOf(files);
+    InputRead(inputs[0], fs, streams, before, middle, first) &&
+    if FirstReadFails(o.delimiter, first) then
+      after.bytes == middle.bytes && report == Rejected(ReadErrorText(ErrorReason(first.e)), 1)
+    else
+      exists second: IOResult<Bytes>, rest: InputState ::
+        InputRead(inputs[1], fs, streams, middle, rest, second) && after.bytes == rest.bytes &&
+        Joined(o, files, first, second, report)
+  }
+
+  // join opens both files, refuses to take standard input twice, and then reads them.
+  ghost predicate FilesRun(
+    raw: JoinCmdRaw, o: Options, files: seq<string>, fs: FileSystem,
+    streams: TrustedStreamRequest -> TrustedStreamResult, before: InputState, after: InputState, report: Report
+  )
+    requires |files| == 2
+  {
+    var opened1 := Opening(fs, streams, before, files[0]);
+    var between := AfterOpening(before, files[0]);
+    var opened2 := Opening(fs, streams, between, files[1]);
+    var start := AfterOpening(between, files[1]);
+    if CannotOpen(opened1) then
+      after.bytes == before.bytes && report == Rejected(FileErrorText(files[0], ErrorReason(opened1.e)), 1)
+    else if CannotOpen(opened2) then
+      after.bytes == before.bytes && report == Rejected(FileErrorText(files[1], ErrorReason(opened2.e)), 1)
+    else if files[0] == "-" && files[1] == "-" then
+      after.bytes == before.bytes &&
+      report == Rejected(BothStdinText(RangeErrorLeft(raw.args), C.CLocaleErrnoTextResult(Errnos.ERANGE)), 1)
+    else
+      exists first: IOResult<Bytes>, middle: InputState :: ReadRun(o, files, fs, streams, start, first, middle, after, report)
+  }
+
+  // The files are the two operands that are not taken as values, in their order.
+  ghost predicate FileOperands(args: seq<Arg>, first: nat, second: nat)
+  {
+    first < second && IsFile(args, first) && IsFile(args, second) && FileSet(args) == {first, second}
+  }
+
+  twostate predicate PreparedSpec(raw: JoinCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    var mode := Mode(cmd);
-    if mode != S.Run then
-      io.stdin() == old(io.stdin()) &&
-      output == (if mode == S.Help then HelpText() else if mode == S.Version then VersionText() else []) &&
-      diagnostics == (if mode.Error? then ArgumentMessage(mode.error) else []) &&
-      exit == (if mode.Error? then 1 else 0)
+    var args := raw.args;
+    var fault := ArgumentFault(args);
+    if fault != [] then
+      io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(fault, 1)
+    else if raw.errors != [] then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Rejected(CliText.ParseErrorText("join", raw.errors[0]), 1)
+    else if !raw.mode.ModeRun? then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
+    else if |FileSet(args)| < 2 then
+      io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(MissingOperandText(raw, |FileSet(args)|), 1)
+    else if LateFault(args) != [] then
+      io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(LateFault(args), 1)
     else
-      |cmd.operands| == 2 &&
-      var op1 := cmd.operands[0]; var op2 := cmd.operands[1];
-                                  var probe1 := Probe(old(io.fs()),old(io.trustedStreams()),op1);
-                                  var probe2 := Probe(old(io.fs()),old(io.trustedStreams()),op2);
-                                  if probe1.Err? || probe2.Err? || (op1 == "-" && op2 == "-") then
-                                    io.stdin() == old(io.stdin()) && output == [] && exit == 1 &&
-                                    diagnostics == (if probe1.Err? then FileError(op1,C.CLocaleErrnoTextResult(C.ResultErrno(probe1)))
-                                                    else if probe2.Err? then FileError(op2,C.CLocaleErrnoTextResult(C.ResultErrno(probe2))) else if cmd.mode == S.RunWithRangeError then BothStdinError(C.CLocaleErrnoTextResult(Errno.ERANGE)) else BothStdin)
-                                  else
-                                    var first := ReadInput(old(io.fs()),old(io.trustedStreams()),old(io.stdin()),op1);
-                                    var after1 := Remaining(old(io.trustedStreams()),old(io.stdin()),op1);
-                                    if FirstReadAborts(cmd,first) then
-                                      io.stdin() == after1 && output == [] && exit == 1 &&
-                                      diagnostics == ReadError(C.CLocaleErrnoTextResult(C.ResultErrno(first)))
-                                    else
-                                      var second := ReadInput(old(io.fs()),old(io.trustedStreams()),after1,op2);
-                                      io.stdin() == Remaining(old(io.trustedStreams()),after1,op2) &&
-                                      JoinResult(cmd,first,second,output,diagnostics,exit)
+      exists first: nat, second: nat | FileOperands(args, first, second) ::
+        FilesRun(raw, JoinOptions(raw), [args[first].text, args[second].text], old(io.fs()), old(io.trustedStreams()),
+                 old(io.stdin()), io.stdin(), report)
   }
-  ghost predicate Emitted(observations: (BW.TrustedStreamRequest)->BW.TrustedStreamResult,
-                          beforeOut: BW.Bytes, beforeErr: BW.Bytes, afterOut: BW.Bytes, afterErr: BW.Bytes,
-                          output: BW.Bytes, diagnostic: BW.Bytes, normal: int, exit: int) {
-    var written := if output == [] then BW.StreamWriteResult(0,beforeOut,0) else observations(BW.StreamWriteStdout(beforeOut,output));
-    written.StreamWriteResult? &&
-    var errors := diagnostic + (if written.err == 0 then [] else WriteError(C.CLocaleErrnoTextResult(written.err)));
-    var reported := if errors == [] then BW.StreamWriteResult(0,beforeErr,0) else observations(BW.StreamWriteStderr(beforeErr,errors));
-    reported.StreamWriteResult? &&
-    (if output == [] then afterOut == beforeOut else C.WriteStdoutSpec(beforeOut,observations,afterOut,output,written.committed,written.err)) &&
-    (if errors == [] then afterErr == beforeErr else C.WriteStderrSpec(beforeErr,observations,afterErr,errors,reported.committed,reported.err)) &&
-    exit == (if written.err != 0 || reported.err != 0 then 1 else normal)
-  }
-  twostate predicate Spec(raw: S.JoinCmdRaw, io: BenchIO.IO, exit: int)
+
+  twostate predicate Spec(raw: JoinCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists output: BW.Bytes, diagnostic: BW.Bytes, normal: int :: Prepared(raw,io,output,diagnostic,normal) &&
-                                                                  Emitted(old(io.trustedStreams()),old(io.stdout()),old(io.stderr()),io.stdout(),io.stderr(),output,diagnostic,normal,exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
