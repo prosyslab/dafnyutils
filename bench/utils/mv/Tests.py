@@ -1359,6 +1359,9 @@ def test_directory_named_twice_matches_coreutils(args: list[str]) -> None:
         (["d/", "d/a", "a~", "a~>d/a~"], ["-b", "-v", "a~", "d/a"]),
         (["a.~1~", "a"], ["--backup=numbered", "-v", "a.~1~", "a"]),
         (["a.~1~", "a"], ["-b", "-v", "a.~1~", "a"]),
+        (["~"], ["-b", "~", ""]),
+        (["x"], ["-S", "x", "x", ""]),
+        (["x"], ["-b", "-v", "x", ""]),
     ],
 )
 def test_backup_of_source_matches_coreutils(layout: list[str], args: list[str]) -> None:

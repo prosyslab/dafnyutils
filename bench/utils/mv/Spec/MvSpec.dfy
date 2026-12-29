@@ -766,6 +766,10 @@ module MvSpec {
         outcome == Failed(
           [Diag("mv: backing up " + Named(settings, destination) + " might destroy source;  " + Quoted(source) +
                 " not moved\n")])
+      else if name == "" then
+        // There is nothing to move aside: the rename of an empty name finds nothing.
+        Placed(context, settings, history, source, destination, name, status, Errno.EEXIST, "", before, after,
+               outcome)
       else
         exists crosses: bool ::
           CrossesDevices(context, settings, before, source, destination, crosses) &&
@@ -822,7 +826,7 @@ module MvSpec {
           outcome == Failed(
             [Diag("mv: will not overwrite just-created " + Named(settings, destination) + " with " + Quoted(source) +
                   "\n")])
-        else if settings.backup != BackupOff && name != "" && !BaseName(source, ".") && !BaseName(source, "..")
+        else if settings.backup != BackupOff && !BaseName(source, ".") && !BaseName(source, "..")
         then BackedUp(context, settings, history, source, destination, name, status, before, after, outcome)
         else
           Placed(context, settings, history, source, destination, name, status, Errno.EEXIST, "", before, after,

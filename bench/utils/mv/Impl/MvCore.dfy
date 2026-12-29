@@ -840,6 +840,10 @@ module MvCore {
               " not moved\n")]);
       return;
     }
+    if name == "" {
+      outcome := Place(settings, history, source, destination, name, status, Errno.EEXIST, "", io, context);
+      return;
+    }
     var crosses := Crosses(settings, source, destination, io, context);
     assert CrossesDevices(context, settings, before, source, destination, crosses);
     if crosses {
@@ -922,7 +926,7 @@ module MvCore {
       return;
     }
     var base := BaseOf(source);
-    var backs := settings.backup != BackupOff && name != "" && base != "." && base != "..";
+    var backs := settings.backup != BackupOff && base != "." && base != "..";
     Proof.OneBase(source, base);
     if backs {
       outcome := BackUp(settings, history, source, destination, name, status, io, context);
