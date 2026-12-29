@@ -1,5 +1,8 @@
 # join maintenance validation
 
+This record describes the join sources of commit 56dbbad and does not follow later changes of the code. For the
+current scope and contract read [join.md](join.md) and the files in `Spec/`.
+
 This is repository-maintenance evidence, not an evaluated-run memory snapshot.
 The candidate contract is `join.md` and its analyzed Dafny specification closure.
 The generated profile and workspace seed paths exclude this document, `Tests.py`

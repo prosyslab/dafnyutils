@@ -1,5 +1,8 @@
 # Date contributor-maintenance record
 
+This record describes the date sources of commit 56dbbad and does not follow later changes of the code. For the
+current scope and contract read [date.md](date.md) and the files in `Spec/`.
+
 This is contributor-maintenance memory, not an authorized evaluated-run input.
 It is not a declared task resource. An evaluated run may read it only when its
 protocol explicitly authorizes this record; the title alone grants no access.

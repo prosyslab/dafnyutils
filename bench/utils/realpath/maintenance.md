@@ -1,5 +1,8 @@
 # Realpath contribution maintenance record
 
+This record describes the realpath sources of commit 56dbbad and does not follow later changes of the code. For the
+current scope and contract read [realpath.md](realpath.md) and the files in `Spec/`.
+
 This is repository-maintenance memory, not public benchmark input. Candidate
 profiles exclude this file, the completed solution, and external evidence.
 

@@ -1,5 +1,8 @@
 # dd contributor-maintenance record
 
+This record describes the dd sources of commit 56dbbad and does not follow later changes of the code. For the
+current scope and contract read [dd.md](dd.md) and the files in `Spec/`.
+
 This is repository maintenance, not an evaluated benchmark run. This record is
 excluded from public task resources and candidate workspace materialization.
 It summarizes external evidence; logs, metrics, binaries and mismatch bundles
