@@ -102,29 +102,65 @@ module RealpathCore {
     }
   }
 
+  // The first segment of `suffix` that is not a dot decides whether it needs a directory.
+  lemma FirstNamed(suffix: string, dots: nat)
+    requires |suffix| > 0 && suffix[0] == '/'
+    requires dots < |BW.SplitSegments(suffix, 0, 0)| && BW.SplitSegments(suffix, 0, 0)[dots] != "."
+    requires forall j: nat | j < dots :: BW.SplitSegments(suffix, 0, 0)[j] == "."
+    ensures Spec.DirectorySuffix(suffix) == (BW.SplitSegments(suffix, 0, 0)[dots] == "..")
+  {
+    var parts := BW.SplitSegments(suffix, 0, 0);
+    if parts[dots] != ".." {
+      forall i: nat | i < |parts| && parts[i] == ".."
+        ensures !(forall j: nat | j < i :: parts[j] == ".")
+      {
+        assert dots < i;
+      }
+    }
+  }
+
   method NeedsDirectory(suffix: string) returns (needed: bool)
     ensures needed == Spec.DirectorySuffix(suffix)
   {
     if suffix == "" || suffix[0] != '/' { return false; }
-    var parts := BW.SplitSegments(suffix, 0, 0);
-    var i := 0;
-    while i < |parts| && parts[i] == "."
-      invariant 0 <= i <= |parts|
-      invariant forall j: nat | j < i :: parts[j] == "."
-      decreases |parts| - i
-    { i := i + 1; }
-    needed := i == |parts| || parts[i] == "..";
-    if !needed {
-      assert forall j: nat | j < |parts| && parts[j] == ".." ::
-          !(forall k: nat | k < j :: parts[k] == ".") by {
-        forall j: nat | j < |parts| && parts[j] == ".."
-          ensures !(forall k: nat | k < j :: parts[k] == ".")
-        {
-          if j < i { assert parts[j] == "."; }
-          else if j > i { assert parts[i] != "."; }
+    // Segments are split off only up to the first name: a suffix can hold the rest of a long path.
+    ghost var parts := BW.SplitSegments(suffix, 0, 0);
+    ghost var dots: nat := 0;
+    var i, start := 0, 0;
+    while i < |suffix|
+      invariant 0 <= start <= i <= |suffix|
+      invariant dots <= |parts| && parts[dots..] == BW.SplitSegments(suffix, i, start)
+      invariant forall j: nat | j < dots :: parts[j] == "."
+      decreases |suffix| - i
+    {
+      if suffix[i] == '/' {
+        if start < i {
+          var part := suffix[start..i];
+          assert parts[dots..] == [part] + BW.SplitSegments(suffix, i + 1, i + 1);
+          assert parts[dots] == part;
+          if part != "." {
+            FirstNamed(suffix, dots);
+            return part == "..";
+          }
+          assert parts[dots + 1..] == BW.SplitSegments(suffix, i + 1, i + 1);
+          dots := dots + 1;
         }
+        start := i + 1;
+      }
+      i := i + 1;
+    }
+    if start < |suffix| {
+      var last := suffix[start..];
+      assert i == |suffix| && suffix[start..i] == last;
+      assert parts[dots..] == [last];
+      assert parts[dots] == last;
+      if last != "." {
+        FirstNamed(suffix, dots);
+        return last == "..";
       }
     }
+    assert forall j: nat | j < |parts| :: parts[j] == ".";
+    needed := true;
   }
 
   method ObserveStatus(io: BenchIO.IO, path: string) returns (status: Spec.Status)
@@ -134,42 +170,83 @@ module RealpathCore {
     status := Spec.ObservedStatus(result.Ok?, C.ResultValue(result, false), C.ResultErrno(result));
   }
 
+  // The components of a path that are still to be interpreted, each with the text that follows it.
+  datatype Pending = Done | Next(expr: Spec.PathExpr, suffix: string, rest: Pending)
+
+  // `pending` leads from `parent`, which is followed by `parentSuffix`, down to `expr`.
+  ghost predicate Leads(pending: Pending, parent: Spec.PathExpr, parentSuffix: string,
+                        expr: Spec.PathExpr, suffix: string)
+    decreases pending
+  {
+    match pending
+    case Done => parent == expr && parentSuffix == suffix
+    case Next(child, rest, next) =>
+      child.Child? && child.parent == parent && parentSuffix == "/" + child.name + rest &&
+      Leads(next, child, rest, expr, suffix)
+  }
+
+  // The interpreters walk a path with loops: it can have more components than the stack takes frames.
+  method Unwind(expr: Spec.PathExpr, suffix: string)
+    returns (anchor: Spec.PathExpr, anchorSuffix: string, pending: Pending)
+    ensures anchor.Anchor? && Leads(pending, anchor, anchorSuffix, expr, suffix)
+  {
+    anchor, anchorSuffix, pending := expr, suffix, Done;
+    while anchor.Child?
+      invariant Leads(pending, anchor, anchorSuffix, expr, suffix)
+      decreases anchor
+    {
+      pending := Next(anchor, anchorSuffix, pending);
+      anchorSuffix := "/" + anchor.name + anchorSuffix;
+      anchor := anchor.parent;
+    }
+  }
+
   method InterpretStrip(expr: Spec.PathExpr, existence: S.Existence,
                         suffix: string, io: BenchIO.IO)
     returns (result: Spec.PathResult, ghost proof: Spec.MeaningProof)
     ensures Spec.Meaning(io.fs(), io.trustedNativeFailures(), existence,
                          expr, suffix, result, proof)
-    decreases expr
   {
     hide *;
-    if expr.Anchor? {
-      PathProof.Directory(io.fs(), io.trustedNativeFailures(), existence, expr.directory, suffix);
-      return Spec.Ok(expr.directory), Spec.DirectoryMeaning;
+    var anchor, anchorSuffix, pending := Unwind(expr, suffix);
+    PathProof.Directory(io.fs(), io.trustedNativeFailures(), existence, anchor.directory, anchorSuffix);
+    result, proof := Spec.Ok(anchor.directory), Spec.DirectoryMeaning;
+    ghost var done, text := anchor, anchorSuffix;
+    while pending.Next?
+      invariant Leads(pending, done, text, expr, suffix)
+      invariant Spec.Meaning(io.fs(), io.trustedNativeFailures(), existence, done, text, result, proof)
+      decreases pending
+    {
+      reveal Leads();
+      var current, rest := pending.expr, pending.suffix;
+      assert current.Child? && current.parent == done && text == "/" + current.name + rest;
+      assert Leads(pending.rest, current, rest, expr, suffix);
+      var parent := result;
+      ghost var prior := proof;
+      ghost var rule := Spec.SameDirectory;
+      if !parent.Ok? {
+        rule := Spec.InheritedFailure;
+        PathProof.Failure(io.fs(), io.trustedNativeFailures(), existence, parent, current.name, rest);
+      } else if current.name == "" || current.name == "." {
+        PathProof.Same(io.fs(), io.trustedNativeFailures(), existence, parent, current.name, rest);
+      } else if current.name == ".." {
+        var value := Parent(parent.v);
+        result := Spec.Ok(value);
+        rule := Spec.ParentDirectory;
+        PathProof.Up(io.fs(), io.trustedNativeFailures(), existence, parent.v, current.name, rest, value);
+      } else {
+        var status;
+        result, status := Ordinary(parent.v, current.name, existence, rest, io);
+        rule := Spec.Ordinary(status);
+        PathProof.Name(io.fs(), io.trustedNativeFailures(), existence,
+                       parent.v, current.name, rest, result, status);
+      }
+      PathProof.Child(io.fs(), io.trustedNativeFailures(), existence, current.parent,
+                      current.name, rest, parent, result, prior, rule);
+      proof := Spec.ChildMeaning(prior, parent, rule);
+      done, text, pending := current, rest, pending.rest;
     }
-    var parent, prior := InterpretStrip(expr.parent, existence, "/" + expr.name + suffix, io);
-    ghost var rule := Spec.SameDirectory;
-    if !parent.Ok? {
-      result := parent;
-      rule := Spec.InheritedFailure;
-      PathProof.Failure(io.fs(), io.trustedNativeFailures(), existence, parent, expr.name, suffix);
-    } else if expr.name == "" || expr.name == "." {
-      result := parent;
-      PathProof.Same(io.fs(), io.trustedNativeFailures(), existence, parent, expr.name, suffix);
-    } else if expr.name == ".." {
-      var value := Parent(parent.v);
-      result := Spec.Ok(value);
-      rule := Spec.ParentDirectory;
-      PathProof.Up(io.fs(), io.trustedNativeFailures(), existence, parent.v, expr.name, suffix, value);
-    } else {
-      var status;
-      result, status := Ordinary(parent.v, expr.name, existence, suffix, io);
-      rule := Spec.Ordinary(status);
-      PathProof.Name(io.fs(), io.trustedNativeFailures(), existence,
-                     parent.v, expr.name, suffix, result, status);
-    }
-    PathProof.Child(io.fs(), io.trustedNativeFailures(), existence, expr.parent,
-                    expr.name, suffix, parent, result, prior, rule);
-    proof := Spec.ChildMeaning(prior, parent, rule);
+    reveal Leads();
   }
 
   method Ordinary(parent: string, name: string, existence: S.Existence,
@@ -179,7 +256,9 @@ module RealpathCore {
                                  parent, name, suffix, result, status)
   {
     var path := Spec.ChildPath(parent, name);
-    var needsDirectory := NeedsDirectory(suffix);
+    // Missing components need no directory, so -m does not look at the rest of the path.
+    var needsDirectory := false;
+    if existence != S.Missing { needsDirectory := NeedsDirectory(suffix); }
     status := Spec.NoStatus;
     if existence != S.Missing && (needsDirectory || suffix == "") {
       status := ObserveStatus(io, if needsDirectory then path + "/" else path);
@@ -219,25 +298,39 @@ module RealpathCore {
     decreases 20 - before.warm, Spec.NativeRecordCapacity - |before.seen|, Depth(expr), 1
   {
     hide *;
-    reveal ValidHistory(), Extends(), Depth();
+    reveal ValidHistory(), Extends();
     ghost var first := io.statusCursor();
-    if expr.Anchor? {
-      PathProof.PhysicalDirectory(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                  first, existence, expr.directory, suffix, before);
-      return Spec.Ok(expr.directory), before, Spec.PhysicalDirectory;
+    var anchor, anchorSuffix, pending := Unwind(expr, suffix);
+    PathProof.PhysicalDirectory(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
+                                first, existence, anchor.directory, anchorSuffix, before);
+    result, after, proof := Spec.Ok(anchor.directory), before, Spec.PhysicalDirectory;
+    ghost var done, text := anchor, anchorSuffix;
+    while pending.Next?
+      invariant Leads(pending, done, text, expr, suffix)
+      invariant ValidHistory(after) && Extends(before, after)
+      invariant first == old(io.statusCursor()) <= io.statusCursor()
+      invariant Spec.PhysicalMeaning(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
+                                     first, io.statusCursor(), existence, done, text, before, after, result, proof)
+      decreases pending
+    {
+      reveal Leads();
+      var current, rest := pending.expr, pending.suffix;
+      assert current.Child? && current.parent == done && text == "/" + current.name + rest;
+      assert Leads(pending.rest, current, rest, expr, suffix);
+      var parent, parentHistory := result, after;
+      ghost var prior := proof;
+      ghost var middle := io.statusCursor();
+      PathProof.SetCardinality(before.seen, parentHistory.seen);
+      ghost var rule;
+      result, after, rule := PhysicalComponent(parent, current.name, existence, rest,
+                                               parentHistory, Depth(expr), io);
+      PathProof.PhysicalChild(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
+                              first, middle, io.statusCursor(), existence, current.parent, current.name, rest,
+                              before, parentHistory, after, parent, result, prior, rule);
+      proof := Spec.PhysicalChild(prior, parent, parentHistory, middle, rule);
+      done, text, pending := current, rest, pending.rest;
     }
-    var parent, parentHistory, prior :=
-      InterpretPhysical(expr.parent, existence, "/" + expr.name + suffix, before, io);
-    ghost var middle := io.statusCursor();
-    assert before.seen <= parentHistory.seen;
-    PathProof.SetCardinality(before.seen, parentHistory.seen);
-    ghost var rule;
-    result, after, rule := PhysicalComponent(parent, expr.name, existence, suffix,
-                                             parentHistory, Depth(expr), io);
-    PathProof.PhysicalChild(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                            first, middle, io.statusCursor(), existence, expr.parent, expr.name, suffix,
-                            before, parentHistory, after, parent, result, prior, rule);
-    proof := Spec.PhysicalChild(prior, parent, parentHistory, middle, rule);
+    reveal Leads();
   }
 
   method PhysicalComponent(parent: Spec.PathResult, name: string, existence: S.Existence,
@@ -265,8 +358,9 @@ module RealpathCore {
     var read := io.ReadLink(path);
     if read.Err? {
       var status := Spec.NoStatus;
-      var needsDirectory := NeedsDirectory(suffix);
-      if existence != S.Missing && needsDirectory { status := ObserveStatus(io, path + "/"); }
+      var needsDirectory := false;
+      if existence != S.Missing { needsDirectory := NeedsDirectory(suffix); }
+      if needsDirectory { status := ObserveStatus(io, path + "/"); }
       var error := 0;
       if existence != S.Missing {
         if needsDirectory {
