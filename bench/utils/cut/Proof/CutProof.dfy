@@ -2,7 +2,6 @@ include "../Spec/CutSpec.dfy"
 
 module CutProof {
   import BenchIO
-  import opened BenchWorld
   import opened CutSchema
   import opened CutSpec
   import opened Emission

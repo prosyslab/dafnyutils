@@ -4,7 +4,6 @@ include "../Proof/CutProof.dfy"
 module CutCore {
   import BenchIO
   import C = IOContract
-  import CliText
   import Errnos
   import StringEscaping
   import Utf8 = Utf8Semantics
