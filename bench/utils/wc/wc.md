@@ -149,8 +149,4 @@ Not implemented:
   columns.
 - A regular standard input that cannot be read, such as one open for writing only: with no other counts than those of
   `-c` and `-m`, GNU takes them from the size and succeeds; wc counts 0 and reports the read error.
-- Closed pipes: GNU is ended by `SIGPIPE` without a message; wc reports a failed write and exits 1. With the signal
-  ignored, both report the failed write.
 - Character sets: a character is a byte, as in the C locale.
-- Merged streams: GNU writes each diagnostic between the outputs around it. wc writes all of standard output and
-  then all diagnostics, so `2>&1` can show them in another order.

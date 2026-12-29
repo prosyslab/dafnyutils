@@ -59,18 +59,3 @@ Not implemented:
   hi00157     1 a                            hi00157     1 a
   46624     1 a                              00157     1 a
   ```
-
-- Closed pipes: GNU is ended by `SIGPIPE` without a message; sum reports a failed write and exits 1.
-  With the signal ignored, both report the failed write.
-
-- Interleaving of standard output and standard error: the IO model keeps them as two separate
-  byte sequences and does not record their relative order, so all checksum lines are written
-  before the diagnostics. Each stream's bytes match GNU. Counterexample,
-  `printf hi | sum - missing - 2>&1`:
-
-  ```text
-  GNU:                                       Specification(possible):
-  00157     1 -                              00157     1 -
-  sum: missing: No such file or directory    00000     0 -
-  00000     0 -                              sum: missing: No such file or directory
-  ```
