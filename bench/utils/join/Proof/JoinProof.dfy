@@ -10,7 +10,6 @@ module JoinProof {
   import opened JoinDataSpec
   import opened JoinSpec
   import opened JoinArgsCore
-  import opened JoinArgsProof
 
   // `files` lists the file operands in their order.
   lemma ListedFiles(args: seq<Arg>, files: seq<nat>)

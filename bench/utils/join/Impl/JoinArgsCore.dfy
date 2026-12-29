@@ -3,10 +3,8 @@ include "../Proof/JoinArgsProof.dfy"
 // Reads the arguments of join in one pass. The loops also handle very long arguments.
 module JoinArgsCore {
   import CliText
-  import Decimal
   import StringEscaping
   import Utf8 = Utf8Semantics
-  import C = IOContract
   import opened BenchWorld
   import opened JoinSchema
   import opened JoinArgsSpec

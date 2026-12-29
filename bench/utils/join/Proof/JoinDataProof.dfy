@@ -3,7 +3,6 @@ include "../Spec/JoinSpec.dfy"
 // Facts about lines, fields and blocks.
 module JoinDataProof {
   import opened BenchWorld
-  import opened JoinArgsSpec
   import opened JoinDataSpec
   import opened Sequences
 
