@@ -136,22 +136,24 @@ predates the development of the `getopt` standard syntax.
 
 ## Benchmark scope
 
-Implemented: `-f`/`--force`, `-v`/`--verbose`, `-d`/`--dir`, `-r`/`-R`/`--recursive`,
-`--one-file-system`, `--preserve-root[=all]`, `--no-preserve-root` (full spelling only),
-`--interactive=never|no|none`, `--help` and `--version`. Once-only interaction (`-I` or
-`--interactive=once`) is supported only when GNU does not prompt: at most three operands and no
-recursion.
+Implemented: `-f`/`--force`, `-v`/`--verbose`, `-d`/`--dir`, `-r`/`-R`/`--recursive`, `--one-file-system`,
+`--preserve-root[=all]`, `--no-preserve-root` (full spelling only), `--interactive=never|no|none`, `--help`,
+`--version` and `POSIXLY_CORRECT`. `-i`, `-I` and `--interactive[=WHEN]` are read as GNU reads them, so a later
+`-f` or `--interactive=never` cancels them, and `-I` or `--interactive=once` run where GNU would not prompt: at
+most three operands and no recursion.
 
 Not implemented:
 
-- Effective prompting with operands: `-i`, `--interactive[=always|once|yes]`, once-only
-  interaction when its prompt is required, and the terminal write-protection prompts enabled by
-  the internal `---presume-input-tty` switch. The model has neither `isatty` nor a
-  line-at-a-time answer input that preserves the unconsumed input suffix; `ReadStdin` consumes
-  the whole stream and cannot implement GNU `yesno()`. An effective `-f` or `--interactive=never`
-  still cancels these prompts in either option order. An interactive command that would prompt
-  reports a scope diagnostic.
-- Recursive traversal that needs paths beyond `PATH_MAX`, and concurrent renames or namespace
-  replacement: the API uses whole path strings, not descriptor-relative operations.
-- GNU's filesystem-type-dependent inode ordering for directories with more than 10,000 entries:
-  `gnulib/lib/fts.c` selects it with `fstatfs`, and `IO.dfy` has no filesystem-type query.
+- Prompting. With an operand, `-i`, `--interactive[=always|yes]`, once-only interaction with more than three
+  operands or with `-r`, and `---presume-input-tty` without `-f` or `--interactive=never` remove nothing and end
+  with status 1 and `rm: interactive prompting is not supported by this benchmark`, also where GNU would only
+  report an error. GNU reads each answer from standard input, and the model has no line-at-a-time input.
+- A terminal on standard input. `rm` behaves as if standard input were not a terminal; the model has no
+  `isatty`. On a terminal, GNU asks before it removes a write-protected file.
+- Directory entry names that are not valid UTF-8. The model has no string for them: `rm -r` removes the names
+  that the listing gives before such a name, reports `Invalid or incomplete multibyte or wide character` for the
+  directory and keeps it and the directories above it. GNU removes everything.
+- Trees that need paths of 4096 bytes or more, and concurrent renames or replacements: `rm` uses whole path
+  strings, while GNU uses descriptor-relative calls, so `rm` reports `File name too long` in such a tree.
+- GNU's inode ordering in directories with more than 10,000 entries on some file system types: `fts.c` chooses
+  it with `fstatfs`, and the model has no file system type query. Only the order of removals and lines differs.

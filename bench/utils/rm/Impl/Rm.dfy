@@ -1,22 +1,22 @@
+include "../../../core/CliSupport.dfy"
 include "../Spec/RmSpec.dfy"
-include "CliSupport.dfy"
 include "RmCore.dfy"
 include "../Proof/RmProof.dfy"
 
 module Rm {
-  // CLI codecs are fixed protocol details, outside the candidate API.
   export
-    provides BenchIO, BenchWorld, BenchItem, CliTypes, CliExtern, S, Core, Spec, RmBenchmarkItem._ctor, RmBenchmarkItem.Name, RmBenchmarkItem.Schema, RmBenchmarkItem.ParseConfig, RmBenchmarkItem.Decode, RmBenchmarkItem.FormatParseError, RmBenchmarkItem.PlanArgv, RmBenchmarkItem.PlanParseFailure, RmBenchmarkItem.RunCore
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, RmBenchmarkItem._ctor, RmBenchmarkItem.Name
+    provides RmBenchmarkItem.Schema, RmBenchmarkItem.Decode, RmBenchmarkItem.EndsEarly
+    provides RmBenchmarkItem.PlanParseFailure, RmBenchmarkItem.PlanArgv, RmBenchmarkItem.RunCore
     reveals RmBenchmarkItem
 
   import BenchIO
-  import opened BenchWorld
   import BenchItem
   import CliTypes
-  import opened CliExtern
   import S = RmSchema
   import Core = RmCore
   import Spec = RmSpec
+  import Proof = RmProof
 
   class RmBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.RmCmdRaw> {
     constructor() {}
@@ -29,40 +29,43 @@ module Rm {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.RmCmdRaw) {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes) {
-      msg := S.FormatParseError(err);
+    // GNU rejects these values while it reads the options.
+    method EndsEarly(raw: S.RmCmdRaw) returns (ends: bool)
+    {
+      ends := raw.mode.ModeInvalidInteractive? || raw.mode.ModeInvalidPreserve? ||
+              raw.mode.ModeAbbreviatedNoPreserve?;
     }
 
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
+    // A command-line error is reported by RunCore, because GNU looks at the files before it prints.
+    method PlanParseFailure(result: CliTypes.ParseResult) returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
+      requires result.errors != []
+      decreases *
     {
-      var result := S.ParseArgs(argv);
-      if result.ParseFailure? { plan := PlanParseFailure(result.error,argv); }
-      else {
-        var raw := S.Decode(result.parsed);
-        plan := CliTypes.CliRun(raw);
+      var raw := Decode(result.parsed);
+      var ends := EndsEarly(raw);
+      plan := CliTypes.CliRun(if ends then raw else raw.(mode := S.ModeUsageError(result.errors[0].error, [])));
+    }
+
+    method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
+      decreases *
+    {
+      plan := PlanOptions(argv, posixlyCorrect);
+      if plan.CliRun? && plan.raw.mode.ModeUsageError? && argv != [] {
+        plan := CliTypes.CliRun(plan.raw.(mode := S.ModeUsageError(plan.raw.mode.error, argv[1..])));
       }
     }
 
-    method PlanParseFailure(e: CliTypes.ParseError, argv: seq<string>)
-      returns (plan: CliTypes.CliPlan<S.RmCmdRaw>)
-    {
-      plan := S.PlanParseFailure(e, argv);
-    }
-
     method RunCore(raw: S.RmCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.dirHandlesRegion
+      modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
-
 }

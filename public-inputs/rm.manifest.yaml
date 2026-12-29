@@ -27,7 +27,7 @@ obligation:
   symbol: Rm.RmBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: S.RmCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.dirHandlesRegion
+          modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

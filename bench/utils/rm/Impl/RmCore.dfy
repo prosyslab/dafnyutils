@@ -1,617 +1,413 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../Spec/RmSpec.dfy"
-include "../Spec/RmSchema.dfy"
 include "../Proof/RmProof.dfy"
 
 module RmCore {
-  import opened BenchWorld
   import BenchIO
-  import R = Results
-  import Schema = RmSchema
-  import Spec = RmSpec
-  import Facts = RmProof
-  import Errno = Errnos
   import C = IOContract
-  import Utf8Semantics
-  import PathCore = RmPathCore
+  import Errno = Errnos
+  import CliText
+  import Utf8 = Utf8Semantics
+  import Quote = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened RmSchema
+  import opened RmSpec
+  import Proof = RmProof
 
-  class OutputBuffer {
-    var output: Bytes
-    var diagnostics: Bytes
-    constructor()
-      ensures output == [] && diagnostics == []
+  // `context` holds the observations of this run.
+  ghost predicate Current(context: Context, io: BenchIO.IO)
+    reads io.nowRegion, io.trustedFilesystemRegion, io.trustedNativeFailuresRegion, io.dirHandlesRegion
+  {
+    context == Context(io.now(), io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(),
+                       io.dirHandles())
+  }
+
+  method TrimOperand(operand: string) returns (path: Path)
+    ensures OperandPath(operand, path)
+  {
+    if |operand| <= 2 || operand[|operand| - 1] != '/' {
+      return operand;
+    }
+    var length := |operand|;
+    while length > 1 && operand[length - 2] == '/'
+      invariant 1 <= length <= |operand|
+      invariant operand[length - 1] == '/'
+      invariant forall i | length <= i < |operand| :: operand[i] == '/'
     {
-      output := [];
-      diagnostics := [];
+      length := length - 1;
     }
+    path := operand[..length];
   }
 
-  method CannotRemoveMessage(io: BenchIO.IO, path: Path, err: int) returns (text: Bytes)
-    ensures text == Spec.CannotRemoveText(path,err)
+  method Look(path: Path, io: BenchIO.IO, ghost context: Context) returns (status: IOResult<FileTimeStatus>)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures Looked(context, io.fs(), path, status)
   {
-    var quoted := io.QuoteafPath(path);
-    var reason := io.GetCLocaleErrnoText(err);
-    text := Spec.CannotRemoveMessage(quoted,reason);
+    ghost var ordinal := io.statusCursor();
+    status := io.GetFileTimes(path, false);
+    assert status == C.ObservedFileTimesResultFields(context.statuses, context.failures, ordinal, io.fs(), path, false);
   }
 
-  method RefusalMessage(io: BenchIO.IO, path: Path, why: Spec.Refusal) returns (text: Bytes)
-    ensures text == Spec.RefusalText(path,why)
-  {
-    var quoted := io.QuoteafPath(path);
-    var quotedParent := io.QuoteafPath(Spec.ChildPath(path,".."));
-    text := Spec.RefusalMessage(path,why,quoted,quotedParent);
-  }
-
-  method ModeErrorMessage(io: BenchIO.IO, mode: Schema.RmMode) returns (text: Bytes)
-    ensures text == Spec.ModeErrorText(mode)
-  {
-    var quoted: Bytes := [];
-    if mode.ModeInvalidPreserve? { quoted := io.QuoteafPath(mode.value); }
-    else if mode.ModeInvalidInteractive? {
-      quoted := io.QuoteArgument(Utf8Semantics.Encode(mode.value));
-    }
-    text := Spec.ModeErrorMessage(mode,quoted);
-  }
-
-  method CommandPath(path: Path) returns (value: Path)
-    ensures Spec.CommandPath(path,value)
-  {
-    var trimmed := PathCore.TrimTrailingSlashes(path);
-    value := if |path| > 0 && path[|path|-1] == '/' && trimmed != "/"
-    then trimmed + "/" else trimmed;
-    Facts.TrimmedSummaryGivesCommandPath(path,trimmed,value);
-  }
-
-  method InspectPath(io: BenchIO.IO, path: Path) returns (status: IOResult<FileTimeStatus>)
-    ensures Spec.StatusResult(io.fs(),io.trustedFilesystem(),path,status)
-  {
-    var lookup := PathCore.TrimTrailingSlashes(path);
-    Facts.TrimmedSummaryGivesStatusPath(path,lookup);
-    status := io.GetFileTimes(lookup,false);
-  }
-
-  method ReadDirectory(io: BenchIO.IO, path: Path) returns (listing: Spec.Listing)
+  method ReadDirectory(path: Path, io: BenchIO.IO, ghost context: Context)
+    returns (names: seq<string>, openError: int, readError: int)
+    requires Current(context, io)
     modifies io.dirHandlesRegion
-    ensures Spec.Listed(Spec.ObservationContextFor(io), io.fs(),path,listing)
-    ensures io.dirHandles() == old(io.dirHandles())
+    ensures Current(context, io)
+    ensures Listing(context, io.fs(), path, names, openError, readError)
   {
-    hide Spec.ReadPrefix, Spec.ListingObservation;
     hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
-    ghost var beforeHandles := io.dirHandles();
-    ghost var context := Spec.ObservationContextFor(io);
-    var openResult := io.OpenDir(path,false);
-    assert C.OpenDirOutcomeFields(io.fs(),path,openResult.Ok?,C.ResultErrno(openResult)) by {
-      hide *; reveal Spec.ObservationContextFor();
-      reveal C.OpenDirSpec;
-      reveal C.OpenDirContractFields;
-    }
-    if openResult.Err? {
-      assert 0 < C.ResultErrno(openResult) by {
-        hide *; reveal Spec.ObservationContextFor();
-        reveal C.OpenDirOutcomeFields;
-        reveal Errno.EINVAL;
+    ghost var handles := io.dirHandles();
+    var result := io.OpenDir(path, false);
+    names, openError, readError := [], 0, 0;
+    if result.Err? {
+      openError := C.ResultErrno(result);
+      assert openError != 0 by {
+        reveal C.OpenDirSpec, C.OpenDirContractFields, C.OpenDirOutcomeFields, Errno.EINVAL;
       }
-      assert io.dirHandles() == beforeHandles;
-      listing := Spec.Listing([],{},C.ResultErrno(openResult),0);
-      assert C.OpenDirSpec(io.fs(), context.handles, context.failures, io.dirHandles(),
-                           path, false, false, 0, listing.openError) by {
-        hide *; reveal Spec.ObservationContextFor(); reveal Spec.ObservationContextFor(), C.ResultValue(), C.ResultErrno();
-      }
-      Facts.ListingOpenFailureWitness(context, io.fs(), path, listing, io.dirHandles());
-      assert Spec.ObservationContextFor(io) == context by { reveal Spec.ObservationContextFor(); }
-      assert Spec.Listed(context, io.fs(),path,listing) by {
-        hide *; reveal Spec.ObservationContextFor();
-        reveal Spec.Listed;
-      }
-      hide *; reveal Spec.ObservationContextFor();
+      assert C.OpenDirSpec(io.fs(), context.handles, context.failures, io.dirHandles(), path, false, false, 0,
+                           openError);
       return;
     }
-    assert C.OpenDirOutcomeFields(io.fs(),path,true,0);
-    var handle := openResult.v;
-    ghost var initial := io.dirHandles()[handle].remaining;
-    ghost var resolved := io.dirHandles()[handle].path;
-    assert C.ResolvePathForMetadataFields(io.fs(),path,true) == R.Ok(resolved);
-    assert FsContainsPath(io.fs(),resolved);
-    assert initial == C.DirectoryEntriesForPathFields(io.fs(),resolved);
-    Facts.EntryNamesUnique(io.fs(),resolved);
-    ghost var initialHandles := io.dirHandles();
-    ghost var steps: seq<Spec.DirectoryObservation> := [];
-    ghost var beforeEnd := io.dirHandles();
-    ghost var afterEnd := io.dirHandles();
-    ghost var endKind := UnknownDirentKind;
-    ghost var seen: set<DirEntry> := {};
-    var names: seq<string> := [];
-    var readError := 0;
-    assert Spec.ReadPrefix(io.fs(), context, handle, initialHandles, names, steps, io.dirHandles()) by {
-      hide *;
-      reveal Spec.ReadPrefix();
+    var handle := result.v;
+    ghost var first := io.dirHandles();
+    assert C.OpenDirSpec(io.fs(), context.handles, context.failures, first, path, false, true, handle, 0);
+    assert handle !in handles && handle in first && first == handles[handle := first[handle]] by {
+      reveal C.OpenDirSpec, C.OpenDirContractFields;
     }
+    ghost var states: seq<map<int, DirHandleState>> := [first];
+    ghost var last := first;
+    ghost var lastKind := UnknownDirentKind;
     while true
-      modifies io.dirHandlesRegion
-      invariant handle in io.dirHandles()
-      invariant io.dirHandles()[handle].DirHandleState?
-      invariant io.dirHandles()[handle].path == resolved
-      invariant io.dirHandles().Keys == beforeHandles.Keys + {handle}
-      invariant forall h :: h in beforeHandles ==> io.dirHandles()[h] == beforeHandles[h]
-      invariant seen + io.dirHandles()[handle].remaining == initial
-      invariant seen * io.dirHandles()[handle].remaining == {}
-      invariant Spec.Names(names) == Spec.EntryNames(seen)
-      invariant |Spec.Names(names)| == |names|
-      invariant Spec.ReadPrefix(io.fs(), context, handle, initialHandles, names, steps, io.dirHandles())
+      invariant Current(context.(handles := io.dirHandles()), io)
+      invariant handle in io.dirHandles() && io.dirHandles() == handles[handle := io.dirHandles()[handle]]
+      invariant C.OpenDirectoryUnchangedFields(io.fs(), io.dirHandles(), io.directoryOrigins(), handle)
+      invariant |states| == |names| + 1 && states[0] == first && states[|names|] == io.dirHandles()
+      invariant forall k | 0 <= k < |names| :: Gave(context, io.fs(), handle, states[k], names[k], states[k + 1])
       invariant readError == 0
-      decreases |io.dirHandles()[handle].remaining|
+      decreases io.dirHandles()[handle].remaining
     {
-      ghost var prior := io.dirHandles();
-      var result := io.ReadDir(handle);
-      assert 0 <= C.ResultErrno(result) by {
-        hide *; reveal Spec.ObservationContextFor();
-        reveal C.ReadDirSpec;
-        reveal C.ReadDirContractFields;
-      }
-      if result.Err? {
-        beforeEnd, afterEnd, endKind := prior, io.dirHandles(), UnknownDirentKind;
-        readError := C.ResultErrno(result);
-        break;
-      } else if result.v.DirectoryEnd? {
-        beforeEnd, afterEnd, endKind := prior, io.dirHandles(), UnknownDirentKind;
-        assert prior[handle].remaining == {};
-        break;
-      } else {
-        var name := result.v.name;
-        ghost var step := Spec.DirectoryObservation(prior, io.dirHandles(), true, name, result.v.kind, 0);
-        Facts.AppendReadPrefix(context, io.fs(), handle, initialHandles, names, steps,
-                               prior, io.dirHandles(), name, result.v.kind);
-        steps := steps + [step];
-        ghost var entry :| entry in prior[handle].remaining && entry.name == name &&
-                           io.dirHandles()[handle].remaining == prior[handle].remaining - {entry};
-        assert name !in Spec.Names(names) by {
-          if name in Spec.Names(names) {
-            var previous :| previous in seen && previous.name == name;
-            assert previous == entry;
-          }
+      ghost var before := io.dirHandles();
+      var entry := io.ReadDir(handle);
+      if entry.Err? || entry.v.DirectoryEnd? {
+        readError := C.ResultErrno(entry);
+        last := io.dirHandles();
+        assert C.ReadDirSpec(io.fs(), before, context.failures, last, handle, false, "", lastKind, readError);
+        assert last == before by {
+          reveal C.ReadDirSpec, C.ReadDirContractFields;
         }
-        Facts.AppendDirectoryName(names,seen,entry);
-        seen := seen + {entry};
-        names := names + [name];
-        assert Spec.ReadPrefix(io.fs(), context, handle, initialHandles, names, steps, io.dirHandles());
+        break;
       }
+      assert C.ReadDirSpec(io.fs(), before, context.failures, io.dirHandles(), handle, true, entry.v.name,
+                           entry.v.kind, 0);
+      assert handle in io.dirHandles() && io.dirHandles()[handle].remaining < before[handle].remaining &&
+             io.dirHandles() == handles[handle := io.dirHandles()[handle]] by {
+        reveal C.ReadDirSpec, C.ReadDirContractFields;
+      }
+      assert Gave(context, io.fs(), handle, before, entry.v.name, io.dirHandles());
+      names := names + [entry.v.name];
+      states := states + [io.dirHandles()];
     }
-    assert 0 <= readError;
-    assert readError == 0 ==> io.dirHandles()[handle].remaining == {};
-    assert Spec.Names(names) <= Spec.EntryNames(initial) by {
-      hide *; reveal Spec.ObservationContextFor();
-      reveal Spec.EntryNames;
+    ghost var end := states[|names|];
+    var closed := io.CloseDir(handle);
+    assert C.CloseDirSpec(last, context.failures, context.handles, handle, closed.Ok?, C.ResultErrno(closed)) &&
+           io.dirHandles() == handles by {
+      reveal C.CloseDirSpec, C.CloseDirContractFields;
     }
-    assert readError == 0 ==> Spec.Names(names) == Spec.EntryNames(initial);
-    listing := Spec.Listing(names,initial,0,readError);
-    assert exists candidate: Path ::
-        C.ResolvePathForMetadataFields(io.fs(),path,true) == R.Ok(candidate) &&
-        FsContainsPath(io.fs(),candidate) &&
-        listing.entries == C.DirectoryEntriesForPathFields(io.fs(),candidate);
-    assert Spec.ReadPrefix(io.fs(), context, handle, initialHandles, names, steps, beforeEnd);
-    var closeResult := io.CloseDir(handle);
-    assert io.dirHandles() == beforeHandles;
-    assert C.OpenDirSpec(io.fs(), context.handles, context.failures, initialHandles,
-                         path, false, true, handle, 0) by { hide *; reveal Spec.ObservationContextFor(); reveal Spec.ObservationContextFor(), C.ResultValue(), C.ResultErrno(); }
-    assert C.CloseDirSpec(afterEnd, context.failures, context.handles,
-                          handle, closeResult.Ok?, C.ResultErrno(closeResult)) by { hide *; reveal Spec.ObservationContextFor(); reveal Spec.ObservationContextFor(), C.ResultValue(), C.ResultErrno(); }
-    Facts.ListingReadWitness(context, io.fs(), path, listing, initialHandles, handle,
-                             steps, beforeEnd, afterEnd, endKind, closeResult.Ok?, C.ResultErrno(closeResult));
-    assert Spec.ObservationContextFor(io) == context by { reveal Spec.ObservationContextFor(); }
-    assert Spec.Listed(context, io.fs(),path,listing) by {
-      hide *; reveal Spec.ObservationContextFor();
-      reveal Spec.Listed();
-    }
-    hide *; reveal Spec.ObservationContextFor();
+    assert C.ReadDirSpec(io.fs(), end, context.failures, last, handle, false, "", lastKind, readError);
   }
 
-  method Excise(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer, path: Path, directory: bool,
-                earlierError: int) returns (failed: bool, ok: bool, err: int)
-    modifies io.fsRegion, buffer
-    ensures Spec.Attempt(raw,path,directory,old(io.now()),old(io.trustedFilesystem()),
-                         old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,ok,err,earlierError,failed)
-    ensures Spec.HostKeys(io.fs()) <= Spec.HostKeys(old(io.fs()))
+  method Excise(
+    raw: RmCmdRaw, path: Path, directory: bool, listingError: int, missing: bool, io: BenchIO.IO,
+    ghost context: Context)
+    returns (parts: seq<Part>, failed: bool)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures Excision(context, raw, directory, listingError, missing,
+                     Removal(path, old(io.fs()), io.fs(), parts, failed, failed, []))
+    ensures Proof.HostKeys(io.fs()) <= Proof.HostKeys(old(io.fs()))
   {
-    ghost var before: FileSystem := io.fs();
+    ghost var before := io.fs();
     var result: IOResult<Unit>;
-    if directory { result := io.RemoveDirectory(path); }
-    else { result := io.UnlinkPath(path); }
-    ok := result.Ok?;
-    err := C.ResultErrno(result);
-    // Native removal establishes the exact relation consumed by RemovalKeys.
-    hide C.RemoveDirectorySpec;
-    hide C.UnlinkPathSpec;
-    assert Spec.HostKeys(io.fs()) <= Spec.HostKeys(before) by {
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.RemovalKeys(before,io.fs(),path,directory,io.now(),io.trustedFilesystem(),ok,err);
+    if directory {
+      result := io.RemoveDirectory(path);
+    } else {
+      result := io.UnlinkPath(path);
     }
-    failed := !ok && !Spec.Ignored(raw,err);
-    if ok && raw.verbose {
-      var quoted := io.QuoteafPath(path);
-      buffer.output := buffer.output + Spec.RemovedMessage(quoted,directory);
+    var ok, err := result.Ok?, C.ResultErrno(result);
+    assert ok == (err == 0) by {
+      reveal C.RemoveDirectorySpec, C.UnlinkPathSpec, C.TrustedFilesystemEffectContractFields;
     }
-    if failed {
-      var text := CannotRemoveMessage(io,path,Spec.ReportedErrno(err,earlierError));
-      buffer.diagnostics := buffer.diagnostics + text;
+    Proof.RemovalKeys(before, io.fs(), path, directory, io.now(), io.trustedFilesystem(), ok, err);
+    var error := if err == Errno.EROFS && missing then Errno.ENOENT else err;
+    failed := !ok && !Ignored(raw, error);
+    parts := [];
+    if ok {
+      if raw.verbose {
+        parts := [Out(RemovedText(path, directory))];
+      }
+    } else if failed {
+      var reason := io.GetCLocaleErrnoText(Reported(error, listingError));
+      parts := [Diag("rm: cannot remove " + Quoted(path) + ": " + Utf8.Encode(reason) + "\n")];
     }
-    assert Spec.Attempt(raw,path,directory,old(io.now()),old(io.trustedFilesystem()),
-                        old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,ok,err,earlierError,failed) by {
-      hide *; reveal Spec.ObservationContextFor();
-      reveal Spec.Attempt;
-      reveal Spec.RemovedText;
-    }
-    hide *; reveal Spec.ObservationContextFor();
+    assert Excision(context, raw, directory, listingError, missing,
+                    Removal(path, before, io.fs(), parts, failed, failed, []));
   }
 
-  method Remove(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer, path: Path, top: bool,
-                rootKey: HostInodeKey, rootDevice: int, seen: set<HostInodeKey>, ghost universe: set<HostInodeKey>)
-    returns (failed: bool, ghost proof: Spec.Removal)
-    requires Spec.HostKeys(io.fs()) <= universe
-    modifies io.fsRegion, io.dirHandlesRegion, buffer
-    ensures Spec.RemoveJudgment(Spec.ObservationContextFor(io), raw,path,top,Spec.RemovalScope(rootKey,rootDevice,seen),old(io.now()),old(io.trustedFilesystem()),
-                                old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,proof)
-    ensures Spec.HostKeys(io.fs()) <= universe
-    ensures io.dirHandles() == old(io.dirHandles())
-    decreases universe - seen, 3
+  method Remove(
+    raw: RmCmdRaw, path: Path, top: bool, scope: Scope, io: BenchIO.IO, ghost context: Context,
+    ghost universe: set<HostInodeKey>)
+    returns (parts: seq<Part>, failed: bool, blocks: bool, ghost removal: Removal)
+    requires Current(context, io)
+    requires Proof.HostKeys(io.fs()) <= universe
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures removal.path == path && removal.before == old(io.fs()) && removal.after == io.fs()
+    ensures removal.parts == parts && removal.failed == failed && removal.blocks == blocks
+    ensures Visited(context, raw, top, scope, removal)
+    ensures Proof.HostKeys(io.fs()) <= universe
+    decreases universe - scope.seen, 0
   {
-    var status := InspectPath(io,path);
-    assert Spec.StatusResult(io.fs(),io.trustedFilesystem(),path,status);
-    // InspectPath separately proves this exact native query contract.
-    hide C.GetFileTimesSpec;
+    hide *;
+    reveal Current, Visited, Entered, Refused, EarlyRefusal, ParentCheck;
+    ghost var start := io.fs();
+    var status := Look(path, io, context);
     if status.Err? || !status.v.isDir {
-      var bad, ok, err := Excise(raw,io,buffer,path,false,0);
-      failed := bad;
-      proof := Spec.Atomic(status,false,Spec.Listing([],{},0,0),ok,err);
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.AtomicJudgment(Spec.ObservationContextFor(io), raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                           old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,
-                           status,false,Spec.Listing([],{},0,0),ok,err);
-      hide *; reveal Spec.ObservationContextFor();
+      var missing := status.Err? && C.ResultErrno(status) == Errno.ENOENT;
+      parts, failed := Excise(raw, path, false, 0, missing, io, context);
+      blocks := failed;
+      removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
       return;
     }
-    failed, proof := RemoveDirectory(raw,io,buffer,path,top,rootKey,rootDevice,seen,universe,status);
-    hide *; reveal Spec.ObservationContextFor();
-  }
-
-  method RemoveDirectory(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer, path: Path, top: bool,
-                         rootKey: HostInodeKey, rootDevice: int, seen: set<HostInodeKey>, ghost universe: set<HostInodeKey>, status: IOResult<FileTimeStatus>)
-    returns (failed: bool, ghost proof: Spec.Removal)
-    requires Spec.HostKeys(io.fs()) <= universe
-    requires status.Ok? && status.v.isDir
-    requires Spec.StatusResult(io.fs(),io.trustedFilesystem(),path,status)
-    modifies io.fsRegion, io.dirHandlesRegion, buffer
-    ensures Spec.RemoveJudgment(Spec.ObservationContextFor(io), raw,path,top,Spec.RemovalScope(rootKey,rootDevice,seen),old(io.now()),old(io.trustedFilesystem()),
-                                old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,proof)
-    ensures Spec.HostKeys(io.fs()) <= universe
-    ensures io.dirHandles() == old(io.dirHandles())
-    decreases universe - seen, 2
-  {
-    Facts.StatusKey(io.fs(),io.trustedFilesystem(),path,status);
-    // Preserve the established query relation without expanding its resolver.
-    hide C.GetFileTimesSpec;
-    var why := Spec.BasicRefusal(raw,path,top,rootKey,rootDevice,seen,status.v);
-    var parent: IOResult<FileTimeStatus> := status;
-    if why != Spec.NoRefusal {
-      var text := RefusalMessage(io,path,why);
-      buffer.diagnostics := buffer.diagnostics + text;
-      proof := Spec.Refused(status,why,parent);
-      failed := true;
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.RefusedJudgment(Spec.ObservationContextFor(io), raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                            old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,status,why,parent);
-      hide *; reveal Spec.ObservationContextFor();
-      return;
-    }
-    if raw.recursive && raw.preserveAll && top {
-      parent := InspectPath(io,Spec.ChildPath(path,".."));
-      if parent.Err? { why := Spec.ParentRefusal; }
-      else if parent.v.device != status.v.device { why := Spec.PreserveDeviceRefusal; }
-      if why != Spec.NoRefusal {
-        var text := RefusalMessage(io,path,why);
-        buffer.diagnostics := buffer.diagnostics + text;
-        proof := Spec.Refused(status,why,parent);
-        failed := true;
-        hide *; reveal Spec.ObservationContextFor();
-        Facts.RefusedJudgment(Spec.ObservationContextFor(io), raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                              old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,status,why,parent);
-        hide *; reveal Spec.ObservationContextFor();
-        return;
+    Proof.StatusKey(context, start, path, status);
+    var why := EarlyRefusal(raw, path, top, scope, status.v);
+    if why == NoRefusal {
+      if raw.recursive && raw.preserveAll && top {
+        var parent := Look(ChildPath(path, ".."), io, context);
+        why := if parent.Err? then ParentRefusal
+        else if parent.v.device != status.v.device then PreserveDeviceRefusal
+        else NoRefusal;
       }
+      assert ParentCheck(context, raw, top, start, path, status.v, why);
     }
-    assert Spec.ParentAllowed(raw,path,top,status.v,io.fs(),io.trustedFilesystem());
+    if why != NoRefusal {
+      parts, failed, blocks := [Diag(RefusalText(path, why))], true, why == DeviceRefusal;
+      removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
+      assert Refused(why, removal);
+      return;
+    }
     if !raw.recursive {
-      var bad, ok, err := Excise(raw,io,buffer,path,true,0);
-      failed := bad;
-      proof := Spec.Atomic(status,true,Spec.Listing([],{},0,0),ok,err);
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.AtomicJudgment(Spec.ObservationContextFor(io), raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                           old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,
-                           status,true,Spec.Listing([],{},0,0),ok,err);
-      hide *; reveal Spec.ObservationContextFor();
+      parts, failed := Excise(raw, path, true, 0, false, io, context);
+      blocks := failed;
+      removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
+      assert Entered(context, raw, top, scope, status.v, removal);
       return;
     }
-    var key := HostInodeKey(status.v.device,status.v.inode);
-    Facts.StatusKey(io.fs(),io.trustedFilesystem(),path,status);
-    assert key in universe && key !in seen;
-    failed, proof := RemoveHierarchy(raw,io,buffer,path,top,rootKey,rootDevice,seen,universe,status);
-    hide *; reveal Spec.ObservationContextFor();
-  }
-
-  method RemoveHierarchy(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer, path: Path, top: bool,
-                         rootKey: HostInodeKey, rootDevice: int, seen: set<HostInodeKey>, ghost universe: set<HostInodeKey>, status: IOResult<FileTimeStatus>)
-    returns (failed: bool, ghost proof: Spec.Removal)
-    requires Spec.HostKeys(io.fs()) <= universe
-    requires status.Ok? && status.v.isDir
-    requires Spec.StatusResult(io.fs(),io.trustedFilesystem(),path,status)
-    requires raw.recursive
-    requires Spec.BasicRefusal(raw,path,top,rootKey,rootDevice,seen,status.v) == Spec.NoRefusal
-    requires Spec.ParentAllowed(raw,path,top,status.v,io.fs(),io.trustedFilesystem())
-    requires HostInodeKey(status.v.device,status.v.inode) in universe - seen
-    modifies io.fsRegion, io.dirHandlesRegion, buffer
-    ensures Spec.RemoveJudgment(Spec.ObservationContextFor(io), raw,path,top,Spec.RemovalScope(rootKey,rootDevice,seen),old(io.now()),old(io.trustedFilesystem()),
-                                old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,proof)
-    ensures Spec.HostKeys(io.fs()) <= universe
-    ensures io.dirHandles() == old(io.dirHandles())
-    decreases universe - seen, 1
-  {
-    Facts.StatusKey(io.fs(),io.trustedFilesystem(),path,status);
-    // Preserve the established query relation without expanding its resolver.
-    hide C.GetFileTimesSpec;
-    hide BenchWorld.ValidInodeFileSystemData;
-    hide C.ValidFilesystemObservation;
-    var listing := ReadDirectory(io,path);
-    if listing.openError != 0 || (listing.readError != 0 && listing.order == []) {
-      var earlier := if listing.openError != 0 then listing.openError else listing.readError;
-      var bad, ok, err := Excise(raw,io,buffer,path,true,earlier);
-      failed := bad;
-      proof := Spec.Atomic(status,true,listing,ok,err);
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.AtomicJudgment(Spec.ObservationContextFor(io), raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                           old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,
-                           status,true,listing,ok,err);
-      hide *; reveal Spec.ObservationContextFor();
+    var names, openError, readError := ReadDirectory(path, io, context);
+    if openError != 0 || (readError != 0 && names == []) {
+      parts, failed := Excise(raw, path, true, if openError != 0 then openError else readError, false, io, context);
+      blocks := failed;
+      removal := Removal(path, start, io.fs(), parts, failed, blocks, []);
+      assert Entered(context, raw, top, scope, status.v, removal);
       return;
     }
-    failed, proof := ProcessHierarchy(raw,io,buffer,path,top,rootKey,rootDevice,seen,universe,status,listing);
-    hide *; reveal Spec.ObservationContextFor();
+    var key := HostInodeKey(status.v.device, status.v.inode);
+    assert key in universe && key !in scope.seen;
+    var below := Scope(scope.rootKey, if top then status.v.device else scope.rootDevice, scope.seen + {key});
+    assert universe - below.seen < universe - scope.seen;
+    parts, failed, blocks, removal := Empty(raw, path, below, names, readError, io, context, universe);
+    assert Entered(context, raw, top, scope, status.v, removal);
   }
 
-  method ProcessHierarchy(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer, path: Path, top: bool,
-                          rootKey: HostInodeKey, rootDevice: int, seen: set<HostInodeKey>, ghost universe: set<HostInodeKey>, status: IOResult<FileTimeStatus>, listing: Spec.Listing)
-    returns (failed: bool, ghost proof: Spec.Removal)
-    requires Spec.HostKeys(io.fs()) <= universe
-    requires status.Ok? && status.v.isDir
-    requires Spec.StatusResult(io.fs(),io.trustedFilesystem(),path,status)
-    requires raw.recursive
-    requires Spec.BasicRefusal(raw,path,top,rootKey,rootDevice,seen,status.v) == Spec.NoRefusal
-    requires Spec.ParentAllowed(raw,path,top,status.v,io.fs(),io.trustedFilesystem())
-    requires HostInodeKey(status.v.device,status.v.inode) in universe - seen
-    requires Spec.Listed(Spec.ObservationContextFor(io), io.fs(),path,listing) && listing.openError == 0
-    requires listing.readError == 0 || |listing.order| > 0
-    modifies io.fsRegion, io.dirHandlesRegion, buffer
-    ensures Spec.RemoveJudgment(Spec.ObservationContextFor(io), raw,path,top,Spec.RemovalScope(rootKey,rootDevice,seen),old(io.now()),old(io.trustedFilesystem()),
-                                old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,proof)
-    ensures Spec.HostKeys(io.fs()) <= universe
-    ensures io.dirHandles() == old(io.dirHandles())
-    decreases universe - seen, 0
+  method Empty(
+    raw: RmCmdRaw, path: Path, scope: Scope, names: seq<string>, readError: int, io: BenchIO.IO,
+    ghost context: Context, ghost universe: set<HostInodeKey>)
+    returns (parts: seq<Part>, failed: bool, blocks: bool, ghost removal: Removal)
+    requires Current(context, io)
+    requires Proof.HostKeys(io.fs()) <= universe
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures removal.path == path && removal.before == old(io.fs()) && removal.after == io.fs()
+    ensures removal.parts == parts && removal.failed == failed && removal.blocks == blocks
+    ensures Emptied(context, raw, scope, names, readError, removal)
+    ensures Proof.HostKeys(io.fs()) <= universe
+    decreases universe - scope.seen, 1
   {
-    ghost var context := Spec.ObservationContextFor(io);
-    assert Spec.Listed(context, io.fs(), path, listing);
-    Facts.StatusKey(io.fs(),io.trustedFilesystem(),path,status);
-    // Preserve the established query relation without expanding its resolver.
-    hide C.GetFileTimesSpec;
-    var key := HostInodeKey(status.v.device,status.v.inode);
-    ghost var states: seq<FileSystem> := [io.fs()];
-    ghost var outputs := [buffer.output];
-    ghost var errors := [buffer.diagnostics];
-    ghost var children: seq<Spec.Removal> := [];
-    ghost var failures: seq<bool> := [];
-    var anyFailure := false;
-    var i := 0;
-    // StatusKey and the empty child partition are established; subsequent
-    // judgments come from the separately proved, terminating Remove contract.
-    hide Spec.RemoveJudgment;
-    hide BenchWorld.ValidInodeFileSystemData;
-    hide C.ValidFilesystemObservation;
-    while i < |listing.order|
-      modifies io.fsRegion, io.dirHandlesRegion, buffer
-      invariant 0 <= i <= |listing.order|
-      invariant Spec.HostKeys(io.fs()) <= universe
-      invariant io.dirHandles() == old(io.dirHandles())
-      invariant Spec.ObservationContextFor(io) == context
-      invariant |states| == i+1 && |outputs| == i+1 && |errors| == i+1
-      invariant |children| == i && |failures| == i
-      invariant states[0] == old(io.fs()) && states[i] == io.fs()
-      invariant outputs[0] == old(buffer.output) && outputs[i] == buffer.output
-      invariant errors[0] == old(buffer.diagnostics) && errors[i] == buffer.diagnostics
-      invariant anyFailure == Spec.HasFailure(failures)
-      invariant forall j: int :: 0 <= j < i ==>
-                                   Spec.RemoveJudgment(context, raw,Spec.ChildPath(path,listing.order[j]),false,Spec.RemovalScope(rootKey,
-                                                                                                                                  if top then status.v.device else rootDevice,seen + {key}),io.now(),io.trustedFilesystem(),
-                                                       states[j],states[j+1],outputs[j],outputs[j+1],errors[j],errors[j+1],failures[j],children[j])
-      decreases |listing.order|-i
+    hide *;
+    reveal Current, Emptied, Linked, TraversalText;
+    ghost var start := io.fs();
+    ghost var children: seq<Removal> := [];
+    parts := [];
+    var anyFailed, anyBlocks := false, false;
+    assert Printouts(children) == [] && AnyFailed(children) == false && AnyBlocks(children) == false by {
+      reveal Printouts, Sequences.Concat, AnyFailed, AnyBlocks;
+    }
+    for i := 0 to |names|
+      invariant Current(context, io)
+      invariant Proof.HostKeys(io.fs()) <= universe
+      invariant |children| == i && Linked(start, io.fs(), children)
+      invariant forall j | 0 <= j < i ::
+          children[j].path == ChildPath(path, names[j]) && Visited(context, raw, false, scope, children[j])
+      invariant parts == Printouts(children)
+      invariant anyFailed == AnyFailed(children) && anyBlocks == AnyBlocks(children)
     {
-      var bad, child := Remove(raw,io,buffer,Spec.ChildPath(path,listing.order[i]),false,
-                               rootKey,if top then status.v.device else rootDevice,seen + {key},universe);
-      // The exact recursive judgment is established by the terminating call.
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.AppendFailure(failures,bad);
-      states := states + [io.fs()];
-      outputs := outputs + [buffer.output];
-      errors := errors + [buffer.diagnostics];
+      var childParts, childFailed, childBlocks, child :=
+        Remove(raw, ChildPath(path, names[i]), false, scope, io, context, universe);
+      Proof.Extend(start, child.before, children, child);
       children := children + [child];
-      failures := failures + [bad];
-      anyFailure := anyFailure || bad;
-      i := i + 1;
+      parts := parts + childParts;
+      anyFailed := anyFailed || childFailed;
+      anyBlocks := anyBlocks || childBlocks;
     }
-    // The loop has established every child judgment in the complete partition.
-    hide Spec.RemoveJudgment;
-    var ok := false;
-    var err := 0;
-    if listing.readError != 0 {
-      var reason := io.GetCLocaleErrnoText(listing.readError);
-      assert Spec.TraversalMessage(path,reason) == Spec.TraversalText(path,listing.readError);
-      buffer.diagnostics := buffer.diagnostics + Spec.TraversalMessage(path,reason);
-      failed := true;
-    } else if anyFailure { failed := true; }
-    else { failed, ok, err := Excise(raw,io,buffer,path,true,0); }
-    proof := Spec.Hierarchy(status,listing,children,states,outputs,errors,failures,ok,err);
-    // Each child and the final native effect already establish their exact contracts.
-    hide *; reveal Spec.ObservationContextFor();
-    Facts.HierarchyJudgment(context, raw,path,top,rootKey,rootDevice,seen,io.now(),io.trustedFilesystem(),
-                            old(io.fs()),io.fs(),old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,failed,
-                            status,listing,children,states,outputs,errors,failures,ok,err);
-    hide *; reveal Spec.ObservationContextFor();
+    ghost var walked := io.fs();
+    if readError != 0 {
+      var reason := io.GetCLocaleErrnoText(readError);
+      parts := parts + [Diag("rm: traversal failed: " + Quote.SpecQuoteFBytes(Utf8.Encode(path)) + ": " +
+                             Utf8.Encode(reason) + "\n")];
+      failed, blocks := true, anyBlocks;
+    } else if anyBlocks {
+      failed, blocks := true, true;
+    } else {
+      var own, ownFailed := Excise(raw, path, true, 0, false, io, context);
+      parts := parts + own;
+      failed, blocks := anyFailed || ownFailed, ownFailed;
+      assert Excision(context, raw, true, 0, false, Removal(path, walked, io.fs(), own, ownFailed, ownFailed, []));
+    }
+    removal := Removal(path, start, io.fs(), parts, failed, blocks, children);
+    assert Linked(removal.before, walked, removal.children);
   }
 
-  twostate predicate CoreSummary(raw: Schema.RmCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.stdoutRegion, io.stderrRegion, io.dirHandlesRegion,
-          io.nowRegion, io.trustedFilesystemRegion, io.trustedStreamsRegion, io.trustedNativeFailuresRegion
-  { Spec.Spec(raw,io,exit) }
-
-  method Prepare(raw: Schema.RmCmdRaw, io: BenchIO.IO, buffer: OutputBuffer) returns (exit: int)
-    requires buffer.output == [] && buffer.diagnostics == []
-    modifies io.fsRegion, io.dirHandlesRegion, buffer
-    ensures Spec.Prepared(Spec.ObservationContextFor(io), raw,io.now(),io.trustedFilesystem(),old(io.fs()),io.fs(),buffer.output,buffer.diagnostics,exit)
-    ensures io.dirHandles() == old(io.dirHandles())
+  method RemoveOperands(raw: RmCmdRaw, rootKey: HostInodeKey, io: BenchIO.IO, ghost context: Context)
+    returns (report: Report)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures OperandsRemoved(context, raw, rootKey, old(io.fs()), io.fs(), report)
   {
-    // Keep recursive judgments folded until their local witness is ready.
-    hide Spec.OperandsJudgment, Spec.RemoveJudgment, Spec.StatusResult;
-    hide Spec.ListingObservation, Spec.ReadPrefix;
-    hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
-    ghost var context := Spec.ObservationContextFor(io);
-    if raw.mode == Schema.ModeHelp {
-      buffer.output := Spec.HelpTextSpec();
-      exit := 0;
-      return;
+    hide *;
+    reveal Current, OperandsRemoved, Linked;
+    ghost var start := io.fs();
+    ghost var universe := Proof.HostKeys(io.fs());
+    ghost var removals: seq<Removal> := [];
+    var parts: seq<Part> := [];
+    var anyFailed := false;
+    assert Printouts(removals) == [] && AnyFailed(removals) == false by {
+      reveal Printouts, Sequences.Concat, AnyFailed;
     }
-    if raw.mode == Schema.ModeVersion {
-      buffer.output := Spec.VersionTextSpec();
-      exit := 0;
-      return;
+    for i := 0 to |raw.operands|
+      invariant Current(context, io)
+      invariant Proof.HostKeys(io.fs()) <= universe
+      invariant |removals| == i && Linked(start, io.fs(), removals)
+      invariant forall j | 0 <= j < i ::
+          OperandPath(raw.operands[j], removals[j].path) &&
+          Visited(context, raw, true, Scope(rootKey, 0, {}), removals[j])
+      invariant parts == Printouts(removals) && anyFailed == AnyFailed(removals)
+    {
+      var path := TrimOperand(raw.operands[i]);
+      var operandParts, operandFailed, operandBlocks, removal :=
+        Remove(raw, path, true, Scope(rootKey, 0, {}), io, context, universe);
+      Proof.Extend(start, removal.before, removals, removal);
+      removals := removals + [removal];
+      parts := parts + operandParts;
+      anyFailed := anyFailed || operandFailed;
     }
-    if raw.mode != Schema.ModeRun {
-      var text := ModeErrorMessage(io,raw.mode);
-      buffer.diagnostics := text;
-      exit := 1;
-      return;
-    }
-    if |raw.operands| == 0 {
-      if !raw.force { buffer.diagnostics := Spec.MissingOperandText(); }
-      exit := if raw.force then 0 else 1;
-      return;
-    }
-    var root: IOResult<FileTimeStatus> := R.Ok(FileTimeStatus(0,0,0,0,false,false,0,0,0));
-    if raw.recursive && raw.preserveRoot {
-      root := InspectPath(io,"/");
-      if root.Err? {
-        var reason := io.GetCLocaleErrnoText(C.ResultErrno(root));
-        buffer.diagnostics := Spec.RootAttributesMessage(reason);
-        exit := 1;
-        return;
+    report := Report(parts, if anyFailed then 1 else 0);
+  }
+
+  method FindHint(arguments: seq<string>, io: BenchIO.IO) returns (hint: Bytes)
+    ensures Hint(io.trustedFilesystem(), io.fs(), arguments, hint)
+  {
+    for k := 0 to |arguments|
+      invariant forall i | 0 <= i < k :: Suggested(io.trustedFilesystem(), io.fs(), arguments[i], false)
+    {
+      var argument := arguments[k];
+      if |argument| > 1 && argument[0] == '-' {
+        var found := io.PathExists(argument, false);
+        assert Suggested(io.trustedFilesystem(), io.fs(), argument, found.Ok?);
+        if found.Ok? {
+          return HintText(argument);
+        }
       }
     }
-    // The optional root observation is established before the operand partition.
-    hide C.GetFileTimesSpec;
-    var rootKey := HostInodeKey(root.v.device,root.v.inode);
-    ghost var universe := Spec.HostKeys(io.fs());
-    ghost var states: seq<FileSystem> := [io.fs()];
-    ghost var outputs := [buffer.output];
-    ghost var errors := [buffer.diagnostics];
-    ghost var proofs: seq<Spec.Removal> := [];
-    ghost var failures: seq<bool> := [];
-    var anyFailure := false;
-    var i := 0;
-    // The root query and empty operand partition are established before
-    // composing exact Remove judgments with AppendOperandJudgment.
-    hide Spec.RemoveJudgment;
-    hide BenchWorld.ValidInodeFileSystemData;
-    hide C.ValidFilesystemObservation;
-    while i < |raw.operands|
-      modifies io.fsRegion, io.dirHandlesRegion, buffer
-      invariant 0 <= i <= |raw.operands|
-      invariant Spec.HostKeys(io.fs()) <= universe
-      invariant io.dirHandles() == old(io.dirHandles())
-      invariant Spec.ObservationContextFor(io) == context
-      invariant |states| == i+1 && |outputs| == i+1 && |errors| == i+1
-      invariant |proofs| == i && |failures| == i
-      invariant states[0] == old(io.fs()) && states[i] == io.fs()
-      invariant outputs[0] == old(buffer.output) && outputs[i] == buffer.output
-      invariant errors[0] == old(buffer.diagnostics) && errors[i] == buffer.diagnostics
-      invariant anyFailure == Spec.HasFailure(failures)
-      invariant forall j: int :: 0 <= j < i ==>
-                                   Facts.OperandJudgment(context, raw,raw.operands[j],rootKey,io.now(),io.trustedFilesystem(),
-                                                         states[j],states[j+1],outputs[j],outputs[j+1],errors[j],errors[j+1],failures[j],proofs[j])
-      decreases |raw.operands|-i
-    {
-      var path := CommandPath(raw.operands[i]);
-      var bad, proof := Remove(raw,io,buffer,path,true,rootKey,0,{},universe);
-      Facts.NormalizedOperand(context, raw,raw.operands[i],path,rootKey,io.now(),io.trustedFilesystem(),
-                              states[i],io.fs(),outputs[i],buffer.output,errors[i],buffer.diagnostics,bad,proof);
-      // Preserve the established judgment while extending the operand partition.
-      hide *; reveal Spec.ObservationContextFor();
-      Facts.AppendOperandJudgment(context, raw,io.now(),io.trustedFilesystem(),rootKey,i,states,outputs,errors,
-                                  failures,proofs,io.fs(),buffer.output,buffer.diagnostics,bad,proof);
-      Facts.AppendFailure(failures,bad);
-      states := states + [io.fs()];
-      outputs := outputs + [buffer.output];
-      errors := errors + [buffer.diagnostics];
-      proofs := proofs + [proof];
-      failures := failures + [bad];
-      anyFailure := anyFailure || bad;
-      i := i+1;
-    }
-    // The complete operand partition is now established by the loop.
-    hide Spec.RemoveJudgment;
-    exit := if anyFailure then 1 else 0;
-    Facts.AssembleOperands(context, raw,io.now(),io.trustedFilesystem(),rootKey,old(io.fs()),io.fs(),
-                           old(buffer.output),buffer.output,old(buffer.diagnostics),buffer.diagnostics,exit,states,outputs,errors,failures,proofs);
-    // AssembleOperands has separately proved this exact existential judgment.
-    hide *; reveal Spec.ObservationContextFor();
-    Facts.AssemblePrepared(context, raw,io.now(),io.trustedFilesystem(),old(io.fs()),io.fs(),buffer.output,buffer.diagnostics,exit,root);
-    hide *; reveal Spec.ObservationContextFor();
+    hint := [];
   }
 
-  method Flush(output: Bytes, diagnostics: Bytes, removalExit: int, io: BenchIO.IO) returns (exit: int)
+  method Prepare(raw: RmCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide HelpText, VersionText, RefusedModeText, Removed, Hint;
+    match raw.mode
+    case ModeHelp => return Printed(HelpText(), 0);
+    case ModeVersion => return Printed(VersionText(), 0);
+    case ModeUsageError(error, arguments) =>
+      var hint := FindHint(arguments, io);
+      return Rejected(CliText.OptionErrorText("rm", error) + hint + CliText.TryHelpText("rm"), 1);
+    case ModeRun =>
+      if raw.operands == [] {
+        return if raw.force then Report([], 0) else Rejected(MissingOperandText(), 1);
+      }
+      ghost var context := Context(io.now(), io.trustedFilesystem(), io.statusObservations(),
+                                   io.trustedNativeFailures(), io.dirHandles());
+      ghost var start := io.fs();
+      var rootKey := HostInodeKey(0, 0);
+      if raw.recursive && raw.preserveRoot {
+        var root := Look("/", io, context);
+        if root.Err? {
+          var reason := io.GetCLocaleErrnoText(C.ResultErrno(root));
+          report := Rejected("rm: failed to get attributes of '/': " + Utf8.Encode(reason) + "\n", 1);
+          assert Removed(context, raw, start, io.fs(), report) by {
+            reveal Removed, RootAttributesText;
+          }
+          return;
+        }
+        rootKey := HostInodeKey(root.v.device, root.v.inode);
+        report := RemoveOperands(raw, rootKey, io, context);
+        assert Removed(context, raw, start, io.fs(), report) by {
+          reveal Removed;
+        }
+        return;
+      }
+      report := RemoveOperands(raw, rootKey, io, context);
+      assert Removed(context, raw, start, io.fs(), report) by {
+        reveal Removed;
+      }
+    case _ => return Rejected(RefusedModeText(raw.mode), 1);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.StreamResults(old(io.stdout()),io.stdout(),old(io.stderr()),io.stderr(),io.trustedStreams(),
-                               output,diagnostics,removalExit,exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    ghost var observations := io.trustedStreams();
-    ghost var beforeOut, beforeErr := io.stdout(), io.stderr();
-    var outResult := io.WriteStdout(output);
-    var outErr := C.ResultErrno(outResult);
-    ghost var outObservation := observations(StreamWriteStdout(beforeOut,output));
-    assert outObservation.StreamWriteResult? && outObservation.err == outErr;
-    var finalDiagnostic := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostic := diagnostics + Spec.WriteErrorText(reason);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    assert finalDiagnostic == diagnostics + (if outObservation.err == 0 then []
-                                             else Spec.WriteErrorText(C.CLocaleErrnoTextResult(outObservation.err)));
-    var errResult := io.WriteStderr(finalDiagnostic);
-    ghost var errObservation := observations(StreamWriteStderr(beforeErr,finalDiagnostic));
-    assert errObservation.StreamWriteResult? && errObservation.err == C.ResultErrno(errResult);
-    exit := if removalExit == 0 && outErr == 0 && C.ResultErrno(errResult) == 0 then 0 else 1;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.RmCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.dirHandlesRegion
-    ensures Spec.Spec(raw,io,exit)
-    ensures CoreSummary(raw,io,exit)
+  method RunCore(raw: RmCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    ghost var context := Spec.ObservationContextFor(io);
-    var buffer := new OutputBuffer();
-    var removalExit := Prepare(raw,io,buffer);
-    exit := Flush(buffer.output,buffer.diagnostics,removalExit,io);
-    assert Spec.ObservationContextFor(io) == context by { reveal Spec.ObservationContextFor(); }
-    assert Spec.Spec(raw,io,exit) by {
-      hide *; reveal Spec.ObservationContextFor();
-      reveal Spec.Spec;
-    }
-    hide *; reveal Spec.ObservationContextFor();
-    reveal CoreSummary;
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

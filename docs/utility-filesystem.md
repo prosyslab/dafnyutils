@@ -231,28 +231,23 @@ native metadata failures and skipped moves from successful renames.
 
 ### Implementation
 
-[RmCore.RemoveDirectory](../bench/utils/rm/Impl/RmCore.dfy#L277) checks directory,
-dot/root, device, and cycle restrictions before recursive work. Files use unlink;
-recursive directories are enumerated, their children are processed in the
-observed order, and the directory is removed afterward when child processing and
-traversal permit it. [ProcessHierarchy](../bench/utils/rm/Impl/RmCore.dfy#L380) keeps
-child effects after failure and suppresses the final parent removal when children
-failed or the listing ended with an error. Later top-level operands still run.
-Force policy affects which native failures count as errors, while verbose output
-records successful removals.
+[`RemoveOperands`](../bench/utils/rm/Impl/RmCore.dfy) removes the operands one after another.
+`Remove` takes the status of a name without following a link and either unlinks it or handles the
+directory: it refuses it, removes it as it is, or lists it and lets `Empty` remove every listed
+name before the directory itself. `ReadDirectory` reads a listing to its end and closes it before
+anything below is removed. `Excise` makes the unlink or rmdir call and builds its line. A command-line
+error reaches `Prepare` as a mode of the command, because GNU looks for a file that was read as an
+option before it prints (`FindHint`).
 
 ### Proof idea
 
-[RmSpec.RemoveJudgment](../bench/utils/rm/Spec/RmSpec.dfy#L625) is an inductive judgment
-with atomic, refused, and hierarchical cases. The hierarchical case requires the
-actual observed listing and a partition into consecutive child filesystem and
-output states; it specifies exactly when the parent may be removed.
-[RmProof.HierarchyJudgment](../bench/utils/rm/Proof/RmProof.dfy#L247) constructs this case
-from recursive child contracts and the final operation. Termination uses a finite
-universe of inode identities minus the active ancestor set, with removal lemmas
-showing that no new identities are introduced.
-[OperandsJudgment](../bench/utils/rm/Spec/RmSpec.dfy#L676) joins normalized operands in
-order and makes any unignored failure determine the normal exit status.
+[`PreparedSpec`](../bench/utils/rm/Spec/RmSpec.dfy) states the run as one tree of removals for each
+operand. `Visited`, `Entered` and `Emptied` say which calls a tree holds, `Listing` which names a
+directory gave, `Excision` binds a call to the removal contract and its line, and `Linked` connects
+the file systems. A node records whether it failed and whether the directories above it have to
+stay: GNU keeps them after a failed removal or a mount point, but not after a traversal failure.
+The recursion ends because every directory adds its identity to the set of its ancestors, and
+removals add no identity (`RemovalKeys` in [`RmProof`](../bench/utils/rm/Proof/RmProof.dfy)).
 
 ## rmdir
 

@@ -304,6 +304,128 @@ def test_leading_hyphen_hint(executables: tuple[Path, Path], tmp_path: Path, nam
     parity(executables, [name], *roots)
 
 
+# A link with a trailing slash names the directory it points to: its contents go, the link stays.
+@pytest.mark.parametrize("options", [[], ["-f"], ["-r"], ["-rf"], ["-rv"], ["-d"], ["-dv"]])
+def test_directory_link_with_slash(
+    executables: tuple[Path, Path], tmp_path: Path, options: list[str]
+) -> None:
+    # upstream: none - Source: gnulib/lib/fts.c keeps one trailing slash before lstat.
+    # upstream-reason: review finding.
+    roots = pair(tmp_path)
+    for root in roots:
+        (root / "t").mkdir()
+        (root / "t/x").write_bytes(b"")
+        (root / "l").symlink_to("t")
+    parity(executables, [*options, "l/"], *roots)
+
+
+# Other operands with a trailing slash, and an operand that is removed twice.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["lf/"],
+        ["-rf", "lf/"],
+        ["-r", "dangling/"],
+        ["-rv", "t", "l/"],
+        ["-rv", "d", "d"],
+        ["-rv", "d//", "d///"],
+        ["-rv", "--preserve-root=all", "d", "t"],
+    ],
+)
+def test_slashes_and_repeats(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/rm/v-slash.sh
+    # Extend its slash case to links, dangling links and a repeated operand.
+    roots = pair(tmp_path)
+    for root in roots:
+        (root / "d").mkdir()
+        (root / "d/a").write_bytes(b"a")
+        (root / "t").mkdir()
+        (root / "t/x").write_bytes(b"")
+        (root / "l").symlink_to("t")
+        (root / "f").write_bytes(b"f")
+        (root / "lf").symlink_to("f")
+        (root / "dangling").symlink_to("missing")
+    parity(executables, args, *roots)
+
+
+# A directory that cannot be listed or written keeps its entries, with GNU's reason.
+@pytest.mark.parametrize("mode", [0o300, 0o500])
+@pytest.mark.parametrize("options", [["-r"], ["-rf"], ["-d"]])
+def test_restricted_directory(
+    executables: tuple[Path, Path], tmp_path: Path, mode: int, options: list[str]
+) -> None:
+    # upstream: coreutils/tests/rm/inaccessible.sh
+    # Keep its permission failures with operands below the scratch directory.
+    roots = pair(tmp_path)
+    for root in roots:
+        (root / "d").mkdir()
+        (root / "d/a").write_bytes(b"a")
+        (root / "d").chmod(mode)
+    try:
+        parity(executables, [*options, "d"], *roots)
+    finally:
+        for root in roots:
+            if (root / "d").exists():
+                (root / "d").chmod(0o755)
+
+
+# The first of two errors wins, and the file hint follows only command-line errors of getopt.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--interactive=x", "--bogus"],
+        ["--bogus", "--interactive=x"],
+        ["--preserve-root=x", "--bogus"],
+        ["--no-preserve-ro", "--bogus"],
+        ["--bogus", "-x"],
+        ["--bogus", "--", "-y"],
+        ["-z", "f", "-y", "-x"],
+        ["--help", "--bogus"],
+        ["--bogus", "--help"],
+    ],
+)
+def test_error_order_and_hint(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: coreutils/tests/misc/usage_vs_getopt.sh
+    # Extend its invalid-option case with files that look like options.
+    roots = pair(tmp_path)
+    for root in roots:
+        (root / "-x").write_bytes(b"keep")
+        (root / "-y").write_bytes(b"keep")
+        (root / "f").write_bytes(b"keep")
+    parity(executables, args, *roots)
+
+
+# A command line that needs a prompt removes nothing and says that prompting is left out.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-i", "a"],
+        ["--interactive", "a"],
+        ["-I", "a", "b", "c", "e"],
+        ["--interactive=once", "-r", "d"],
+        ["---presume-input-tty", "a"],
+        ["-f", "-I", "-r", "d"],
+    ],
+)
+def test_prompting_is_unsupported(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: none - Checks the diagnostic of the benchmark's scope.
+    # upstream-reason: unsupported feature.
+    _, dll = executables
+    for name in ("a", "b", "c", "e"):
+        (tmp_path / name).write_bytes(b"keep")
+    (tmp_path / "d").mkdir()
+    before = snapshot(tmp_path)
+    message = b"rm: interactive prompting is not supported by this benchmark\n"
+    assert run_bench_utility(dll, args, tmp_path) == (b"", message, 1)
+    assert snapshot(tmp_path) == before
+
+
 # GNU informational and malformed option cases preserve every filesystem entry.
 @pytest.mark.parametrize(
     "args",
