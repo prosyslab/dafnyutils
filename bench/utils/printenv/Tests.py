@@ -200,8 +200,9 @@ def test_unicode_environment_listing_matches_coreutils() -> None:
         assert_result_matches_reference(ref, bench)
 
 
-# GNU prints the bytes of a value. A value that is not UTF-8 has no string in the model, so the utility refuses an
-# environment that holds one, also when no operand names it, instead of printing another value.
+# GNU prints the bytes of a value. A value that is not UTF-8 has no string in the model, so the
+# utility refuses an environment that holds one, also when no operand names it, instead of printing
+# another value.
 @pytest.mark.parametrize("args", [["BAD"], [], ["ALPHA"]])
 def test_environment_value_that_is_not_utf8_is_refused(args: list[str]) -> None:
     # upstream: none - The adapter refuses an environment value that the .NET runtime would replace.
@@ -221,7 +222,7 @@ def test_environment_value_that_is_not_utf8_is_refused(args: list[str]) -> None:
 
 # U+FFFD itself is text in a value, and an operand that is not UTF-8 is refused.
 def test_replacement_character_and_raw_operand() -> None:
-    # upstream: none - Separates the replacement character from bytes that the runtime would replace.
+    # upstream: none - Separates the replacement character from bytes that the runtime replaces.
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
         env = printenv_env()

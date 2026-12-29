@@ -107,8 +107,8 @@ def test_files_and_aliases(executables: tuple[Path, Path], tmp_path: Path) -> No
     parity(executables, ["-fv", "alias", "other"], *roots)
 
 
-# The .NET runtime would read the byte 0xff as U+FFFD and remove the other file. The run ends before any effect.
-# U+FFFD itself is text, and GNU removes the named file.
+# The .NET runtime would read the byte 0xff as U+FFFD and remove the other file. The run ends before
+# any effect. U+FFFD itself is text, and GNU removes the named file.
 def test_operand_that_is_not_utf8_is_refused(
     executables: tuple[Path, Path], tmp_path: Path
 ) -> None:

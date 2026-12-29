@@ -1261,8 +1261,9 @@ def test_backup_environment_matches_coreutils(env: dict[str, str], args: list[st
     assert_tree_parity(["a", "b"], args, env)
 
 
-# The .NET runtime would read the byte 0xff as U+FFFD, and the backup would take the place of the third file. The
-# run ends before any effect, also where mv renames before it reads the variables. GNU goes on.
+# The .NET runtime would read the byte 0xff as U+FFFD, and the backup would take the place of the
+# third file. The run ends before any effect, also where mv renames before it reads the variables.
+# GNU goes on.
 @pytest.mark.parametrize(
     ("variable", "layout", "args", "backup"),
     [
