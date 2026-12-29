@@ -78,3 +78,6 @@ Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-
 - With standard output closed and standard input open, GNU opens a named file on the free descriptor 1. If it then
   rejects that input after it has decoded 1 to 4096 bytes, it prints `base64: write error` without a reason; the
   utility adds `: Bad file descriptor`.
+- While encoding standard input with standard output closed, GNU writes the data that came before a failed read and
+  only then reports the read. Where it still reports the read error, the reason is `Bad file descriptor`, left by
+  that write; the utility gives the reason of the read.
