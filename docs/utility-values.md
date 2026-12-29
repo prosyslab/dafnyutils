@@ -266,12 +266,14 @@ writes the report. The canonicalize modes are reported as unsupported by the sha
 
 ### Proof idea
 
-[`PreparedSpec`](../bench/utils/readlink/Spec/ReadlinkSpec.dfy) states one `ReadOne` step for each
-name, which moves the working directory context by one native read, and one `NamePart` for its result.
-The loop of `Prepare` keeps both statements for the names done so far.
+[`PreparedSpec`](../bench/utils/readlink/Spec/ReadlinkSpec.dfy) states for each name a `ReadAnswer`, what
+one of the reads of the run answered for it, and one `NamePart` for that answer. The loop of `Prepare` keeps
+both statements for the names done so far.
 [`ReportImpliesSpec`](../bench/utils/readlink/Proof/ReadlinkProof.dfy) closes `Spec`. The result is
 tied to the native readlink contract, not merely to an arbitrary target text. The model answers a read by
-its place in the context, so the relation also fixes which reads are made, not only what is printed.
+its place in the run, so the relation leaves that place open: it counts no reads, and a program that reads a
+name again may report either answer. It still needs a read, because no program can prove what the unknown
+answer is.
 
 ## realpath
 
@@ -291,12 +293,14 @@ then `Operands` makes one report part for each name, and `Print` writes the repo
 
 [`Meaning`, `PhysicalMeaning`, and `RelativePath`](../bench/utils/realpath/Spec/RealpathSpec.dfy)
 give inductive path meanings and a longest-common-prefix relation. They bind each link reading and each
-status query of a parent in order, without a trusted canonicalization answer. `OperandPart` states what
-one name prints, and `Operands` chains the status cursor from name to name. The relation follows GNU's
+status query of a parent to the path it asks about, without a trusted canonicalization answer. `OperandPart`
+states what one name prints, and `Operands` takes the names in order. The relation follows GNU's
 traversal and its history of links, because with `-m` the place where a cycle is found decides the printed
-path. The model answers a status query by its ordinal, so the relation also fixes the queries: a program
-that makes one more or one fewer does not meet it. Termination uses a finite measure: every new cycle key
-keeps a record of 24 bytes in a 64-bit address space, so a full table ends with GNU's `memory exhausted`.
+path. The model answers a status query and a `getcwd` call by their place in the run, so the relation leaves
+that place open: it counts no queries, and a program that asks again may use either answer. It still needs a
+call, because no program can prove what the unknown answer is. Termination uses a finite measure: every new
+cycle key keeps a record of 24 bytes in a 64-bit address space, so a full table ends with GNU's
+`memory exhausted`.
 `RunCore` returns the report, and [`ReportImpliesSpec`](../bench/utils/realpath/Proof/RealpathProof.dfy)
 closes `Spec`, with no new trusted primitive or host allocation assumption.
 

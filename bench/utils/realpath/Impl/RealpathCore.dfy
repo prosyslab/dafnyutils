@@ -359,25 +359,22 @@ module RealpathCore {
     requires ValidHistory(before)
     modifies io.statusObservationsRegion
     ensures ValidHistory(after) && Extends(before, after)
-    ensures old(io.statusCursor()) <= io.statusCursor()
     ensures Spec.PhysicalMeaning(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                 old(io.statusCursor()), io.statusCursor(), existence, expr, suffix, before, after, result, proof)
+                                 existence, expr, suffix, before, after, result, proof)
     decreases 20 - before.warm, Spec.NativeRecordCapacity - |before.seen|, Depth(expr), 1
   {
     hide *;
     reveal ValidHistory(), Extends();
-    ghost var first := io.statusCursor();
     var anchor, full, pending := Unwind(expr, suffix);
     PathProof.PhysicalDirectory(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                first, existence, anchor.directory, full, before);
+                                existence, anchor.directory, full, before);
     result, after, proof := Spec.Ok(anchor.directory), before, Spec.PhysicalDirectory;
     ghost var done, text := anchor, full;
     while pending.Next?
       invariant Leads(pending, done, text, expr, suffix) && Placed(pending, full)
       invariant ValidHistory(after) && Extends(before, after)
-      invariant first == old(io.statusCursor()) <= io.statusCursor()
       invariant Spec.PhysicalMeaning(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                     first, io.statusCursor(), existence, done, text, before, after, result, proof)
+                                     existence, done, text, before, after, result, proof)
       decreases pending
     {
       reveal Leads(), Placed();
@@ -389,15 +386,14 @@ module RealpathCore {
       assert Leads(pending.rest, current, rest, expr, suffix) && Placed(pending.rest, full);
       var parent, parentHistory := result, after;
       ghost var prior := proof;
-      ghost var middle := io.statusCursor();
       PathProof.SetCardinality(before.seen, parentHistory.seen);
       ghost var rule;
       result, after, rule := PhysicalComponent(parent, current.name, existence, full, at,
                                                parentHistory, Depth(expr), io);
       PathProof.PhysicalChild(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                              first, middle, io.statusCursor(), existence, current.parent, current.name, rest,
+                              existence, current.parent, current.name, rest,
                               before, parentHistory, after, parent, result, prior, rule);
-      proof := Spec.PhysicalChild(prior, parent, parentHistory, middle, rule);
+      proof := Spec.PhysicalChild(prior, parent, parentHistory, rule);
       done, text, pending := current, rest, pending.rest;
     }
     reveal Leads();
@@ -409,15 +405,12 @@ module RealpathCore {
     requires at <= |full| && ValidHistory(before)
     modifies io.statusObservationsRegion
     ensures ValidHistory(after) && Extends(before, after)
-    ensures old(io.statusCursor()) <= io.statusCursor()
     ensures Spec.PhysicalComponent(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                   old(io.statusCursor()), io.statusCursor(), existence, parent, name, full[at..], before,
-                                   after, result, rule)
+                                   existence, parent, name, full[at..], before, after, result, rule)
     decreases 20 - before.warm, Spec.NativeRecordCapacity - |before.seen|, depth, 0
   {
     hide *;
     reveal Spec.PhysicalComponent(), ValidHistory(), Extends();
-    ghost var first := io.statusCursor();
     ghost var suffix := full[at..];
     after := before;
     if !parent.Ok? { return parent, after, Spec.PhysicalFailure; }
@@ -460,9 +453,8 @@ module RealpathCore {
       var observed := io.GetFileStatus(Spec.ChildPath(parent.v, ""), true);
       status := Spec.ParentStatus(observed);
     }
-    ghost var middle := io.statusCursor();
     assert Spec.ParentQuery(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                            first, middle, parent.v, before, status) by { reveal Spec.ParentQuery(); }
+                            parent.v, before, status) by { reveal Spec.ParentQuery(); }
     if status.ParentStatus? && status.result.Err? {
       return Spec.Err(C.ResultErrno(status.result)), after, Spec.PhysicalParentFailure(read.v, status);
     }
@@ -488,11 +480,10 @@ module RealpathCore {
     returns (result: Spec.PathResult)
     modifies io.statusObservationsRegion
     ensures Spec.PhysicalCanonicalizes(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                       old(io.statusCursor()), io.statusCursor(), existence, cwd, path, result)
+                                       existence, cwd, path, result)
   {
     hide *;
     var expr := ParsePath(path, cwd);
-    ghost var first := io.statusCursor();
     var after;
     ghost var proof;
     assert ValidHistory(Spec.History(0, {})) by { reveal ValidHistory(); }
@@ -503,8 +494,7 @@ module RealpathCore {
   method Canonicalize(raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>,
                                                               path: string, io: BenchIO.IO) returns (result: Spec.PathResult)
     modifies io.statusObservationsRegion
-    ensures Spec.Canonicalizes(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                               old(io.statusCursor()), io.statusCursor(), raw, cwd, path, result)
+    ensures Spec.Canonicalizes(io.fs(), io.trustedNativeFailures(), io.statusObservations(), raw, cwd, path, result)
   {
     hide *;
     reveal Spec.Canonicalizes();
@@ -584,7 +574,7 @@ module RealpathCore {
                                                                   io: BenchIO.IO) returns (result: Spec.DirectoryResult, ghost evidence: Spec.DirectoryEvidence)
     modifies io.statusObservationsRegion
     ensures Spec.DirectoryPreparation(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                      old(io.statusCursor()), io.statusCursor(), raw, cwd, operand, evidence) && evidence.result == result
+                                      raw, cwd, operand, evidence) && evidence.result == result
   {
     var canonical := Canonicalize(raw, cwd, operand, io);
     var status := Spec.NoStatus;
@@ -604,16 +594,16 @@ module RealpathCore {
     returns (setup: Spec.Setup, ghost evidence: Spec.RelativeEvidence)
     modifies io.statusObservationsRegion
     ensures Spec.RelativeSetup(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                               old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, evidence)
+                               raw, cwd, setup, evidence)
   {
     hide *;
     reveal Spec.RelativeSetup(), Spec.ToOperand(), Spec.SetupFailure();
     ghost var empty := Spec.DirectoryEvidence(Spec.Ok("/"), Spec.NoStatus, Spec.DirectoryReady("/"));
-    evidence := Spec.RelativeEvidence(empty, empty, io.statusCursor());
+    evidence := Spec.RelativeEvidence(empty, empty);
     var requested := Spec.ToOperand(raw);
     if requested.None? { return Spec.RelativeReady(CliTypes.None, CliTypes.None), evidence; }
     var relativeTo, toEvidence := PrepareDirectory(raw, cwd, requested.value, io);
-    evidence := Spec.RelativeEvidence(toEvidence, empty, io.statusCursor());
+    evidence := Spec.RelativeEvidence(toEvidence, empty);
     if !relativeTo.DirectoryReady? { return Spec.SetupFailure(relativeTo), evidence; }
     if raw.relativeBase.None? {
       return Spec.RelativeReady(CliTypes.Some(relativeTo.path), CliTypes.None), evidence;
@@ -621,9 +611,8 @@ module RealpathCore {
     if raw.relativeTo.None? {
       return Spec.RelativeReady(CliTypes.Some(relativeTo.path), CliTypes.Some(relativeTo.path)), evidence;
     }
-    ghost var cursor := io.statusCursor();
     var relativeBase, baseEvidence := PrepareDirectory(raw, cwd, raw.relativeBase.value, io);
-    evidence := Spec.RelativeEvidence(toEvidence, baseEvidence, cursor);
+    evidence := Spec.RelativeEvidence(toEvidence, baseEvidence);
     if !relativeBase.DirectoryReady? { return Spec.SetupFailure(relativeBase), evidence; }
     setup := if Spec.PathPrefix(relativeBase.path, relativeTo.path) then
       Spec.RelativeReady(CliTypes.Some(relativeTo.path), CliTypes.Some(relativeBase.path))
@@ -646,7 +635,7 @@ module RealpathCore {
     requires setup.RelativeReady?
     modifies io.statusObservationsRegion
     ensures Spec.OperandPart(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                             old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, path, result, part)
+                             raw, cwd, setup, path, result, part)
   {
     hide *;
     reveal Spec.OperandPart(), C.GetCLocaleErrnoTextSpec();
@@ -670,13 +659,10 @@ module RealpathCore {
     returns (report: Report)
     requires setup.RelativeReady?
     modifies io.statusObservationsRegion
-    ensures Spec.Operands(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                          old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, report)
+    ensures Spec.Operands(io.fs(), io.trustedNativeFailures(), io.statusObservations(), raw, cwd, setup, report)
   {
     hide *;
-    ghost var first := io.statusCursor();
     ghost var results: seq<Spec.PathResult> := [];
-    ghost var cursors: seq<nat> := [first];
     var parts: seq<Part> := [];
     var exit := 0;
     var i := 0;
@@ -684,10 +670,9 @@ module RealpathCore {
     while i < |raw.operands| && !fatal
       invariant 0 <= i <= |raw.operands|
       invariant |results| == i && |parts| == i
-      invariant |cursors| == i + 1 && cursors[0] == first && cursors[i] == io.statusCursor()
       invariant forall j: nat | j < i ::
-                  Spec.OperandPart(io.fs(), io.trustedNativeFailures(), io.statusObservations(), cursors[j],
-                                   cursors[j + 1], raw, cwd, setup, raw.operands[j], results[j], parts[j])
+                  Spec.OperandPart(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
+                                   raw, cwd, setup, raw.operands[j], results[j], parts[j])
       invariant forall j: nat | j + 1 < i :: !results[j].MemoryFatal?
       invariant fatal <==> i > 0 && results[i - 1].MemoryFatal?
       invariant exit == (if forall j: nat | j < i :: results[j].Ok? then 0 else 1)
@@ -697,7 +682,6 @@ module RealpathCore {
       assert forall j: nat | j < i :: (results + [result])[j] == results[j];
       assert (results + [result])[i] == result;
       parts, results := parts + [part], results + [result];
-      cursors := cursors + [io.statusCursor()];
       if !result.Ok? {
         exit := 1;
       }

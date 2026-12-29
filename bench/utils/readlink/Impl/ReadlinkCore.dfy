@@ -33,7 +33,7 @@ module ReadlinkCore {
     ensures Spec.PreparedSpec(raw, io, report)
   {
     hide *;
-    reveal Spec.PreparedSpec(), Spec.ReadOne(), Printed(), Rejected(), Spec.Warnings();
+    reveal Spec.PreparedSpec(), Spec.ReadAnswer(), Printed(), Rejected(), Spec.Warnings();
     if !raw.mode.ModeRun? {
       return Printed(if raw.mode.ModeHelp? then Spec.HelpText() else Spec.VersionText(), 0);
     }
@@ -47,29 +47,29 @@ module ReadlinkCore {
     }
     var names: seq<Part> := [];
     var exit := 0;
-    ghost var contexts: seq<CwdContext> := [io.cwdContext()];
     ghost var results: seq<IOResult<Path>> := [];
     for i := 0 to |raw.operands|
-      invariant |contexts| == i + 1 && |results| == i && |names| == i
-      invariant contexts[0] == old(io.cwdContext()) && contexts[i] == io.cwdContext()
+      invariant |results| == i && |names| == i
+      invariant io.cwdContext() == old(io.cwdContext()).(ordinal := io.cwdContext().ordinal)
       invariant io.directoryModel() == old(io.directoryModel())
       invariant forall j: nat | j < i ::
-          Spec.ReadOne(old(io.fs()), old(io.trustedNativeFailures()), raw.operands[j], contexts[j],
-                       contexts[j + 1], results[j]) &&
+          Spec.ReadAnswer(old(io.fs()), old(io.trustedNativeFailures()), old(io.cwdContext()), raw.operands[j],
+                          results[j]) &&
           names[j] == Spec.NamePart(raw, verbose, raw.operands[j], results[j])
       invariant exit == (if forall j: nat | j < i :: results[j].Ok? then 0 else 1)
     {
       var path := raw.operands[i];
+      ghost var context := io.cwdContext();
       var result: IOResult<Path>;
       if path == "" {
         result := R.Err(NoSuchFile);
       } else {
         result := io.ReadLinkAtCwd(path);
+        assert context == old(io.cwdContext()).(ordinal := context.ordinal);
       }
       var name := RenderName(raw, verbose, path, result, io);
       assert forall j: nat | j < i :: (results + [result])[j] == results[j];
-      assert forall j: nat | j <= i :: (contexts + [io.cwdContext()])[j] == contexts[j];
-      names, results, contexts := names + [name], results + [result], contexts + [io.cwdContext()];
+      names, results := names + [name], results + [result];
       if !result.Ok? {
         exit := 1;
       }

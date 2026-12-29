@@ -80,9 +80,9 @@ module RealpathPathProof {
   }
 
   lemma PhysicalDirectory(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
-                          observations: BW.StatusTimeObservations, cursor: nat, existence: S.Existence,
+                          observations: BW.StatusTimeObservations, existence: S.Existence,
                           directory: string, suffix: string, history: Spec.History)
-    ensures Spec.PhysicalMeaning(fs, failures, observations, cursor, cursor, existence,
+    ensures Spec.PhysicalMeaning(fs, failures, observations, existence,
                                  Spec.Anchor(directory), suffix, history, history, Spec.Ok(directory), Spec.PhysicalDirectory)
   {
     hide *;
@@ -90,18 +90,17 @@ module RealpathPathProof {
   }
 
   lemma PhysicalChild(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
-                      observations: BW.StatusTimeObservations, first: nat, middle: nat, last: nat,
-                      existence: S.Existence, parent: Spec.PathExpr, name: string, suffix: string,
+                      observations: BW.StatusTimeObservations, existence: S.Existence, parent: Spec.PathExpr, name: string, suffix: string,
                       before: Spec.History, parentHistory: Spec.History, after: Spec.History,
                       parentResult: Spec.PathResult, result: Spec.PathResult,
                       prior: Spec.PhysicalProof, rule: Spec.PhysicalRule)
-    requires Spec.PhysicalMeaning(fs, failures, observations, first, middle, existence,
+    requires Spec.PhysicalMeaning(fs, failures, observations, existence,
                                   parent, "/" + name + suffix, before, parentHistory, parentResult, prior)
-    requires Spec.PhysicalComponent(fs, failures, observations, middle, last, existence,
+    requires Spec.PhysicalComponent(fs, failures, observations, existence,
                                     parentResult, name, suffix, parentHistory, after, result, rule)
-    ensures Spec.PhysicalMeaning(fs, failures, observations, first, last, existence,
+    ensures Spec.PhysicalMeaning(fs, failures, observations, existence,
                                  Spec.Child(parent, name), suffix, before, after, result,
-                                 Spec.PhysicalChild(prior, parentResult, parentHistory, middle, rule))
+                                 Spec.PhysicalChild(prior, parentResult, parentHistory, rule))
   {
     hide *;
     reveal Spec.PhysicalMeaning();

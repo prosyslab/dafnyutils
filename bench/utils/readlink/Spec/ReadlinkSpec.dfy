@@ -103,13 +103,13 @@ module ReadlinkSpec {
     case Err(error) => Diag(if verbose then PathErrorText(path, ErrorReason(error)) else [])
   }
 
-  // Reading one name moves the working directory context from `before` to `after`. An empty name is not read.
-  ghost predicate ReadOne(
-    fs: FileSystem, failures: NativeFailureRequest -> int, path: string,
-    before: CwdContext, after: CwdContext, result: IOResult<Path>)
+  // What one of the reads of the run answered for `path`, from the working directory `start`. The count of
+  // calls in the context only tells the reads apart: which one it was is not stated. An empty name is not read.
+  ghost predicate ReadAnswer(
+    fs: FileSystem, failures: NativeFailureRequest -> int, start: CwdContext, path: string, result: IOResult<Path>)
   {
-    if path == "" then result == R.Err(NoSuchFile) && after == before
-    else C.ReadLinkAtCwdSpec(fs, before, failures, path, result) && C.CwdContextReadStepFields(before, after)
+    if path == "" then result == R.Err(NoSuchFile)
+    else exists ordinal: nat :: C.ReadLinkAtCwdSpec(fs, start.(ordinal := ordinal), failures, path, result)
   }
 
   // Without -q, -s or -v, errors are reported only if POSIXLY_CORRECT is set, which also overrides -q and -s.
@@ -117,20 +117,20 @@ module ReadlinkSpec {
     reads io.directoryStateRegion, io.fsRegion, io.envRegion, io.trustedNativeFailuresRegion
   {
     io.directoryModel() == old(io.directoryModel()) &&
+    // The working directory stays: reads change no more than the count of calls.
+    io.cwdContext() == old(io.cwdContext()).(ordinal := io.cwdContext().ordinal) &&
     if !raw.mode.ModeRun? then
-      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0) &&
-      io.cwdContext() == old(io.cwdContext())
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
     else if raw.operands == [] then
-      report == Rejected(MissingOperandText(), 1) && io.cwdContext() == old(io.cwdContext())
+      report == Rejected(MissingOperandText(), 1)
     else
       var verbose := raw.verbose || "POSIXLY_CORRECT" in old(io.env());
-      exists contexts: seq<CwdContext>, results: seq<IOResult<Path>>, names: seq<Part> ::
+      exists results: seq<IOResult<Path>>, names: seq<Part> ::
         var count := |raw.operands|;
-        |contexts| == count + 1 && |results| == count && |names| == count &&
-        contexts[0] == old(io.cwdContext()) && contexts[count] == io.cwdContext() &&
+        |results| == count && |names| == count &&
         (forall i: nat | i < count ::
-           ReadOne(old(io.fs()), old(io.trustedNativeFailures()), raw.operands[i], contexts[i], contexts[i + 1],
-                   results[i]) &&
+           ReadAnswer(old(io.fs()), old(io.trustedNativeFailures()), old(io.cwdContext()), raw.operands[i],
+                      results[i]) &&
            names[i] == NamePart(raw, verbose, raw.operands[i], results[i])) &&
         report == Report(Warnings(raw) + names, if forall i: nat | i < count :: results[i].Ok? then 0 else 1)
   }

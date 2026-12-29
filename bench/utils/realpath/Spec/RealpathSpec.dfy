@@ -159,7 +159,7 @@ module RealpathSpec {
   datatype ParentStatus = NoParentStatus | ParentStatus(result: BW.IOResult<BW.FileStatus>)
   datatype PhysicalProof = PhysicalDirectory |
                            PhysicalChild(prior: PhysicalProof, parentResult: PathResult,
-                                         parentHistory: History, parentCursor: nat, rule: PhysicalRule)
+                                         parentHistory: History, rule: PhysicalRule)
   datatype PhysicalRule = PhysicalFailure | PhysicalSame | PhysicalParent |
                           PhysicalOrdinary(read: BW.IOResult<string>, status: Status) |
                           PhysicalFollow(target: string, parentStatus: ParentStatus, targetExpr: PathExpr,
@@ -168,14 +168,17 @@ module RealpathSpec {
                           PhysicalParentFailure(target: string, parentStatus: ParentStatus) |
                           PhysicalMemory(target: string, parentStatus: ParentStatus)
 
+  // What one of the status queries of the run answered for the parent of a link. The counts of calls only
+  // tell the queries apart: which query it was, and how many there were, is not stated.
   ghost predicate ParentQuery(fs: BW.FileSystem,
                               failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                              first: nat, last: nat, parent: string, history: History, status: ParentStatus) {
-    if history.warm < 20 then status == NoParentStatus && last == first
+                              parent: string, history: History, status: ParentStatus) {
+    if history.warm < 20 then status == NoParentStatus
     else (status.ParentStatus? &&
-          C.GetFileStatusSpec(observations, failures, first, last, fs, ChildPath(parent, ""), true,
-                              status.result.Ok?, C.ResultValue(status.result, BW.DEFAULT_FILE_STATUS),
-                              C.ResultErrno(status.result)))
+          exists cursor: nat, next: nat ::
+            C.GetFileStatusSpec(observations, failures, cursor, next, fs, ChildPath(parent, ""), true,
+                                status.result.Ok?, C.ResultValue(status.result, BW.DEFAULT_FILE_STATUS),
+                                C.ResultErrno(status.result)))
   }
   function ParentKey(status: ParentStatus, suffix: string): LinkKey {
     if status.ParentStatus? && status.result.Ok? then
@@ -214,60 +217,59 @@ module RealpathSpec {
 
   opaque ghost predicate PhysicalMeaning(fs: BW.FileSystem,
                                          failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                         first: nat, last: nat, existence: S.Existence, expr: PathExpr,
+                                         existence: S.Existence, expr: PathExpr,
                                          suffix: string, before: History, after: History, result: PathResult,
                                          proof: PhysicalProof)
     decreases proof
   {
     match (expr, proof)
     case (Anchor(directory), PhysicalDirectory) =>
-      result == Ok(directory) && after == before && last == first
-    case (Child(parent, name), PhysicalChild(prior, parentResult, parentHistory, cursor, rule)) =>
-      PhysicalMeaning(fs, failures, observations, first, cursor, existence, parent,
+      result == Ok(directory) && after == before
+    case (Child(parent, name), PhysicalChild(prior, parentResult, parentHistory, rule)) =>
+      PhysicalMeaning(fs, failures, observations, existence, parent,
                       "/" + name + suffix, before, parentHistory, parentResult, prior) &&
-      PhysicalComponent(fs, failures, observations, cursor, last, existence,
+      PhysicalComponent(fs, failures, observations, existence,
                         parentResult, name, suffix, parentHistory, after, result, rule)
     case _ => false
   }
 
   opaque ghost predicate PhysicalComponent(fs: BW.FileSystem,
                                            failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                           first: nat, last: nat, existence: S.Existence, parent: PathResult,
+                                           existence: S.Existence, parent: PathResult,
                                            name: string, suffix: string, before: History, after: History,
                                            result: PathResult, rule: PhysicalRule)
     decreases rule
   {
-    if !parent.Ok? then rule == PhysicalFailure && result == parent && after == before && last == first
+    if !parent.Ok? then rule == PhysicalFailure && result == parent && after == before
     else if name == "" || name == "." then
-      rule == PhysicalSame && result == parent && after == before && last == first
+      rule == PhysicalSame && result == parent && after == before
     else if name == ".." then
-      rule == PhysicalParent && result.Ok? && ParentPath(parent.v, result.v) && after == before && last == first
+      rule == PhysicalParent && result.Ok? && ParentPath(parent.v, result.v) && after == before
     else
       var path := ChildPath(parent.v, name);
       match rule
       case PhysicalOrdinary(read, status) =>
         PhysicalOrdinaryMeaning(fs, failures, existence, parent.v, name, suffix, result, read, status) &&
-        after == before && last == first
+        after == before
       case PhysicalFollow(target, status, expr, proof) =>
         C.ReadLinkSpec(fs, failures, path, R.Ok(target)) &&
-        exists cursor: nat :: ParentQuery(fs, failures, observations, first, cursor, parent.v, before, status) &&
-                              (status == NoParentStatus || status.result.Ok?) &&
-                              var key := ParentKey(status, name + suffix);
-                              !Repeated(before, key) && !Full(before) && Syntax(target, parent.v, expr) &&
-                              PhysicalMeaning(fs, failures, observations, cursor, last, existence, expr, suffix,
-                                              Added(before, key), after, result, proof)
+        ParentQuery(fs, failures, observations, parent.v, before, status) &&
+        (status == NoParentStatus || status.result.Ok?) &&
+        var key := ParentKey(status, name + suffix);
+        !Repeated(before, key) && !Full(before) && Syntax(target, parent.v, expr) &&
+        PhysicalMeaning(fs, failures, observations, existence, expr, suffix, Added(before, key), after, result, proof)
       case PhysicalRepeat(target, status) =>
         C.ReadLinkSpec(fs, failures, path, R.Ok(target)) &&
-        ParentQuery(fs, failures, observations, first, last, parent.v, before, status) &&
+        ParentQuery(fs, failures, observations, parent.v, before, status) &&
         status.ParentStatus? && status.result.Ok? && Repeated(before, ParentKey(status, name + suffix)) &&
         after == before && result == (if existence == S.Missing then Ok(path) else Err(E.ELOOP))
       case PhysicalParentFailure(target, status) =>
         C.ReadLinkSpec(fs, failures, path, R.Ok(target)) &&
-        ParentQuery(fs, failures, observations, first, last, parent.v, before, status) &&
+        ParentQuery(fs, failures, observations, parent.v, before, status) &&
         status.ParentStatus? && status.result.Err? && after == before && result == Err(C.ResultErrno(status.result))
       case PhysicalMemory(target, status) =>
         C.ReadLinkSpec(fs, failures, path, R.Ok(target)) &&
-        ParentQuery(fs, failures, observations, first, last, parent.v, before, status) &&
+        ParentQuery(fs, failures, observations, parent.v, before, status) &&
         status.ParentStatus? && status.result.Ok? && !Repeated(before, ParentKey(status, name + suffix)) &&
         Full(before) && after == before && result == MemoryFatal
       case _ => false
@@ -275,29 +277,25 @@ module RealpathSpec {
 
   ghost predicate PhysicalCanonicalizes(fs: BW.FileSystem,
                                         failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                        first: nat, last: nat, existence: S.Existence, cwd: string, path: string,
-                                        result: PathResult) {
+                                        existence: S.Existence, cwd: string, path: string, result: PathResult) {
     exists expr: PathExpr, after: History, proof: PhysicalProof ::
       Syntax(path, cwd, expr) &&
-      PhysicalMeaning(fs, failures, observations, first, last, existence, expr, "",
-                      History(0, {}), after, result, proof)
+      PhysicalMeaning(fs, failures, observations, existence, expr, "", History(0, {}), after, result, proof)
   }
 
   ghost predicate Canonicalizes(fs: BW.FileSystem,
                                 failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                first: nat, last: nat, raw: S.RealpathCmdRaw,
-                                cwd: BW.IOResult<string>, path: string, result: PathResult) {
-    if path == "" then result == Err(E.ENOENT) && last == first
+                                raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, path: string, result: PathResult) {
+    if path == "" then result == Err(E.ENOENT)
     else if !BW.IsAbsolutePath(path) && cwd.Err? then
-      result == (if C.ResultErrno(cwd) == E.ENOMEM then MemoryFatal else Err(C.ResultErrno(cwd))) && last == first
+      result == (if C.ResultErrno(cwd) == E.ENOMEM then MemoryFatal else Err(C.ResultErrno(cwd)))
     else if LinkMode(raw) == S.Physical then
-      PhysicalCanonicalizes(fs, failures, observations, first, last, Required(raw),
-                            if cwd.Ok? then cwd.v else "/", path, result)
+      PhysicalCanonicalizes(fs, failures, observations, Required(raw), if cwd.Ok? then cwd.v else "/", path, result)
     else exists expr: PathExpr, prior: PathResult, proof: MeaningProof ::
            Syntax(path, if cwd.Ok? then cwd.v else "/", expr) &&
            Meaning(fs, failures, Required(raw), expr, "", prior, proof) &&
-           (if LinkMode(raw) == S.Strip || !prior.Ok? then result == prior && last == first
-            else PhysicalCanonicalizes(fs, failures, observations, first, last, Required(raw), "/", prior.v, result))
+           (if LinkMode(raw) == S.Strip || !prior.Ok? then result == prior
+            else PhysicalCanonicalizes(fs, failures, observations, Required(raw), "/", prior.v, result))
   }
 
   ghost predicate LongestCommonPrefix(left: seq<string>, right: seq<string>, length: nat) {
@@ -348,14 +346,13 @@ module RealpathSpec {
   datatype Setup = RelativeReady(relativeTo: CliTypes.OptionalString,
                                  relativeBase: CliTypes.OptionalString) |
                    RelativeFailure(operand: string, error: int, cannotStat: bool) | RelativeMemory
-  datatype RelativeEvidence = RelativeEvidence(toEvidence: DirectoryEvidence,
-                                               baseEvidence: DirectoryEvidence, cursor: nat)
+  datatype RelativeEvidence = RelativeEvidence(toEvidence: DirectoryEvidence, baseEvidence: DirectoryEvidence)
 
-  ghost predicate DirectoryPreparation(fs: BW.FileSystem,
-                                       failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                       first: nat, last: nat, raw: S.RealpathCmdRaw,
-                                       cwd: BW.IOResult<string>, operand: string, evidence: DirectoryEvidence) {
-    Canonicalizes(fs, failures, observations, first, last, raw, cwd, operand, evidence.canonical) &&
+  ghost predicate DirectoryPreparation(
+    fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
+    raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, operand: string, evidence: DirectoryEvidence)
+  {
+    Canonicalizes(fs, failures, observations, raw, cwd, operand, evidence.canonical) &&
     (if evidence.canonical.MemoryFatal? then evidence.status == NoStatus && evidence.result == DirectoryMemory
      else if evidence.canonical.Err? then
        evidence.status == NoStatus &&
@@ -379,22 +376,21 @@ module RealpathSpec {
     requires !result.DirectoryReady?
   { if result.DirectoryMemory? then RelativeMemory else RelativeFailure(result.operand, result.error, result.cannotStat) }
 
-  ghost predicate RelativeSetup(fs: BW.FileSystem,
-                                failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                first: nat, last: nat, raw: S.RealpathCmdRaw,
-                                cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence) {
-    if ToOperand(raw).None? then setup == RelativeReady(CliTypes.None, CliTypes.None) && last == first
-    else (DirectoryPreparation(fs, failures, observations, first, evidence.cursor, raw, cwd, ToOperand(raw).value,
-                               evidence.toEvidence) &&
+  ghost predicate RelativeSetup(
+    fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
+    raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence)
+  {
+    if ToOperand(raw).None? then setup == RelativeReady(CliTypes.None, CliTypes.None)
+    else (DirectoryPreparation(fs, failures, observations, raw, cwd, ToOperand(raw).value, evidence.toEvidence) &&
           (if !evidence.toEvidence.result.DirectoryReady? then
-             setup == SetupFailure(evidence.toEvidence.result) && last == evidence.cursor
+             setup == SetupFailure(evidence.toEvidence.result)
            else if raw.relativeBase.None? then
-             setup == RelativeReady(CliTypes.Some(evidence.toEvidence.result.path), CliTypes.None) && last == evidence.cursor
+             setup == RelativeReady(CliTypes.Some(evidence.toEvidence.result.path), CliTypes.None)
            else if raw.relativeTo.None? then
              setup == RelativeReady(CliTypes.Some(evidence.toEvidence.result.path),
-                                    CliTypes.Some(evidence.toEvidence.result.path)) && last == evidence.cursor
-           else (DirectoryPreparation(fs, failures, observations, evidence.cursor, last, raw, cwd,
-                                      raw.relativeBase.value, evidence.baseEvidence) &&
+                                    CliTypes.Some(evidence.toEvidence.result.path))
+           else (DirectoryPreparation(fs, failures, observations, raw, cwd, raw.relativeBase.value,
+                                      evidence.baseEvidence) &&
                  (if !evidence.baseEvidence.result.DirectoryReady? then
                     setup == SetupFailure(evidence.baseEvidence.result)
                   else if PathPrefix(evidence.baseEvidence.result.path, evidence.toEvidence.result.path) then
@@ -414,10 +410,9 @@ module RealpathSpec {
   // The part that one operand prints: a resolved name on standard output or a diagnostic.
   ghost predicate OperandPart(
     fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-    first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
-                                                                   operand: string, result: PathResult, part: Part)
+    raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup, operand: string, result: PathResult, part: Part)
   {
-    Canonicalizes(fs, failures, observations, first, last, raw, cwd, operand, result) &&
+    Canonicalizes(fs, failures, observations, raw, cwd, operand, result) &&
     match result
     case MemoryFatal => part == Diag(MemoryText())
     case Err(e) => part == Diag(if raw.quiet then [] else PathErrorText(operand, C.CLocaleErrnoTextResult(e)))
@@ -429,18 +424,15 @@ module RealpathSpec {
   // One part for each operand, in order. Exhausted memory ends the run.
   ghost predicate Operands(fs: BW.FileSystem,
                            failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                           first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
-                                                                                          report: Report)
+                           raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup, report: Report)
   {
-    exists results: seq<PathResult>, cursors: seq<nat> ::
+    exists results: seq<PathResult> ::
       var count := |results|;
-      count <= |raw.operands| && |report.parts| == count && |cursors| == count + 1 &&
-      cursors[0] == first && cursors[count] == last &&
+      count <= |raw.operands| && |report.parts| == count &&
       (count < |raw.operands| ==> count > 0 && results[count - 1].MemoryFatal?) &&
       (forall i: nat | i + 1 < count :: !results[i].MemoryFatal?) &&
       (forall i: nat | i < count ::
-         OperandPart(fs, failures, observations, cursors[i], cursors[i + 1], raw, cwd, setup, raw.operands[i],
-                     results[i], report.parts[i])) &&
+         OperandPart(fs, failures, observations, raw, cwd, setup, raw.operands[i], results[i], report.parts[i])) &&
       report.exit == (if forall i: nat | i < count :: results[i].Ok? then 0 else 1)
   }
 
@@ -453,38 +445,38 @@ module RealpathSpec {
     else PathErrorText(setup.operand, reason)
   }
 
+  // What a getcwd call of the run answered. The counts of calls only tell the calls apart: which call it was
+  // is not stated. A getcwd call changes no more than the count of directory calls.
   twostate predicate CwdObservation(io: BenchIO.IO, new cwd: BW.IOResult<string>)
     reads io.directoryStateRegion, io.fsRegion
   {
-    var request := BW.DirectoryRequest(BW.DirectoryGetCwd, old(io.directoryOrdinal()),
-                                       old(io.fs()), old(io.directoryTopology()), old(io.directoryPosition()),
-                                       old(io.directoryCapabilities()), 0, 0, "", old(io.statusCursor()),
-                                       old(io.dirHandles()).Keys);
-    var response := old(io.directoryObservations())(request);
     io.directoryModel() == old(io.directoryModel()) &&
-    C.DirectoryOperationSpec(request, old(io.directoryObservations()), response,
-                             io.directoryPosition(), io.directoryCapabilities(), io.directoryOrdinal(),
-                             old(io.statusCursor())) && cwd == C.DirectoryPathResultFields(response)
+    exists ordinal: nat, cursor: nat ::
+      var request := BW.DirectoryRequest(BW.DirectoryGetCwd, ordinal,
+                                         old(io.fs()), old(io.directoryTopology()), old(io.directoryPosition()),
+                                         old(io.directoryCapabilities()), 0, 0, "", cursor,
+                                         old(io.dirHandles()).Keys);
+      var response := old(io.directoryObservations())(request);
+      C.DirectoryOperationSpec(request, old(io.directoryObservations()), response,
+                               io.directoryPosition(), io.directoryCapabilities(), ordinal + 1, cursor) &&
+      cwd == C.DirectoryPathResultFields(response)
   }
 
   twostate predicate PreparedSpec(raw: S.RealpathCmdRaw, io: BenchIO.IO, report: Report)
     reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion
   {
     if !raw.mode.ModeRun? then
-      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0) &&
-      io.statusCursor() == old(io.statusCursor())
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
     else if raw.operands == [] then
-      report == Rejected(MissingOperandText(), 1) && io.statusCursor() == old(io.statusCursor())
+      report == Rejected(MissingOperandText(), 1)
     else
-      exists cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence, cursor: nat ::
+      exists cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence ::
         CwdObservation(io, cwd) &&
         RelativeSetup(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
-                      old(io.statusCursor()), cursor, raw, cwd, setup, evidence) &&
+                      raw, cwd, setup, evidence) &&
         if setup.RelativeReady? then
-          Operands(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
-                   cursor, io.statusCursor(), raw, cwd, setup, report)
+          Operands(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(), raw, cwd, setup, report)
         else
-          io.statusCursor() == cursor &&
           report == Rejected(if setup.RelativeMemory? then MemoryText()
                              else SetupError(setup, C.CLocaleErrnoTextResult(setup.error)), 1)
   }
