@@ -260,11 +260,13 @@ each one gives. The implementation keeps the next number in a variable; `NextNum
 
 ### Implementation
 
-[`Prepare`](../bench/utils/paste/Impl/PasteCore.dfy) splits the delimiter list into tokens, then reads the
-inputs. In parallel mode it reads the FILE operands in order and stops at the first one that cannot be opened,
-so that standard input is not read in that case. It then reads standard input, gives its lines to the `-`
-operands in turn and writes one output line for each line of the longest input. With `-s` it reads one operand
-after another and writes one output line for each operand that could be opened.
+[`Prepare`](../bench/utils/paste/Impl/PasteCore.dfy) splits the delimiter list into tokens and ends the run,
+before any input is read, if the list ends in an unfinished backslash. It then looks up whether standard input
+is open. In parallel mode it reads the FILE operands in order and stops at the first one that cannot be opened;
+standard input is not read in that case, nor if it is closed while the operands name both a file and `-`.
+Otherwise it reads standard input once for each `-` operand, gives the lines to these operands in turn and
+builds one output line for each line of the longest input. With `-s` it reads one operand after another and
+builds one output line for each operand that could be opened.
 
 ### Proof idea
 

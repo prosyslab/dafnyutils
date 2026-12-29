@@ -123,7 +123,5 @@ Implemented: `-d`, `-s`, `-z`, `--help` and `--version`, which are all the optio
 
 Differences from GNU:
 
-- Each input is read to its end before the first line is written. An input without an end, such as
-  `/dev/zero`, is therefore not supported, and after a failed write the inputs are already read.
 - When an operand cannot be opened in parallel mode, the FILE operands before it have been read, where GNU
   has only opened them. This matters only for a pipe or a FIFO that is named as an operand: its data is gone.

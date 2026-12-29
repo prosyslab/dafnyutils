@@ -77,8 +77,6 @@ rejects writes or is closed, in the C locale.
 Not implemented:
 
 - `---presume-input-pipe`, an internal option of GNU's tests: it is refused as unsupported.
-- Endless inputs: head reads each input completely before it prints. `head -c 5 /dev/zero` and `yes | head` print
-  in GNU; here they do not end or abort.
 - Reading in blocks: GNU reads only as far as it needs from standard input, so a second `-`, or a command that
   shares the descriptor, continues there. head reads standard input to its end, and a later `-` finds it empty
   (`head -c2 - -`). An error that GNU would not reach is reported.

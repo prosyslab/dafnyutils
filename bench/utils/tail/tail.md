@@ -250,8 +250,6 @@ Not implemented:
 - `---presume-input-pipe`, an internal option of GNU's tests: refused as unsupported.
 - The environment variable `_POSIX2_VERSION`, which changes the first arguments that GNU reads as old forms: tail
   behaves as GNU does without it.
-- Endless inputs: tail reads each input completely before it prints. `yes | tail -n +1 | head -n 1` prints a line
-  in GNU; here it does not end.
 - A large output that cannot be written: GNU tail then says `tail: error writing 'standard output': REASON` at
   once and stops; tail reads all operands and says `tail: write error` at the end.
 - A directory on another file system than ext4 and overlayfs: there GNU may continue after `tail -c 1 DIR FILE`,

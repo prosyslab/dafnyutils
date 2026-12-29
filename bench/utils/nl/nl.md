@@ -146,7 +146,5 @@ Differences from GNU:
 
 - The values of the options that are not implemented are not checked, so GNU's error for a bad value of `-v`,
   `-i`, `-l` or `-w` does not appear. The regular expression of `-bp` is not checked either.
-- All inputs are read to their end before the first line is written, so an input without an end is not
-  supported.
 - After a failed write, GNU can name the error of a later unreadable input in its last line, as in
   `nl: write error: Is a directory`. The utility names the error of the write.

@@ -170,9 +170,17 @@ A closed standard output (`EBADF`) always gives a reason and never stops a run o
 
 `EBADF` is taken as a closed descriptor; a descriptor that is open only for reading gives the same error.
 
-Three differences from GNU belong to this shared design. They hold for every utility and are not listed again
+Four differences from GNU belong to this shared design. They hold for every utility and are not listed again
 in the `## Benchmark scope` sections.
 
+- Whole inputs. A utility reads each input to its end before it writes any output, so after a failed write the
+  inputs are already read. An input without an end is not supported, and neither is a FILE above 2 GiB, which
+  the adapter cannot collect in one buffer. Measured with `head -c 5`, `cat` and `wc -c` on the operand
+  `/dev/zero`, and with `head -c 5` on a file of 2.3 GB: after a few seconds and 3.9 GiB of resident memory the
+  program prints no output, ends by `SIGABRT` and reports an unhandled
+  `System.IO.IOException: Stream was too long`. With `/dev/zero` on standard input, `head -c 5` and `cat` print
+  nothing and their memory grows without bound: 15 GiB after 80 to 90 seconds, when the measurement was
+  stopped. GNU `head -c 5 /dev/zero` prints its five bytes at once.
 - A closed pipe. GNU dies by `SIGPIPE` and prints nothing. A utility reports a failed write, as in
   `echo: write error: Broken pipe`, and exits with its failure status. With `SIGPIPE` ignored, GNU prints the
   same, except `tee`, which differs (see `tee.md`).

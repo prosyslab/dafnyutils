@@ -209,8 +209,8 @@ Not implemented:
   as a failure; tee reports a failed write and exits 1.
 - `-p` and `--output-error`: the policies for failed outputs are left out. Both are refused as unsupported, so the
   value is not checked: GNU rejects `--output-error=bogus` with the list of valid arguments.
-- Copying in blocks: the model reads all of standard input and then writes each output once. GNU writes each block
-  as it arrives, so the results differ
+- Copying in blocks: GNU writes each block as it arrives, and tee writes each output once, after all of standard
+  input. So the results differ
   - when an operand is also the file of standard input or of standard output: after `tee a < a` GNU leaves `a`
     empty and tee keeps its content, and after `printf 'xy\n' | tee a >> a` GNU leaves one copy and tee two;
   - when `-a` names one file twice and the input is longer than one block: GNU alternates the blocks, tee appends
