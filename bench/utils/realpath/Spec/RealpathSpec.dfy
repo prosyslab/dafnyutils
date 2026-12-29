@@ -1,19 +1,24 @@
 include "RealpathSchema.dfy"
-include "../../../core/IO.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 include "../../../core/Errno.dfy"
-include "../../../core/Utf8.dfy"
 include "../../../core/StringEscaping.dfy"
 
 module RealpathSpec {
-  import S = RealpathSchema
-  import BW = BenchWorld
   import BenchIO
   import C = IOContract
+  import CliText
+  import CliTypes
   import E = Errnos
   import R = Results
-  import Utf8 = Utf8Semantics
   import SE = StringEscaping
-  import CliTypes
+  import Utf8 = Utf8Semantics
+  import BW = BenchWorld
+  import opened Emission
+  import S = RealpathSchema
+
+  // A path expression is a directory anchor followed by filename components.
+  datatype PathExpr = Anchor(directory: string) | Child(parent: PathExpr, name: string)
 
   datatype PathResult = Ok(v: string) | Err(e: int) | MemoryFatal
   datatype Status = NoStatus | ObservedStatus(ok: bool, directory: bool, err: int)
@@ -23,7 +28,17 @@ module RealpathSpec {
   datatype ComponentProof = InheritedFailure | SameDirectory | ParentDirectory |
                             Ordinary(status: Status)
 
-  function Components(expr: S.PathExpr): seq<string>
+  function Required(raw: S.RealpathCmdRaw): S.Existence
+  {
+    if raw.existence.Unset? then S.AllButLast else raw.existence.value
+  }
+
+  function LinkMode(raw: S.RealpathCmdRaw): S.Links
+  {
+    if raw.links.Unset? then S.Physical else raw.links.value
+  }
+
+  function Components(expr: PathExpr): seq<string>
     decreases expr
   {
     match expr
@@ -31,7 +46,7 @@ module RealpathSpec {
     case Child(parent, name) => Components(parent) + [name]
   }
 
-  function Origin(expr: S.PathExpr): string
+  function Origin(expr: PathExpr): string
     decreases expr
   {
     match expr
@@ -39,7 +54,7 @@ module RealpathSpec {
     case Child(parent, _) => Origin(parent)
   }
 
-  ghost predicate Syntax(path: string, cwd: string, expr: S.PathExpr) {
+  ghost predicate Syntax(path: string, cwd: string, expr: PathExpr) {
     Origin(expr) == (if BW.IsAbsolutePath(path) then "/" else cwd) &&
     BW.JoinSegments(Components(expr)) ==
     (if BW.IsAbsolutePath(path) then path[1..] else path) &&
@@ -100,7 +115,7 @@ module RealpathSpec {
 
   opaque ghost predicate Meaning(fs: BW.FileSystem,
                                  failures: (BW.NativeFailureRequest) -> int, existence: S.Existence,
-                                 expr: S.PathExpr, suffix: string, result: PathResult, proof: MeaningProof)
+                                 expr: PathExpr, suffix: string, result: PathResult, proof: MeaningProof)
     decreases proof
   {
     match (expr, proof)
@@ -141,19 +156,13 @@ module RealpathSpec {
   const NativeRecordCapacity: nat := NativeAddressBytes / NativeTripleBytes
   datatype LinkKey = LinkKey(device: int, inode: int, suffix: string)
   datatype History = History(warm: nat, seen: set<LinkKey>)
-  predicate ValidHistory(history: History) {
-    history.warm <= 20 && |history.seen| <= NativeRecordCapacity
-  }
-  predicate Extends(before: History, after: History) {
-    before.warm <= after.warm && before.seen <= after.seen
-  }
   datatype ParentStatus = NoParentStatus | ParentStatus(result: BW.IOResult<BW.FileStatus>)
   datatype PhysicalProof = PhysicalDirectory |
                            PhysicalChild(prior: PhysicalProof, parentResult: PathResult,
                                          parentHistory: History, parentCursor: nat, rule: PhysicalRule)
   datatype PhysicalRule = PhysicalFailure | PhysicalSame | PhysicalParent |
                           PhysicalOrdinary(read: BW.IOResult<string>, status: Status) |
-                          PhysicalFollow(target: string, parentStatus: ParentStatus, targetExpr: S.PathExpr,
+                          PhysicalFollow(target: string, parentStatus: ParentStatus, targetExpr: PathExpr,
                                          targetProof: PhysicalProof) |
                           PhysicalRepeat(target: string, parentStatus: ParentStatus) |
                           PhysicalParentFailure(target: string, parentStatus: ParentStatus) |
@@ -165,7 +174,8 @@ module RealpathSpec {
     if history.warm < 20 then status == NoParentStatus && last == first
     else (status.ParentStatus? &&
           C.GetFileStatusSpec(observations, failures, first, last, fs, ChildPath(parent, ""), true,
-                              status.result.Ok?, C.ResultValue(status.result, BW.DEFAULT_FILE_STATUS), C.ResultErrno(status.result)))
+                              status.result.Ok?, C.ResultValue(status.result, BW.DEFAULT_FILE_STATUS),
+                              C.ResultErrno(status.result)))
   }
   function ParentKey(status: ParentStatus, suffix: string): LinkKey {
     if status.ParentStatus? && status.result.Ok? then
@@ -204,8 +214,9 @@ module RealpathSpec {
 
   opaque ghost predicate PhysicalMeaning(fs: BW.FileSystem,
                                          failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                         first: nat, last: nat, existence: S.Existence, expr: S.PathExpr,
-                                         suffix: string, before: History, after: History, result: PathResult, proof: PhysicalProof)
+                                         first: nat, last: nat, existence: S.Existence, expr: PathExpr,
+                                         suffix: string, before: History, after: History, result: PathResult,
+                                         proof: PhysicalProof)
     decreases proof
   {
     match (expr, proof)
@@ -264,8 +275,9 @@ module RealpathSpec {
 
   ghost predicate PhysicalCanonicalizes(fs: BW.FileSystem,
                                         failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                                        first: nat, last: nat, existence: S.Existence, cwd: string, path: string, result: PathResult) {
-    exists expr: S.PathExpr, after: History, proof: PhysicalProof ::
+                                        first: nat, last: nat, existence: S.Existence, cwd: string, path: string,
+                                        result: PathResult) {
+    exists expr: PathExpr, after: History, proof: PhysicalProof ::
       Syntax(path, cwd, expr) &&
       PhysicalMeaning(fs, failures, observations, first, last, existence, expr, "",
                       History(0, {}), after, result, proof)
@@ -278,14 +290,14 @@ module RealpathSpec {
     if path == "" then result == Err(E.ENOENT) && last == first
     else if !BW.IsAbsolutePath(path) && cwd.Err? then
       result == (if C.ResultErrno(cwd) == E.ENOMEM then MemoryFatal else Err(C.ResultErrno(cwd))) && last == first
-    else if raw.links == S.Physical then
-      PhysicalCanonicalizes(fs, failures, observations, first, last, raw.existence,
+    else if LinkMode(raw) == S.Physical then
+      PhysicalCanonicalizes(fs, failures, observations, first, last, Required(raw),
                             if cwd.Ok? then cwd.v else "/", path, result)
-    else exists expr: S.PathExpr, prior: PathResult, proof: MeaningProof ::
+    else exists expr: PathExpr, prior: PathResult, proof: MeaningProof ::
            Syntax(path, if cwd.Ok? then cwd.v else "/", expr) &&
-           Meaning(fs, failures, raw.existence, expr, "", prior, proof) &&
-           (if raw.links == S.Strip || !prior.Ok? then result == prior && last == first
-            else PhysicalCanonicalizes(fs, failures, observations, first, last, raw.existence, "/", prior.v, result))
+           Meaning(fs, failures, Required(raw), expr, "", prior, proof) &&
+           (if LinkMode(raw) == S.Strip || !prior.Ok? then result == prior && last == first
+            else PhysicalCanonicalizes(fs, failures, observations, first, last, Required(raw), "/", prior.v, result))
   }
 
   ghost predicate LongestCommonPrefix(left: seq<string>, right: seq<string>, length: nat) {
@@ -306,47 +318,27 @@ module RealpathSpec {
     (|prefix| < |path| && path[..|prefix|] == prefix && path[|prefix|] == '/')
   }
 
-  function MemoryMessage(): BW.Bytes { "realpath: memory exhausted\n" }
-
-  function MissingOperand(): BW.Bytes {
-    "realpath: missing operand\nTry 'realpath --help' for more information.\n"
+  function MemoryText(): BW.Bytes
+  {
+    "realpath: memory exhausted\n"
   }
 
-  function ErrorMessage(path: string, reason: string): BW.Bytes {
+  function MissingOperandText(): BW.Bytes
+  {
+    "realpath: missing operand\n" + CliText.TryHelpText("realpath")
+  }
+
+  // The line for a path that cannot be resolved or cannot be the base of relative output.
+  function PathErrorText(path: string, reason: string): BW.Bytes
+  {
     "realpath: " + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function WriteError(reason: string): BW.Bytes {
-    "realpath: write error: " + Utf8.Encode(reason) + "\n"
-  }
+  const OnWriteError := OutputFailure("realpath: write error", 1, AtNextOutput)
 
-  function Delimiter(raw: S.RealpathCmdRaw): BW.Bytes { if raw.zero then ['\0'] else "\n" }
-
-  function AmbiguityOptions(name: string): BW.Bytes {
-    if name == "--" then
-      " '--canonicalize' '--canonicalize-existing' '--canonicalize-missing'" +
-      " '--relative-to' '--relative-base' '--quiet' '--strip' '--no-symlinks'" +
-      " '--zero' '--logical' '--physical' '--help' '--version'"
-    else if |name| >= 3 && name[2] == 'r' then " '--relative-to' '--relative-base'"
-    else if |name| <= |"--canonicalize"| then
-      " '--canonicalize' '--canonicalize-existing' '--canonicalize-missing'"
-    else " '--canonicalize-existing' '--canonicalize-missing'"
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError, name: string,
-                          invalid: BW.Bytes, fullName: string): BW.Bytes {
-    var token := err.rawToken;
-    var message :=
-      if err.kind == CliTypes.UnknownOption then
-        if |token| > 2 && token[..2] == "--" then
-          "unrecognized option '" + Utf8.Encode(token) + "'"
-        else "invalid option -- '" + invalid + "'"
-      else if err.kind == CliTypes.MissingValue then
-        "option '" + Utf8.Encode(token) + "' requires an argument"
-      else if err.kind == CliTypes.UnexpectedValue then
-        "option '" + Utf8.Encode(fullName) + "' doesn't allow an argument"
-      else "option '" + Utf8.Encode(token) + "' is ambiguous; possibilities:" + AmbiguityOptions(name);
-    "realpath: " + message + "\nTry 'realpath --help' for more information.\n"
+  function Delimiter(raw: S.RealpathCmdRaw): BW.Bytes
+  {
+    if raw.zero then ['\0'] else "\n"
   }
 
   datatype DirectoryResult = DirectoryReady(path: string) |
@@ -368,7 +360,7 @@ module RealpathSpec {
      else if evidence.canonical.Err? then
        evidence.status == NoStatus &&
        evidence.result == DirectoryFailure(operand, evidence.canonical.e, false)
-     else if raw.existence != S.Existing then
+     else if Required(raw) != S.Existing then
        evidence.status == NoStatus &&
        evidence.result == DirectoryReady(evidence.canonical.v)
      else (StatusObservation(fs, failures, evidence.canonical.v, evidence.status) &&
@@ -392,7 +384,8 @@ module RealpathSpec {
                                 first: nat, last: nat, raw: S.RealpathCmdRaw,
                                 cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence) {
     if ToOperand(raw).None? then setup == RelativeReady(CliTypes.None, CliTypes.None) && last == first
-    else (DirectoryPreparation(fs, failures, observations, first, evidence.cursor, raw, cwd, ToOperand(raw).value, evidence.toEvidence) &&
+    else (DirectoryPreparation(fs, failures, observations, first, evidence.cursor, raw, cwd, ToOperand(raw).value,
+                               evidence.toEvidence) &&
           (if !evidence.toEvidence.result.DirectoryReady? then
              setup == SetupFailure(evidence.toEvidence.result) && last == evidence.cursor
            else if raw.relativeBase.None? then
@@ -400,7 +393,8 @@ module RealpathSpec {
            else if raw.relativeTo.None? then
              setup == RelativeReady(CliTypes.Some(evidence.toEvidence.result.path),
                                     CliTypes.Some(evidence.toEvidence.result.path)) && last == evidence.cursor
-           else (DirectoryPreparation(fs, failures, observations, evidence.cursor, last, raw, cwd, raw.relativeBase.value, evidence.baseEvidence) &&
+           else (DirectoryPreparation(fs, failures, observations, evidence.cursor, last, raw, cwd,
+                                      raw.relativeBase.value, evidence.baseEvidence) &&
                  (if !evidence.baseEvidence.result.DirectoryReady? then
                     setup == SetupFailure(evidence.baseEvidence.result)
                   else if PathPrefix(evidence.baseEvidence.result.path, evidence.toEvidence.result.path) then
@@ -417,58 +411,49 @@ module RealpathSpec {
     else output == path
   }
 
-  ghost predicate OperandPiece(fs: BW.FileSystem,
-                               failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                               first: nat, last: nat, raw: S.RealpathCmdRaw,
-                               cwd: BW.IOResult<string>, setup: Setup, operand: string,
-                                                result: PathResult, output: BW.Bytes, diagnostics: BW.Bytes) {
+  // The part that one operand prints: a resolved name on standard output or a diagnostic.
+  ghost predicate OperandPart(fs: BW.FileSystem,
+                              failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
+                              first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
+                                                                                             operand: string, result: PathResult, part: Part)
+  {
     Canonicalizes(fs, failures, observations, first, last, raw, cwd, operand, result) &&
-    (if result.MemoryFatal? then output == [] && diagnostics == MemoryMessage()
-     else if result.Err? then
-       output == [] && diagnostics ==
-                       (if raw.quiet then [] else ErrorMessage(operand, C.CLocaleErrnoTextResult(result.e)))
-     else (diagnostics == [] &&
-           exists rendered: string :: OutputPath(setup, result.v, rendered) &&
-                                      output == Utf8.Encode(rendered) + Delimiter(raw)))
+    match result
+    case MemoryFatal => part == Diag(MemoryText())
+    case Err(e) => part == Diag(if raw.quiet then [] else PathErrorText(operand, C.CLocaleErrnoTextResult(e)))
+    case Ok(path) =>
+      exists rendered: string ::
+        OutputPath(setup, path, rendered) && part == Out(Utf8.Encode(rendered) + Delimiter(raw))
   }
 
-  ghost predicate Partition(pieces: seq<BW.Bytes>, output: BW.Bytes, cuts: seq<nat>) {
-    |cuts| == |pieces| + 1 && cuts[0] == 0 && cuts[|pieces|] == |output| &&
-    (forall i: nat {:trigger cuts[i]} | i < |pieces| ::
-       cuts[i] <= cuts[i + 1] <= |output| && output[cuts[i]..cuts[i + 1]] == pieces[i])
-  }
-
-  datatype OperandEvidence = OperandEvidence(results: seq<PathResult>, outputs: seq<BW.Bytes>,
-                                             diagnostics: seq<BW.Bytes>, outputCuts: seq<nat>, diagnosticCuts: seq<nat>, statusCuts: seq<nat>)
-
+  // One part for each operand, in order. Exhausted memory ends the run.
   ghost predicate Operands(fs: BW.FileSystem,
                            failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                           first: nat, last: nat, raw: S.RealpathCmdRaw,
-                           cwd: BW.IOResult<string>, setup: Setup, paths: seq<string>,
-                                            output: BW.Bytes, diagnostics: BW.Bytes, exit: int, evidence: OperandEvidence) {
-    var count := |evidence.results|;
-    count <= |paths| && |evidence.outputs| == count && |evidence.diagnostics| == count &&
-    |evidence.statusCuts| == count + 1 && evidence.statusCuts[0] == first && evidence.statusCuts[count] == last &&
-    (count < |paths| ==> count > 0 && evidence.results[count - 1].MemoryFatal?) &&
-    (forall i: nat | i + 1 < count :: !evidence.results[i].MemoryFatal?) &&
-    (forall i: nat | i < count ::
-       OperandPiece(fs, failures, observations, evidence.statusCuts[i], evidence.statusCuts[i + 1],
-                    raw, cwd, setup, paths[i], evidence.results[i], evidence.outputs[i], evidence.diagnostics[i])) &&
-    Partition(evidence.outputs, output, evidence.outputCuts) &&
-    Partition(evidence.diagnostics, diagnostics, evidence.diagnosticCuts) &&
-    exit == (if exists i: nat :: i < count && !evidence.results[i].Ok? then 1 else 0)
+                           first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
+                                                                                          report: Report)
+  {
+    exists results: seq<PathResult>, cursors: seq<nat> ::
+      var count := |results|;
+      count <= |raw.operands| && |report.parts| == count && |cursors| == count + 1 &&
+      cursors[0] == first && cursors[count] == last &&
+      (count < |raw.operands| ==> count > 0 && results[count - 1].MemoryFatal?) &&
+      (forall i: nat | i + 1 < count :: !results[i].MemoryFatal?) &&
+      (forall i: nat | i < count ::
+         OperandPart(fs, failures, observations, cursors[i], cursors[i + 1], raw, cwd, setup, raw.operands[i],
+                     results[i], report.parts[i])) &&
+      report.exit == (if forall i: nat | i < count :: results[i].Ok? then 0 else 1)
   }
 
+  // The failure of --relative-to or --relative-base, which ends the run before any operand.
   function SetupError(setup: Setup, reason: string): BW.Bytes
     requires setup.RelativeFailure?
   {
     if setup.cannotStat then
-      "realpath: cannot stat " + SE.SpecQuoteAfBytes(Utf8.Encode(setup.operand)) + ": " +
-      Utf8.Encode(reason) + "\n"
-    else ErrorMessage(setup.operand, reason)
+      "realpath: cannot stat " + SE.SpecQuoteAfBytes(Utf8.Encode(setup.operand)) + ": " + Utf8.Encode(reason) + "\n"
+    else PathErrorText(setup.operand, reason)
   }
 
-  twostate predicate CwdObservation(io: BenchIO.IO, cwd: BW.IOResult<string>)
+  twostate predicate CwdObservation(io: BenchIO.IO, new cwd: BW.IOResult<string>)
     reads io.directoryStateRegion, io.fsRegion
   {
     var request := BW.DirectoryRequest(BW.DirectoryGetCwd, old(io.directoryOrdinal()),
@@ -482,66 +467,33 @@ module RealpathSpec {
                              old(io.statusCursor())) && cwd == C.DirectoryPathResultFields(response)
   }
 
-  datatype Preparation = EarlyPreparation |
-                         RunPreparation(cwd: BW.IOResult<string>, setup: Setup, relative: RelativeEvidence,
-                                        operands: OperandEvidence, setupCursor: nat)
-
-  twostate predicate Prepared(raw: S.RealpathCmdRaw, io: BenchIO.IO,
-                              output: BW.Bytes, diagnostics: BW.Bytes, exit: int, evidence: Preparation)
-    reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion,
-          io.trustedNativeFailuresRegion
+  twostate predicate PreparedSpec(raw: S.RealpathCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion
   {
-    if raw.mode == S.Help then evidence == EarlyPreparation &&
-                               output == HelpText() && diagnostics == [] && exit == 0 && io.statusCursor() == old(io.statusCursor())
-    else if raw.mode == S.Version then evidence == EarlyPreparation &&
-                                       output == VersionText() && diagnostics == [] && exit == 0 && io.statusCursor() == old(io.statusCursor())
-    else if raw.operands == [] then evidence == EarlyPreparation &&
-                                    output == [] && diagnostics == MissingOperand() && exit == 1 && io.statusCursor() == old(io.statusCursor())
-    else (evidence.RunPreparation? && CwdObservation(io, evidence.cwd) &&
-          RelativeSetup(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
-                        old(io.statusCursor()), evidence.setupCursor, raw, evidence.cwd, evidence.setup, evidence.relative) &&
-          (if evidence.setup.RelativeMemory? then output == [] && diagnostics == MemoryMessage() && exit == 1 &&
-                                                  io.statusCursor() == evidence.setupCursor
-           else if evidence.setup.RelativeFailure? then
-             io.statusCursor() == evidence.setupCursor && output == [] && exit == 1 && diagnostics ==
-                                                                                       SetupError(evidence.setup, C.CLocaleErrnoTextResult(evidence.setup.error))
-           else Operands(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
-                         evidence.setupCursor, io.statusCursor(), raw, evidence.cwd, evidence.setup, raw.operands,
-                         output, diagnostics, exit, evidence.operands)))
-  }
-
-  ghost predicate EmissionOutcome(beforeOut: BW.Bytes, beforeErr: BW.Bytes,
-                                  afterOut: BW.Bytes, afterErr: BW.Bytes,
-                                  streams: (BW.TrustedStreamRequest) -> BW.TrustedStreamResult,
-                                  output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, exit: int,
-                                  committed: nat, outError: int, errCommitted: nat, errError: int) {
-    (if output == [] then afterOut == beforeOut && committed == 0 && outError == 0
-     else C.WriteStdoutSpec(beforeOut, streams, afterOut, output, committed, outError)) &&
-    var errors := diagnostics +
-                  (if outError == 0 then [] else WriteError(C.CLocaleErrnoTextResult(outError)));
-    (if errors == [] then afterErr == beforeErr && errCommitted == 0 && errError == 0
-     else C.WriteStderrSpec(beforeErr, streams, afterErr, errors, errCommitted, errError)) &&
-    exit == (if outError != 0 || errError != 0 then 1 else normalExit)
-  }
-
-  ghost predicate Emission(beforeOut: BW.Bytes, beforeErr: BW.Bytes,
-                           afterOut: BW.Bytes, afterErr: BW.Bytes,
-                           streams: (BW.TrustedStreamRequest) -> BW.TrustedStreamResult,
-                           output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, exit: int) {
-    exists committed: nat, outError: int, errCommitted: nat, errError: int ::
-      EmissionOutcome(beforeOut, beforeErr, afterOut, afterErr, streams, output,
-                      diagnostics, normalExit, exit, committed, outError, errCommitted, errError)
+    if !raw.mode.ModeRun? then
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0) &&
+      io.statusCursor() == old(io.statusCursor())
+    else if raw.operands == [] then
+      report == Rejected(MissingOperandText(), 1) && io.statusCursor() == old(io.statusCursor())
+    else
+      exists cwd: BW.IOResult<string>, setup: Setup, evidence: RelativeEvidence, cursor: nat ::
+        CwdObservation(io, cwd) &&
+        RelativeSetup(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
+                      old(io.statusCursor()), cursor, raw, cwd, setup, evidence) &&
+        if setup.RelativeReady? then
+          Operands(old(io.fs()), old(io.trustedNativeFailures()), io.statusObservations(),
+                   cursor, io.statusCursor(), raw, cwd, setup, report)
+        else
+          io.statusCursor() == cursor &&
+          report == Rejected(if setup.RelativeMemory? then MemoryText()
+                             else SetupError(setup, C.CLocaleErrnoTextResult(setup.error)), 1)
   }
 
   twostate predicate Spec(raw: S.RealpathCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion,
-          io.statusObservationsRegion, io.trustedNativeFailuresRegion,
-          io.trustedStreamsRegion
+          io.statusObservationsRegion, io.trustedNativeFailuresRegion
   {
-    exists output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, evidence: Preparation ::
-      Prepared(raw, io, output, diagnostics, normalExit, evidence) &&
-      Emission(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-               io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 
   function HelpText(): BW.Bytes {

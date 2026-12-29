@@ -1,17 +1,14 @@
 include "../Spec/RealpathSpec.dfy"
-include "../Impl/RealpathCore.dfy"
 
 module RealpathProof {
   import BenchIO
-  import Schema = RealpathSchema
-  import Core = RealpathCore
+  import opened Emission
+  import S = RealpathSchema
   import Spec = RealpathSpec
 
-  twostate lemma CoreSummaryImpliesSpec(
-    raw: Schema.RealpathCmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
+  twostate lemma ReportImpliesSpec(raw: S.RealpathCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires Spec.PreparedSpec(raw, io, report) && Emitted(io, report, Spec.OnWriteError, exit)
     ensures Spec.Spec(raw, io, exit)
   {
-
   }
 }

@@ -8,7 +8,7 @@ module RealpathPathProof {
 
   lemma Directory(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
                   existence: S.Existence, directory: string, suffix: string)
-    ensures Spec.Meaning(fs, failures, existence, S.Anchor(directory), suffix,
+    ensures Spec.Meaning(fs, failures, existence, Spec.Anchor(directory), suffix,
                          Spec.Ok(directory), Spec.DirectoryMeaning)
   {
     hide *;
@@ -16,12 +16,12 @@ module RealpathPathProof {
   }
 
   lemma Child(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
-              existence: S.Existence, parent: S.PathExpr, name: string, suffix: string,
+              existence: S.Existence, parent: Spec.PathExpr, name: string, suffix: string,
               parentResult: Spec.PathResult, result: Spec.PathResult,
               prior: Spec.MeaningProof, rule: Spec.ComponentProof)
     requires Spec.Meaning(fs, failures, existence, parent, "/" + name + suffix, parentResult, prior)
     requires Spec.ComponentMeaning(fs, failures, existence, parentResult, name, suffix, result, rule)
-    ensures Spec.Meaning(fs, failures, existence, S.Child(parent, name), suffix,
+    ensures Spec.Meaning(fs, failures, existence, Spec.Child(parent, name), suffix,
                          result, Spec.ChildMeaning(prior, parentResult, rule))
   {
     hide *;
@@ -83,7 +83,7 @@ module RealpathPathProof {
                           observations: BW.StatusTimeObservations, cursor: nat, existence: S.Existence,
                           directory: string, suffix: string, history: Spec.History)
     ensures Spec.PhysicalMeaning(fs, failures, observations, cursor, cursor, existence,
-                                 S.Anchor(directory), suffix, history, history, Spec.Ok(directory), Spec.PhysicalDirectory)
+                                 Spec.Anchor(directory), suffix, history, history, Spec.Ok(directory), Spec.PhysicalDirectory)
   {
     hide *;
     reveal Spec.PhysicalMeaning();
@@ -91,7 +91,7 @@ module RealpathPathProof {
 
   lemma PhysicalChild(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
                       observations: BW.StatusTimeObservations, first: nat, middle: nat, last: nat,
-                      existence: S.Existence, parent: S.PathExpr, name: string, suffix: string,
+                      existence: S.Existence, parent: Spec.PathExpr, name: string, suffix: string,
                       before: Spec.History, parentHistory: Spec.History, after: Spec.History,
                       parentResult: Spec.PathResult, result: Spec.PathResult,
                       prior: Spec.PhysicalProof, rule: Spec.PhysicalRule)
@@ -100,7 +100,7 @@ module RealpathPathProof {
     requires Spec.PhysicalComponent(fs, failures, observations, middle, last, existence,
                                     parentResult, name, suffix, parentHistory, after, result, rule)
     ensures Spec.PhysicalMeaning(fs, failures, observations, first, last, existence,
-                                 S.Child(parent, name), suffix, before, after, result,
+                                 Spec.Child(parent, name), suffix, before, after, result,
                                  Spec.PhysicalChild(prior, parentResult, parentHistory, middle, rule))
   {
     hide *;

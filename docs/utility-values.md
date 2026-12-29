@@ -266,31 +266,25 @@ target string.
 ### Implementation
 
 [`InterpretPhysical`, `InterpretStrip`, and `Relative`](../bench/utils/realpath/Impl/RealpathCore.dfy)
-implement the pinned GNU default physical traversal, explicit `-P`, logical
-two-pass `-L`, and strip `-s` modes. Physical traversal expands links before
-handling `..`; logical traversal normalizes lexical parents before expanding
-links. After twenty expansions, cycle keys use parent device/inode identity
-and the entire remaining raw path, preserving the difference between cycles
-and repeated links with different suffixes. There is no global forty-link cap.
-`-m` permits missing components and retains a repeated link component;
-`-E`/`-e` apply the specified existence/directory checks and cycle errors.
-Relative-directory preparation precedes operands; ordered results and diagnostics
-preserve quiet/NUL behavior and fatal-error prefixes. See the
-[full traversal scope](../bench/utils/realpath/realpath.md).
+implement the physical traversal (the default and `-P`), the logical two passes of `-L`, and `-s`.
+Physical traversal expands links before handling `..`; logical traversal normalizes lexical parents
+before expanding links. After twenty expansions, cycle keys use the parent's device and inode and the
+whole remaining path, which keeps cycles apart from repeated links with other suffixes. There is no
+global limit of forty links. `-m` permits missing components; `-E` and `-e` apply the existence and
+directory checks. `PrepareRelative` handles `--relative-to` and `--relative-base` before any operand,
+then `Operands` makes one report part for each name, and `Print` writes the report. See the
+[scope](../bench/utils/realpath/realpath.md#benchmark-scope).
 
 ### Proof idea
 
 [`Meaning`, `PhysicalMeaning`, and `RelativePath`](../bench/utils/realpath/Spec/RealpathSpec.dfy)
-give inductive path denotations and a maximal-common-prefix relation. They bind
-raw readlink results, ordinal-sensitive parent status observations and exact
-output partitions, without a trusted canonicalization answer. A utility-local
-finite-record measure and structural descent establish termination: every new
-cycle key retains a native record, whose 24-byte size and the fixed 64-bit
-address space give a physical storage bound. Exhausting that representation
-produces GNU's global memory-fatal result, not an arbitrary traversal limit;
-earlier host allocation-failure timing remains outside the enough-memory
-environment. `RunCore` directly ensures `Spec`, with no new trusted primitive
-or termination waiver.
+give inductive path meanings and a longest-common-prefix relation. They bind each link reading and each
+status query of a parent in order, without a trusted canonicalization answer. `OperandPart` states what
+one name prints, and `Operands` chains the status cursor from name to name. Termination uses a finite
+measure: every new cycle key keeps a record of 24 bytes in a 64-bit address space, so a full table ends
+with GNU's `memory exhausted`. `RunCore` returns the report, and
+[`ReportImpliesSpec`](../bench/utils/realpath/Proof/RealpathProof.dfy) closes `Spec`, with no new
+trusted primitive or host allocation assumption.
 
 ## seq
 

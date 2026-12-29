@@ -10,9 +10,20 @@ module RealpathCore {
   import S = RealpathSchema
   import Spec = RealpathSpec
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
   import CliTypes
   import PathProof = RealpathPathProof
+  import opened Emission
+
+  // The loop detection keeps at most 20 links in `warm` and the later ones in `seen`.
+  predicate ValidHistory(history: Spec.History)
+  {
+    history.warm <= 20 && |history.seen| <= Spec.NativeRecordCapacity
+  }
+
+  predicate Extends(before: Spec.History, after: Spec.History)
+  {
+    before.warm <= after.warm && before.seen <= after.seen
+  }
 
   lemma JoinSnoc(parts: seq<string>, name: string)
     ensures BW.JoinSegments(parts + [name]) ==
@@ -33,12 +44,12 @@ module RealpathCore {
     }
   }
 
-  method BuildExpression(text: string, anchor: string) returns (expr: S.PathExpr)
+  method BuildExpression(text: string, anchor: string) returns (expr: Spec.PathExpr)
     ensures Spec.Origin(expr) == anchor
     ensures BW.JoinSegments(Spec.Components(expr)) == text
     ensures forall name | name in Spec.Components(expr) :: '/' !in name
   {
-    expr := S.Anchor(anchor);
+    expr := Spec.Anchor(anchor);
     var start, i := 0, 0;
     while i < |text|
       invariant 0 <= start <= i <= |text|
@@ -52,16 +63,16 @@ module RealpathCore {
       if text[i] == '/' {
         ghost var previous := Spec.Components(expr);
         JoinSnoc(previous, text[start..i]);
-        expr := S.Child(expr, text[start..i]);
+        expr := Spec.Child(expr, text[start..i]);
         start := i + 1;
       }
       i := i + 1;
     }
     JoinSnoc(Spec.Components(expr), text[start..]);
-    expr := S.Child(expr, text[start..]);
+    expr := Spec.Child(expr, text[start..]);
   }
 
-  method ParsePath(path: string, cwd: string) returns (expr: S.PathExpr)
+  method ParsePath(path: string, cwd: string) returns (expr: Spec.PathExpr)
     ensures Spec.Syntax(path, cwd, expr)
   {
     expr := BuildExpression(if BW.IsAbsolutePath(path) then path[1..] else path,
@@ -123,7 +134,7 @@ module RealpathCore {
     status := Spec.ObservedStatus(result.Ok?, C.ResultValue(result, false), C.ResultErrno(result));
   }
 
-  method InterpretStrip(expr: S.PathExpr, existence: S.Existence,
+  method InterpretStrip(expr: Spec.PathExpr, existence: S.Existence,
                         suffix: string, io: BenchIO.IO)
     returns (result: Spec.PathResult, ghost proof: Spec.MeaningProof)
     ensures Spec.Meaning(io.fs(), io.trustedNativeFailures(), existence,
@@ -188,7 +199,7 @@ module RealpathCore {
     result := if error == 0 then Spec.Ok(path) else Spec.Err(error);
   }
 
-  ghost function Depth(expr: S.PathExpr): nat
+  ghost function Depth(expr: Spec.PathExpr): nat
     decreases expr
   {
     match expr
@@ -196,19 +207,19 @@ module RealpathCore {
     case Child(parent, _) => Depth(parent) + 1
   }
 
-  method InterpretPhysical(expr: S.PathExpr, existence: S.Existence,
+  method InterpretPhysical(expr: Spec.PathExpr, existence: S.Existence,
                            suffix: string, before: Spec.History, io: BenchIO.IO)
     returns (result: Spec.PathResult, after: Spec.History, ghost proof: Spec.PhysicalProof)
-    requires Spec.ValidHistory(before)
+    requires ValidHistory(before)
     modifies io.statusObservationsRegion
-    ensures Spec.ValidHistory(after) && Spec.Extends(before, after)
+    ensures ValidHistory(after) && Extends(before, after)
     ensures old(io.statusCursor()) <= io.statusCursor()
     ensures Spec.PhysicalMeaning(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
                                  old(io.statusCursor()), io.statusCursor(), existence, expr, suffix, before, after, result, proof)
     decreases 20 - before.warm, Spec.NativeRecordCapacity - |before.seen|, Depth(expr), 1
   {
     hide *;
-    reveal Spec.ValidHistory(), Spec.Extends(), Depth();
+    reveal ValidHistory(), Extends(), Depth();
     ghost var first := io.statusCursor();
     if expr.Anchor? {
       PathProof.PhysicalDirectory(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
@@ -232,16 +243,16 @@ module RealpathCore {
   method PhysicalComponent(parent: Spec.PathResult, name: string, existence: S.Existence,
                            suffix: string, before: Spec.History, ghost depth: nat, io: BenchIO.IO)
     returns (result: Spec.PathResult, after: Spec.History, ghost rule: Spec.PhysicalRule)
-    requires Spec.ValidHistory(before)
+    requires ValidHistory(before)
     modifies io.statusObservationsRegion
-    ensures Spec.ValidHistory(after) && Spec.Extends(before, after)
+    ensures ValidHistory(after) && Extends(before, after)
     ensures old(io.statusCursor()) <= io.statusCursor()
     ensures Spec.PhysicalComponent(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
                                    old(io.statusCursor()), io.statusCursor(), existence, parent, name, suffix, before, after, result, rule)
     decreases 20 - before.warm, Spec.NativeRecordCapacity - |before.seen|, depth, 0
   {
     hide *;
-    reveal Spec.PhysicalComponent(), Spec.ValidHistory(), Spec.Extends();
+    reveal Spec.PhysicalComponent(), ValidHistory(), Extends();
     ghost var first := io.statusCursor();
     after := before;
     if !parent.Ok? { return parent, after, Spec.PhysicalFailure; }
@@ -296,7 +307,7 @@ module RealpathCore {
     if Spec.Full(before) { return Spec.MemoryFatal, after, Spec.PhysicalMemory(read.v, status); }
     var next := Spec.Added(before, key);
     reveal Spec.Added();
-    assert Spec.ValidHistory(next) && Spec.Extends(before, next);
+    assert ValidHistory(next) && Extends(before, next);
     var expr := ParsePath(read.v, parent.v);
     ghost var proof;
     result, after, proof := InterpretPhysical(expr, existence, suffix, next, io);
@@ -314,7 +325,7 @@ module RealpathCore {
     ghost var first := io.statusCursor();
     var after;
     ghost var proof;
-    assert Spec.ValidHistory(Spec.History(0, {})) by { reveal Spec.ValidHistory(); }
+    assert ValidHistory(Spec.History(0, {})) by { reveal ValidHistory(); }
     result, after, proof := InterpretPhysical(expr, existence, "", Spec.History(0, {}), io);
     reveal Spec.PhysicalCanonicalizes();
   }
@@ -331,16 +342,16 @@ module RealpathCore {
     if !BW.IsAbsolutePath(path) && cwd.Err? {
       return if C.ResultErrno(cwd) == E.ENOMEM then Spec.MemoryFatal else Spec.Err(C.ResultErrno(cwd));
     }
-    if raw.links == S.Physical {
-      result := PhysicalCanonicalize(raw.existence, if cwd.Ok? then cwd.v else "/", path, io);
+    if Spec.LinkMode(raw) == S.Physical {
+      result := PhysicalCanonicalize(Spec.Required(raw), if cwd.Ok? then cwd.v else "/", path, io);
       return;
     }
     var expr := ParsePath(path, if cwd.Ok? then cwd.v else "/");
     ghost var proof;
     var prior;
-    prior, proof := InterpretStrip(expr, raw.existence, "", io);
-    if raw.links == S.Strip || !prior.Ok? { result := prior; }
-    else { result := PhysicalCanonicalize(raw.existence, "/", prior.v, io); }
+    prior, proof := InterpretStrip(expr, Spec.Required(raw), "", io);
+    if Spec.LinkMode(raw) == S.Strip || !prior.Ok? { result := prior; }
+    else { result := PhysicalCanonicalize(Spec.Required(raw), "/", prior.v, io); }
   }
 
   method Relative(from: string, target: string) returns (value: string)
@@ -368,7 +379,7 @@ module RealpathCore {
     var status := Spec.NoStatus;
     if canonical.MemoryFatal? { result := Spec.DirectoryMemory; }
     else if canonical.Err? { result := Spec.DirectoryFailure(operand, canonical.e, false); }
-    else if raw.existence != S.Existing { result := Spec.DirectoryReady(canonical.v); }
+    else if Spec.Required(raw) != S.Existing { result := Spec.DirectoryReady(canonical.v); }
     else {
       status := ObserveStatus(io, canonical.v);
       if !status.ok { result := Spec.DirectoryFailure(canonical.v, status.err, true); }
@@ -420,188 +431,129 @@ module RealpathCore {
 
   method Operand(raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Spec.Setup,
                                                          path: string, io: BenchIO.IO)
-    returns (result: Spec.PathResult, output: BW.Bytes, diagnostics: BW.Bytes)
+    returns (result: Spec.PathResult, part: Part)
     requires setup.RelativeReady?
     modifies io.statusObservationsRegion
-    ensures Spec.OperandPiece(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                              old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, path, result, output, diagnostics)
+    ensures Spec.OperandPart(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
+                             old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, path, result, part)
   {
+    hide *;
+    reveal Spec.OperandPart(), C.GetCLocaleErrnoTextSpec();
     result := Canonicalize(raw, cwd, path, io);
-    output, diagnostics := [], [];
-    if result.MemoryFatal? { diagnostics := Spec.MemoryMessage(); }
-    else if result.Err? {
-      if !raw.quiet {
-        var reason := io.GetCLocaleErrnoText(result.e);
-        diagnostics := Spec.ErrorMessage(path, reason);
-      }
-    } else {
-      var value := Render(setup, result.v);
-      output := Utf8.Encode(value) + Spec.Delimiter(raw);
-    }
-  }
-
-  lemma PartitionAppend(pieces: seq<BW.Bytes>, output: BW.Bytes, cuts: seq<nat>, piece: BW.Bytes)
-    requires Spec.Partition(pieces, output, cuts)
-    ensures Spec.Partition(pieces + [piece], output + piece, cuts + [|output + piece|])
-  {
-    forall i: nat {:trigger (cuts + [|output + piece|])[i]} | i < |pieces| + 1
-      ensures (cuts + [|output + piece|])[i] <=
-              (cuts + [|output + piece|])[i + 1] <= |output + piece|
-      ensures (output + piece)[(cuts + [|output + piece|])[i]..
-              (cuts + [|output + piece|])[i + 1]] == (pieces + [piece])[i]
-    {
-      if i < |pieces| { assert cuts[i + 1] <= |output|; }
-    }
-  }
-
-  lemma FailureAppend(results: seq<Spec.PathResult>, result: Spec.PathResult)
-    ensures (exists j: nat :: j < |results + [result]| && !(results + [result])[j].Ok?) <==>
-            ((exists j: nat :: j < |results| && !results[j].Ok?) || !result.Ok?)
-  {
-    if exists j: nat :: j < |results| && !results[j].Ok? {
-      var j: nat :| j < |results| && !results[j].Ok?;
-      assert !(results + [result])[j].Ok?;
-    }
-    if !result.Ok? { assert !(results + [result])[|results|].Ok?; }
-    if exists j: nat :: j < |results + [result]| && !(results + [result])[j].Ok? {
-      var j: nat :| j < |results + [result]| && !(results + [result])[j].Ok?;
-      if j < |results| { assert !results[j].Ok?; }
-      else { assert j == |results| && !result.Ok?; }
+    match result {
+      case MemoryFatal =>
+        part := Diag(Spec.MemoryText());
+      case Err(e) =>
+        part := Diag([]);
+        if !raw.quiet {
+          var reason := io.GetCLocaleErrnoText(e);
+          part := Diag(Spec.PathErrorText(path, reason));
+        }
+      case Ok(resolved) =>
+        var value := Render(setup, resolved);
+        part := Out(Utf8.Encode(value) + Spec.Delimiter(raw));
     }
   }
 
   method Operands(raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Spec.Setup, io: BenchIO.IO)
-    returns (output: BW.Bytes, diagnostics: BW.Bytes, exit: int, ghost evidence: Spec.OperandEvidence)
+    returns (report: Report)
     requires setup.RelativeReady?
     modifies io.statusObservationsRegion
     ensures Spec.Operands(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                          old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, raw.operands, output, diagnostics, exit, evidence)
+                          old(io.statusCursor()), io.statusCursor(), raw, cwd, setup, report)
   {
     hide *;
     ghost var first := io.statusCursor();
-    output, diagnostics, exit := [], [], 0;
     ghost var results: seq<Spec.PathResult> := [];
-    ghost var outputs: seq<BW.Bytes> := [];
-    ghost var errors: seq<BW.Bytes> := [];
-    ghost var outCuts: seq<nat> := [0];
-    ghost var errCuts: seq<nat> := [0];
-    ghost var statusCuts: seq<nat> := [first];
+    ghost var cursors: seq<nat> := [first];
+    var parts: seq<Part> := [];
+    var exit := 0;
     var i := 0;
     var fatal := false;
-    assert Spec.Partition([], [], [0]) by { reveal Spec.Partition(); }
     while i < |raw.operands| && !fatal
       invariant 0 <= i <= |raw.operands|
-      invariant |results| == i && |outputs| == i && |errors| == i
-      invariant |statusCuts| == i + 1 && statusCuts[0] == first && statusCuts[i] == io.statusCursor()
-      invariant Spec.Partition(outputs, output, outCuts) && Spec.Partition(errors, diagnostics, errCuts)
-      invariant forall j: nat | j < i :: Spec.OperandPiece(io.fs(), io.trustedNativeFailures(), io.statusObservations(),
-                                                           statusCuts[j], statusCuts[j + 1], raw, cwd, setup, raw.operands[j], results[j], outputs[j], errors[j])
+      invariant |results| == i && |parts| == i
+      invariant |cursors| == i + 1 && cursors[0] == first && cursors[i] == io.statusCursor()
+      invariant forall j: nat | j < i ::
+                  Spec.OperandPart(io.fs(), io.trustedNativeFailures(), io.statusObservations(), cursors[j],
+                                   cursors[j + 1], raw, cwd, setup, raw.operands[j], results[j], parts[j])
       invariant forall j: nat | j + 1 < i :: !results[j].MemoryFatal?
       invariant fatal <==> i > 0 && results[i - 1].MemoryFatal?
-      invariant exit == (if exists j: nat :: j < i && !results[j].Ok? then 1 else 0)
+      invariant exit == (if forall j: nat | j < i :: results[j].Ok? then 0 else 1)
       decreases |raw.operands| - i
     {
-      var result, out, err := Operand(raw, cwd, setup, raw.operands[i], io);
-      PartitionAppend(outputs, output, outCuts, out);
-      PartitionAppend(errors, diagnostics, errCuts, err);
-      output, diagnostics := output + out, diagnostics + err;
-      outputs, errors := outputs + [out], errors + [err];
-      outCuts, errCuts := outCuts + [|output|], errCuts + [|diagnostics|];
-      FailureAppend(results, result);
-      results := results + [result];
-      statusCuts := statusCuts + [io.statusCursor()];
-      if !result.Ok? { exit := 1; }
+      var result, part := Operand(raw, cwd, setup, raw.operands[i], io);
+      assert forall j: nat | j < i :: (results + [result])[j] == results[j];
+      assert (results + [result])[i] == result;
+      parts, results := parts + [part], results + [result];
+      cursors := cursors + [io.statusCursor()];
+      if !result.Ok? {
+        exit := 1;
+      }
       fatal := result.MemoryFatal?;
       i := i + 1;
     }
-    evidence := Spec.OperandEvidence(results, outputs, errors, outCuts, errCuts, statusCuts);
+    report := Report(parts, exit);
     reveal Spec.Operands();
   }
 
-  method Prepare(raw: S.RealpathCmdRaw, io: BenchIO.IO)
-    returns (output: BW.Bytes, diagnostics: BW.Bytes, exit: int, ghost evidence: Spec.Preparation)
+  method Prepare(raw: S.RealpathCmdRaw, io: BenchIO.IO) returns (report: Report)
     modifies io.directoryStateRegion, io.statusObservationsRegion
-    ensures Spec.Prepared(raw, io, output, diagnostics, exit, evidence)
+    ensures Spec.PreparedSpec(raw, io, report)
   {
     hide *;
-    reveal Spec.Prepared();
-    evidence := Spec.EarlyPreparation;
-    if raw.mode == S.Help { return Spec.HelpText(), [], 0, evidence; }
-    if raw.mode == S.Version { return Spec.VersionText(), [], 0, evidence; }
-    if raw.operands == [] { return [], Spec.MissingOperand(), 1, evidence; }
+    reveal Spec.PreparedSpec(), Printed(), Rejected(), C.GetCLocaleErrnoTextSpec();
+    if !raw.mode.ModeRun? {
+      return Printed(if raw.mode.ModeHelp? then Spec.HelpText() else Spec.VersionText(), 0);
+    }
+    if raw.operands == [] {
+      return Rejected(Spec.MissingOperandText(), 1);
+    }
     var cwd := io.GetCwd();
     assert Spec.CwdObservation(io, cwd) by { reveal Spec.CwdObservation(); }
-    var setup, relative := PrepareRelative(raw, cwd, io);
-    ghost var cursor := io.statusCursor();
-    ghost var operands := Spec.OperandEvidence([], [], [], [0], [0], [cursor]);
-    if setup.RelativeMemory? { output, diagnostics, exit := [], Spec.MemoryMessage(), 1; }
-    else if setup.RelativeFailure? {
+    var setup, evidence := PrepareRelative(raw, cwd, io);
+    if setup.RelativeMemory? {
+      report := Rejected(Spec.MemoryText(), 1);
+    } else if setup.RelativeFailure? {
       var reason := io.GetCLocaleErrnoText(setup.error);
-      output, diagnostics, exit := [], Spec.SetupError(setup, reason), 1;
+      report := Rejected(Spec.SetupError(setup, reason), 1);
     } else {
-      output, diagnostics, exit, operands := Operands(raw, cwd, setup, io);
+      report := Operands(raw, cwd, setup, io);
     }
-    evidence := Spec.RunPreparation(cwd, setup, relative, operands, cursor);
   }
 
-  method Emit(io: BenchIO.IO, output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int)
-    returns (exit: int, committed: nat, outError: int, errCommitted: nat, errError: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionOutcome(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                 io.trustedStreams(), output, diagnostics, normalExit, exit,
-                                 committed, outError, errCommitted, errError)
+    ensures Emitted(io, report, Spec.OnWriteError, exit)
   {
-    hide *;
-    committed, outError, errCommitted, errError := 0, 0, 0, 0;
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
     if output != [] {
-      var written := io.WriteStdout(output);
-      committed, outError := C.WriteResultCommitted(written), C.ResultErrno(written);
-      assert C.WriteStdoutSpec(old(io.stdout()), io.trustedStreams(), io.stdout(),
-                               output, committed, outError);
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outError != 0 {
-      var reason := io.GetCLocaleErrnoText(outError);
-      reveal C.GetCLocaleErrnoTextSpec();
-      errors := errors + Spec.WriteError(reason);
-    }
-    assert errors == diagnostics +
-                     (if outError == 0 then [] else Spec.WriteError(C.CLocaleErrnoTextResult(outError)));
+    var errors := ErrorOutput(report.parts, Spec.OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var written := io.WriteStderr(errors);
-      errCommitted, errError := C.WriteResultCommitted(written), C.ResultErrno(written);
-      assert C.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                               errors, errCommitted, errError);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outError != 0 || errError != 0 then 1 else normalExit;
-    reveal Spec.EmissionOutcome();
+    exit := if outErr != 0 || errErr != 0 then Spec.OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, Spec.OnWriteError, committed, outErr,
+                                     C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  twostate predicate CoreSummary(raw: S.RealpathCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion,
-          io.statusObservationsRegion, io.trustedNativeFailuresRegion,
-          io.trustedStreamsRegion
-  {
-    exists output: BW.Bytes, diagnostics: BW.Bytes, normalExit: int, evidence: Spec.Preparation,
-      committed: nat, outError: int, errCommitted: nat, errError: int ::
-      Spec.Prepared(raw, io, output, diagnostics, normalExit, evidence) &&
-      Spec.EmissionOutcome(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                           io.trustedStreams(), output, diagnostics, normalExit, exit,
-                           committed, outError, errCommitted, errError)
-  }
-
-  method RunCore(raw: S.RealpathCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: S.RealpathCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.directoryStateRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+    ensures Spec.PreparedSpec(raw, io, report) && Emitted(io, report, Spec.OnWriteError, exit)
   {
-    hide *;
-    var output, diagnostics, normalExit, evidence := Prepare(raw, io);
-    var committed, outError, errCommitted, errError;
-    exit, committed, outError, errCommitted, errError := Emit(io, output, diagnostics, normalExit);
-    assert Spec.Prepared(raw, io, output, diagnostics, normalExit, evidence);
-    assert Spec.EmissionOutcome(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit,
-                                committed, outError, errCommitted, errError);
-    reveal CoreSummary();
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

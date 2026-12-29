@@ -240,6 +240,46 @@ def test_stdout_failure(executables: tuple[Path, Path]) -> None:
     assert (expected.returncode, expected.stderr) == (actual.returncode, actual.stderr)
 
 
+# A diagnostic that could not flush standard output ends the run at the next resolved name.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-ms", "a", "", "b", ""],
+        ["-msq", "a", "", "b", ""],
+        ["-ms", "", ""],
+    ],
+)
+def test_stdout_failure_between_names(executables: tuple[Path, Path], args: list[str]) -> None:
+    # upstream: none - Source-defined ferror check after each resolved name.
+    reference, candidate = executables
+    with Path("/dev/full").open("wb") as sink:
+        expected = subprocess.run(
+            [UTILITY, *args],
+            executable=str(reference),
+            cwd=ROOT,
+            env=parity_env(),
+            stdout=sink,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=60,
+        )
+        actual = run_candidate(candidate, args, cwd=ROOT, env=parity_env(), stdout=sink)
+    assert (expected.returncode, expected.stderr) == (actual.returncode, actual.stderr)
+
+
+# POSIXLY_CORRECT ends the options at the first operand.
+@pytest.mark.integration
+@pytest.mark.parametrize("args", [["-ms", "a", "-z"], ["-ms", "a", "--help"]])
+def test_posixly_correct(executables: tuple[Path, Path], args: list[str]) -> None:
+    # upstream: none - getopt_long reads POSIXLY_CORRECT.
+    reference, candidate = executables
+    env = dict(parity_env(), POSIXLY_CORRECT="1")
+    expected = run_coreutils_utility(reference, UTILITY, args, ROOT, env=env)
+    actual = run_bench_utility(candidate, args, ROOT, env=env)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+
+
 # Verify each utility proof target without depending on executable fixture construction.
 @pytest.mark.integration
 @pytest.mark.dafny_verify

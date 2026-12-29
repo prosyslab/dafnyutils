@@ -93,3 +93,14 @@ Exit status:
 0 if all file names were printed without issue.
 1 otherwise.
 ```
+
+## Benchmark scope
+
+All options of GNU realpath are implemented, including `-L`, `-P`, `-s`, `--relative-to`,
+`--relative-base` and the effect of `POSIXLY_CORRECT`. Differences:
+
+- A chain of symbolic links that grows at every step, such as `ln -s grow/x grow`, keeps GNU running
+  until memory is exhausted. The utility ends with a stack overflow.
+- After a diagnostic could not flush standard output, GNU reports the write error at the next resolved
+  name, with the reason of a later system call, such as `Invalid argument`. The utility reports it at the
+  same name with the reason of the failed write.

@@ -33,9 +33,10 @@ locally available in
 `/workspace/tmp/experiment/realpath-finite-chain-20261023/`, tmux session
 `realpath-finite-chain-20261023`. No expanding-loop or resource-pressure probe
 was run. Physical traversal remains an unfinished utility-local algorithm/proof,
-not an absent symlink primitive.
+not an absent symlink primitive. This remark and the next two sections describe the strip-only scope
+of that time. Physical and logical traversal were implemented on 2026-10-25.
 
-## Delivered scope and trust boundary
+## Delivered scope and trust boundary (superseded)
 
 The delivered utility is total-proof strip mode: effective `-s`, `--strip`, or
 `--no-symlinks`, with `-E`/`-e`/`-m`, relative output, q/z, multiple and empty
@@ -59,7 +60,7 @@ The declared random option pool has 17 options and excludes standalone physical
 and logical traversal. Separate read-only differential cases cover those flags
 when subsequently overridden by strip, option values and `--` operands.
 
-## Expanded scope history and unresolved blocker
+## Expanded scope history and blocker (superseded)
 
 Automatic approval review twice rejected writing the proposed full physical
 command implementation and entry wiring because it introduced new partial
@@ -76,11 +77,11 @@ expansions, without a global link-count bound. A link `l -> l/l` can grow that
 suffix without repeating the key until excluded memory exhaustion. No resource
 pressure experiment was run. The declined draft used no arbitrary fuel, new
 answer-returning primitive, or unproved assumption, but automatic review still
-rejected the proposed correctness-on-return boundary. Physical support remains
-unfinished and is not counted as passing scope. Exact rejection text is in
+rejected the proposed correctness-on-return boundary. Physical support was
+unfinished at that time and was not counted as passing scope. Exact rejection text is in
 `automatic-review-rejections.txt`; discarded drafts are under `physical-draft/`
-in the external evidence directory. The coordinator owns disclosure of this
-remaining extension blocker.
+in the external evidence directory. The blocker was resolved by the
+2026-10-25 extension.
 
 ## Revisions, environment and artifact locations
 
