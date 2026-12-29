@@ -166,7 +166,9 @@ Not implemented. Upstream paths are under `coreutils/tests`:
 - Locale-sensitive collation, locale blank classification and multibyte character and case
   behavior (`uniq/uniq-collate.sh`, the `schar` case of `uniq/uniq.pl`, and the generated
   `*-mb` and `w1-mb` cases).
-- Injected host IO faults (`misc/io-errors.sh`).
+- Injected host IO faults (`misc/io-errors.sh`). A failed close of the input is specified as GNU
+  treats it, with all output and then `error reading`, but `Tests.py` has no case for it: the
+  development container has no tool that makes `close` fail.
 - `+N` under `_POSIX2_VERSION=200112`: GNU then reads it as a file name. The benchmark always
   takes `+N` as the old skip option. With `POSIXLY_CORRECT` a leading `+N` ends the options like
   any other operand, while GNU reads the options after it.
