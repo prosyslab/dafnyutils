@@ -502,22 +502,22 @@ module CpSpec {
       C.ReadDirInodeFields(fs, before, handle, entry.name, true, entry.inode)
   }
 
-  // The entries that reading the directory `path` gives until it ends or fails with `err`. `openable` says that the
-  // directory could be opened at all.
+  // The entries that reading the directory `path` gives until it ends or fails with `err`, and `closeErr` of closing
+  // it. `openable` says that the directory could be opened at all.
   ghost predicate Listed(
-    context: Observed, fs: FileSystem, path: Path, entries: seq<Entry>, openable: bool, err: int)
+    context: Observed, fs: FileSystem, path: Path, entries: seq<Entry>, openable: bool, err: int, closeErr: int)
   {
     exists first: map<int, DirHandleState>, succeeded: bool, handle: int, openError: int ::
       C.OpenDirSpec(fs, context.handles, context.failures, first, path, false, succeeded, handle, openError) &&
       openable == succeeded &&
-      if !succeeded then entries == [] && err == openError && err != 0
+      if !succeeded then entries == [] && err == openError && err != 0 && closeErr == 0
       else
         exists states: seq<map<int, DirHandleState>> ::
           |states| == |entries| + 1 && states[0] == first &&
           (forall k | 0 <= k < |entries| :: Gave(context, fs, handle, states[k], entries[k], states[k + 1])) &&
-          exists last: map<int, DirHandleState>, kind: DirectoryEntryKind, closed: bool, closeError: int ::
+          exists last: map<int, DirHandleState>, kind: DirectoryEntryKind, closed: bool ::
             C.ReadDirSpec(fs, states[|entries|], context.failures, last, handle, false, "", kind, err) &&
-            C.CloseDirSpec(last, context.failures, context.handles, handle, closed, closeError)
+            C.CloseDirSpec(last, context.failures, context.handles, handle, closed, closeErr)
   }
 
   // GNU takes the entries of a directory in the order of their inode numbers.
@@ -746,8 +746,8 @@ module CpSpec {
   {
     if kind == SimpleBackups then choice == Chosen(path + suffix, false)
     else
-      exists entries: seq<Entry>, openable: bool, err: int, highest: nat ::
-        Listed(context, fs, DirName(path), entries, openable, err) &&
+      exists entries: seq<Entry>, openable: bool, err: int, closeErr: int, highest: nat ::
+        Listed(context, fs, DirName(path), entries, openable, err, closeErr) &&
         HighestBackup(BaseName(path), entries, highest) &&
         choice ==
         if !openable && err == Errno.ENOMEM then OutOfMemory
@@ -1451,11 +1451,13 @@ module CpSpec {
     hide *;
     if Crosses(raw, job, source) then visit.children == [] && gathered == Gathered(fs, memory, [], true, false)
     else
-      exists listed: seq<Entry>, openable: bool, err: int ::
-        Listed(context, fs, job.src, listed, openable, err) &&
-        if err != 0 then
+      exists listed: seq<Entry>, openable: bool, err: int, closeErr: int ::
+        Listed(context, fs, job.src, listed, openable, err, closeErr) &&
+        // GNU's savedir fails with the error of closing the directory, or else with that of reading it.
+        var failure := if closeErr != 0 then closeErr else err;
+        if failure != 0 then
           visit.children == [] &&
-          gathered == Gathered(fs, memory, [Diag(Failure("cp: cannot access", job.src, err))], false, false)
+          gathered == Gathered(fs, memory, [Diag(Failure("cp: cannot access", job.src, failure))], false, false)
         else
           exists names: seq<Entry> ::
             InodeOrder(listed, names) &&

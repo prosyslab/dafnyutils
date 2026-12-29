@@ -72,16 +72,16 @@ module CpCore {
   }
 
   method ReadListing(path: Path, io: BenchIO.IO, ghost context: S.Observed)
-    returns (entries: seq<S.Entry>, openable: bool, err: int)
+    returns (entries: seq<S.Entry>, openable: bool, err: int, closeErr: int)
     requires Current(context, io)
     modifies io.dirHandlesRegion
     ensures Current(context, io)
-    ensures S.Listed(context, io.fs(), path, entries, openable, err)
+    ensures S.Listed(context, io.fs(), path, entries, openable, err, closeErr)
   {
     hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
     ghost var handles := io.dirHandles();
     var result := io.OpenDir(path, false);
-    entries, openable, err := [], result.Ok?, 0;
+    entries, openable, err, closeErr := [], result.Ok?, 0, 0;
     if result.Err? {
       err := C.ResultErrno(result);
       assert err != 0 by {
@@ -134,12 +134,13 @@ module CpCore {
     }
     ghost var end := states[|entries|];
     var closed := io.CloseDir(handle);
-    assert C.CloseDirSpec(last, context.failures, context.handles, handle, closed.Ok?, C.ResultErrno(closed)) &&
+    closeErr := C.ResultErrno(closed);
+    assert C.CloseDirSpec(last, context.failures, context.handles, handle, closed.Ok?, closeErr) &&
            io.dirHandles() == handles by {
       reveal C.CloseDirSpec, C.CloseDirContractFields;
     }
     assert C.ReadDirSpec(io.fs(), end, context.failures, last, handle, false, "", lastKind, err);
-    assert S.Listed(context, io.fs(), path, entries, openable, err) by {
+    assert S.Listed(context, io.fs(), path, entries, openable, err, closeErr) by {
       reveal S.Listed();
     }
   }
@@ -413,7 +414,7 @@ module CpCore {
     if kind == S.SimpleBackups {
       return S.Chosen(path + suffix, false);
     }
-    var entries, openable, err := ReadListing(S.DirName(path), io, context);
+    var entries, openable, err, closeErr := ReadListing(S.DirName(path), io, context);
     var highest := Highest(S.BaseName(path), entries);
     if !openable && err == Errno.ENOMEM {
       choice := S.OutOfMemory;
@@ -1382,15 +1383,16 @@ module CpCore {
       }
       return;
     }
-    var listed, openable, err := ReadListing(job.src, io, context);
-    if err != 0 {
-      var part := Failure("cp: cannot access", job.src, err, io);
+    var listed, openable, err, closeErr := ReadListing(job.src, io, context);
+    var failure := if closeErr != 0 then closeErr else err;
+    if failure != 0 {
+      var part := Failure("cp: cannot access", job.src, failure, io);
       done := Done(memory, [part], false, false);
       visit := S.Visit(before, memory, [], true, false, []);
       assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
                        S.Gathered(before, memory, [part], false, false)) by {
         reveal S.Entries;
-        assert S.Listed(context, before, job.src, listed, openable, err);
+        assert S.Listed(context, before, job.src, listed, openable, err, closeErr);
       }
       return;
     }
@@ -1445,7 +1447,7 @@ module CpCore {
     assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
                      S.Gathered(io.fs(), current, parts, ok, intoSelf)) by {
       reveal S.Entries;
-      assert S.Listed(context, before, job.src, listed, openable, 0);
+      assert S.Listed(context, before, job.src, listed, openable, 0, 0);
       assert S.InodeOrder(listed, names);
     }
   }

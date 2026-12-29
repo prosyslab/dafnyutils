@@ -111,11 +111,12 @@ module CpProof {
     hide *;
     reveal S.Entries;
     if !S.Crosses(raw, job, source) {
-      var listed: seq<S.Entry>, openable: bool, err: int :|
-        S.Listed(context, fs, job.src, listed, openable, err) &&
-        if err != 0 then
+      var listed: seq<S.Entry>, openable: bool, err: int, closeErr: int :|
+        S.Listed(context, fs, job.src, listed, openable, err, closeErr) &&
+        var failure := if closeErr != 0 then closeErr else err;
+        if failure != 0 then
           first.children == [] &&
-          gathered == S.Gathered(fs, memory, [Diag(S.Failure("cp: cannot access", job.src, err))], false, false)
+          gathered == S.Gathered(fs, memory, [Diag(S.Failure("cp: cannot access", job.src, failure))], false, false)
         else
           exists names: seq<S.Entry> ::
             S.InodeOrder(listed, names) &&
@@ -124,7 +125,7 @@ module CpProof {
             gathered == S.Gathered(if children == [] then fs else children[|children| - 1].after,
                                    if children == [] then memory else children[|children| - 1].memory,
                                    S.ChildParts(children), S.AllSucceeded(children), S.AnyIntoSelf(children));
-      if err == 0 {
+      if err == 0 && closeErr == 0 {
         var names: seq<S.Entry> :|
           S.InodeOrder(listed, names) &&
           S.Traversed(context, settings, raw, job, source, names, vacant, covered, fs, memory, first);
