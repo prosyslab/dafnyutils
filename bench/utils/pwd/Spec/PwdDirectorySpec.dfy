@@ -9,11 +9,12 @@ module PwdDirectorySpec {
   import Utf8 = Utf8Semantics
 
   // What the system holds when pwd starts. Directory operations answer through `answers`, stat calls
-  // through `times` and `failures`.
+  // through `times` and `failures`. `history` holds the states of the file system after the calls that may
+  // have changed a directory entry; a listing compares itself with them.
   datatype Machine = Machine(
     ghost fs: W.FileSystem, ghost tree: W.LiveDirectoryTopology, ghost here: W.DirectoryPosition,
     ghost answers: W.DirectoryObservations, ghost times: W.StatusTimeObservations,
-    ghost failures: W.NativeFailureRequest -> int)
+    ghost failures: W.NativeFailureRequest -> int, ghost history: seq<W.InodeFileSystemData>)
 
   // A parent directory is named by its height above the working directory: "..", "../..", and so on.
   type Height = h: nat | h >= 1 witness 1
@@ -58,14 +59,20 @@ module PwdDirectorySpec {
 
   // `request` fits the state of the process: it is about the files of the machine, it names the working
   // directory as the file system does (or as at the start), and a handle or descriptor in it belongs to an
-  // open listing. No failure follows from such a request alone.
+  // open listing. pwd changes no entry: opening a listing and reading it see the history of the start, and a
+  // listing that is read was opened after the last state in it. No failure follows from such a request alone.
   ghost predicate Fits(machine: Machine, request: W.DirectoryRequest)
   {
     request.fs.namespace == machine.fs.namespace && request.fs.inodes == machine.fs.inodes &&
     (C.WorkingDirectoryAgreesFields(request) ||
      (request.position == machine.here && request.fs.cwd == machine.fs.cwd)) &&
+    request.namespaceHistory ==
+    (if request.operation == W.DirectoryReadNext || request.operation == W.DirectoryOpenParent
+     then machine.history else []) &&
     (request.operation == W.DirectoryReadNext || request.operation == W.DirectoryClose ==>
        request.handle in request.capabilities) &&
+    (request.operation == W.DirectoryReadNext ==>
+       request.capabilities[request.handle].openedVersion == |machine.history|) &&
     (request.operation == W.DirectoryFchdir || request.operation == W.DirectoryFstat ==>
        exists handle | handle in request.capabilities :: request.capabilities[handle].descriptor == [request.fd])
   }

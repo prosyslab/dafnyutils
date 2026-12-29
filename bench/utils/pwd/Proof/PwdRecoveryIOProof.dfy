@@ -38,6 +38,7 @@ module PwdRecoveryIOProof {
     requires request.operation == DirectoryReadNext
     requires request.handle in request.capabilities
     requires !request.capabilities[request.handle].includeDots
+    requires request.capabilities[request.handle].openedVersion == |request.namespaceHistory|
     ensures response.err == 0 && response.read.DirectoryItem? ==>
               InodeChildNameValid(response.read.name)
   {
@@ -46,6 +47,7 @@ module PwdRecoveryIOProof {
     reveal C.LiveDirectoryCapabilitiesFields(), C.LiveDirectoryTopologyFields();
     reveal C.DirectoryOperationCapabilitiesCurrentFields(), C.DirectoryCapabilityReadCurrentFields();
     reveal C.DirectoryCapabilityAnchorCurrentFields(), C.DirectoryCapabilityNamesFields();
+    reveal C.DirectoryReadNextFields();
     if response.err == 0 && response.read.DirectoryItem? {
       var capability := request.capabilities[request.handle];
       assert response.read.name in capability.remaining;
@@ -64,12 +66,14 @@ module PwdRecoveryIOProof {
               capabilities == request.capabilities
     ensures request.operation == DirectoryOpenParent && response.err == 0 ==>
               response.handle in capabilities && capabilities[response.handle].anchorFs == request.fs &&
+              capabilities[response.handle].openedVersion == |request.namespaceHistory| &&
               !capabilities[response.handle].includeDots &&
               C.DirectoryCapabilityReadCurrentFields(request.topology,capabilities[response.handle])
     ensures request.operation == DirectoryGetDescriptor && response.err == 0 ==>
               request.handle in capabilities && capabilities[request.handle].descriptor == [response.fd] && response.fd >= 0
     ensures request.operation == DirectoryReadNext && request.handle in request.capabilities ==>
               request.handle in capabilities &&
+              capabilities[request.handle].openedVersion == request.capabilities[request.handle].openedVersion &&
               capabilities[request.handle].anchorFs == request.capabilities[request.handle].anchorFs &&
               capabilities[request.handle].includeDots == request.capabilities[request.handle].includeDots &&
               C.DirectoryCapabilityReadCurrentFields(request.topology,capabilities[request.handle])
@@ -77,6 +81,7 @@ module PwdRecoveryIOProof {
     ensures (request.operation == DirectoryGetDescriptor && request.handle in request.capabilities &&
              C.DirectoryCapabilityReadCurrentFields(request.topology,request.capabilities[request.handle])) ==>
               request.handle in capabilities &&
+              capabilities[request.handle].openedVersion == request.capabilities[request.handle].openedVersion &&
               capabilities[request.handle].anchorFs == request.capabilities[request.handle].anchorFs &&
               capabilities[request.handle].includeDots == request.capabilities[request.handle].includeDots &&
               C.DirectoryCapabilityReadCurrentFields(request.topology,capabilities[request.handle]) &&
@@ -120,6 +125,7 @@ module PwdRecoveryIOProof {
               request.handle in capabilities &&
               capabilities[request.handle].position == request.capabilities[request.handle].position
     ensures request.operation == DirectoryReadNext && request.handle in request.capabilities &&
+            request.capabilities[request.handle].openedVersion == |request.namespaceHistory| &&
             response.err == 0 && response.read.DirectoryItem? ==>
               request.handle in capabilities &&
               capabilities[request.handle].remaining < request.capabilities[request.handle].remaining
@@ -127,7 +133,7 @@ module PwdRecoveryIOProof {
     hide *;
     reveal C.DirectoryOperationSpec(), C.DirectoryResponseFields(), C.DirectoryRequestFields();
     reveal C.DirectoryNextCapabilitiesFields(), C.DirectoryNextPositionFields();
-    reveal C.LiveDirectoryCapabilitiesFields();
+    reveal C.LiveDirectoryCapabilitiesFields(), C.DirectoryReadNextFields();
     assert request.topology.nodes[request.position].parent in request.topology.nodes by {
       reveal C.LiveDirectoryTopologyFields();
     }
@@ -223,19 +229,20 @@ module PwdRecoveryIOProof {
     DirectoryModelProof.RootDirectorySnapshotFields(request.fs);
   }
 
-  // A listing of `position` that has `remaining` names still to be read.
+  // A listing of `position`, opened at namespace version `version`, that has `remaining` names still to be read.
   ghost predicate Listing(topology: LiveDirectoryTopology, capabilities: map<int,DirectoryCapabilityState>,
-                          handle: int, position: DirectoryPosition, remaining: set<string>)
+                          handle: int, position: DirectoryPosition, remaining: set<string>, version: nat)
   {
     handle in capabilities && position in topology.nodes &&
     var capability := capabilities[handle];
     capability.position == position && !capability.includeDots && capability.anchorTopology == topology &&
+    capability.openedVersion == version &&
     capability.remaining == remaining && remaining <= topology.nodes[position].entries.Keys
   }
 
   lemma ListingIsCurrent(topology: LiveDirectoryTopology, capabilities: map<int,DirectoryCapabilityState>,
-                         handle: int, position: DirectoryPosition, remaining: set<string>)
-    requires Listing(topology,capabilities,handle,position,remaining)
+                         handle: int, position: DirectoryPosition, remaining: set<string>, version: nat)
+    requires Listing(topology,capabilities,handle,position,remaining,version)
     ensures C.DirectoryCapabilityReadCurrentFields(topology,capabilities[handle])
     ensures C.DirectoryOperationCapabilitiesCurrentFields(topology,capabilities,DirectoryReadNext,handle,0)
   {
@@ -252,7 +259,8 @@ module PwdRecoveryIOProof {
     ensures request.position in request.topology.nodes
     ensures var above := request.topology.nodes[request.position].parent;
             above in request.topology.nodes &&
-            Listing(request.topology,capabilities,response.handle,above,request.topology.nodes[above].entries.Keys)
+            Listing(request.topology,capabilities,response.handle,above,request.topology.nodes[above].entries.Keys,
+                    |request.namespaceHistory|)
   {
     OperationPosition(request,observations,response,position,capabilities,ordinal,statusOrdinal);
     hide *;
@@ -262,11 +270,11 @@ module PwdRecoveryIOProof {
   lemma DescribedListing(request: DirectoryRequest, observations: DirectoryObservations,
                          response: DirectoryResponse, position: DirectoryPosition,
                          capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat,
-                         at: DirectoryPosition, remaining: set<string>)
+                         at: DirectoryPosition, remaining: set<string>, version: nat)
     requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
     requires request.operation == DirectoryGetDescriptor
-    requires Listing(request.topology,request.capabilities,request.handle,at,remaining)
-    ensures Listing(request.topology,capabilities,request.handle,at,remaining)
+    requires Listing(request.topology,request.capabilities,request.handle,at,remaining,version)
+    ensures Listing(request.topology,capabilities,request.handle,at,remaining,version)
     ensures response.err == 0 ==> capabilities[request.handle].descriptor == [response.fd]
   {
     hide *;
@@ -277,17 +285,18 @@ module PwdRecoveryIOProof {
   lemma ReadListing(request: DirectoryRequest, observations: DirectoryObservations,
                     response: DirectoryResponse, position: DirectoryPosition,
                     capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat,
-                    at: DirectoryPosition, remaining: set<string>)
+                    at: DirectoryPosition, remaining: set<string>, version: nat)
     requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
     requires request.operation == DirectoryReadNext
-    requires Listing(request.topology,request.capabilities,request.handle,at,remaining)
+    requires Listing(request.topology,request.capabilities,request.handle,at,remaining,version)
+    requires version == |request.namespaceHistory|
     requires response.err == 0
     ensures response.read.DirectoryEnd? ==> remaining == {}
     ensures response.read.DirectoryItem? ==>
               response.read.name in remaining && InodeChildNameValid(response.read.name) &&
               response.read.name in request.topology.nodes[at].entries &&
               response.read.inode == request.topology.nodes[at].entries[response.read.name].rawInode &&
-              Listing(request.topology,capabilities,request.handle,at,remaining - {response.read.name})
+              Listing(request.topology,capabilities,request.handle,at,remaining - {response.read.name},version)
   {
     assert response == observations(request) && C.DirectoryResponseFields(request,response) by {
       hide *;
@@ -296,10 +305,12 @@ module PwdRecoveryIOProof {
     assert request.handle in request.capabilities && !request.capabilities[request.handle].includeDots by {
       reveal Listing();
     }
-    ReadName(request,response);
+    ReadName(request,response) by {
+      reveal Listing();
+    }
     hide *;
     reveal Listing(), C.DirectoryOperationSpec(), C.DirectoryNextCapabilitiesFields();
-    reveal C.DirectoryResponseFields();
+    reveal C.DirectoryResponseFields(), C.DirectoryReadNextFields();
   }
 
   lemma LstatEntry(request: DirectoryRequest, response: DirectoryResponse)

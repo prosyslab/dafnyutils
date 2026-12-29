@@ -71,7 +71,7 @@ module PwdSpec {
     reads io.fsRegion, io.directoryStateRegion, io.trustedNativeFailuresRegion
   {
     Directory.Machine(io.fs(), io.directoryTopology(), io.directoryPosition(), io.directoryObservations(),
-                      io.statusObservations(), io.trustedNativeFailures())
+                      io.statusObservations(), io.trustedNativeFailures(), io.namespaceHistory())
   }
 
   twostate predicate PreparedSpec(raw: PwdCmdRaw, io: BenchIO.IO, report: Report)

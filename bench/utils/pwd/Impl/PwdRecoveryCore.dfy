@@ -20,7 +20,9 @@ module PwdRecoveryCore {
     reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion, io.dirHandlesRegion
   {
     W.DirectoryRequest(operation, io.directoryOrdinal(), io.fs(), io.directoryTopology(), io.directoryPosition(),
-                       io.directoryCapabilities(), handle, fd, name, io.statusCursor(), io.dirHandles().Keys)
+                       io.directoryCapabilities(), handle, fd, name, io.statusCursor(), io.dirHandles().Keys,
+                       if operation == W.DirectoryReadNext || operation == W.DirectoryOpenParent
+                       then io.namespaceHistory() else [])
   }
 
   // The working directory of `io` has the name of its place, or is still the one of the start.
@@ -39,6 +41,7 @@ module PwdRecoveryCore {
     machine.tree == io.directoryTopology() && machine.answers == io.directoryObservations() &&
     machine.times == io.statusObservations() && machine.failures == io.trustedNativeFailures() &&
     machine.fs.namespace == io.fs().namespace && machine.fs.inodes == io.fs().inodes &&
+    machine.history == io.namespaceHistory() &&
     io.directoryPosition() in machine.tree.nodes && CwdNamed(io, machine)
   }
 
@@ -47,9 +50,11 @@ module PwdRecoveryCore {
                  name: string)
     requires io.directoryTopology() == machine.tree
     requires io.fs().namespace == machine.fs.namespace && io.fs().inodes == machine.fs.inodes
-    requires CwdNamed(io, machine)
+    requires CwdNamed(io, machine) && machine.history == io.namespaceHistory()
     requires operation == W.DirectoryReadNext || operation == W.DirectoryClose ==>
                handle in io.directoryCapabilities()
+    requires operation == W.DirectoryReadNext ==>
+               io.directoryCapabilities()[handle].openedVersion == |io.namespaceHistory()|
     requires operation == W.DirectoryFchdir || operation == W.DirectoryFstat ==>
                exists item | item in io.directoryCapabilities() :: io.directoryCapabilities()[item].descriptor == [fd]
     ensures Fits(machine, NextRequest(io, operation, handle, fd, name))
@@ -109,7 +114,7 @@ module PwdRecoveryCore {
     requires Shows(io, machine)
     requires parent.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey
     requires Native.Listing(machine.tree, io.directoryCapabilities(), handle, io.directoryPosition(),
-                            machine.tree.nodes[io.directoryPosition()].entries.Keys)
+                            machine.tree.nodes[io.directoryPosition()].entries.Keys, |machine.history|)
     modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Shows(io, machine) && io.directoryPosition() == old(io.directoryPosition())
     ensures handle in io.directoryCapabilities()
@@ -134,14 +139,16 @@ module PwdRecoveryCore {
       invariant Shows(io, machine) && io.directoryPosition() == above
       invariant name == "" && readErr == 0
       invariant entries == machine.tree.nodes[above].entries
-      invariant Native.Listing(machine.tree, io.directoryCapabilities(), handle, above, remaining)
+      invariant Native.Listing(machine.tree, io.directoryCapabilities(), handle, above, remaining, |machine.history|)
       invariant remaining <= entries.Keys
       invariant forall n | n in entries && n !in remaining :: Passed(machine, above, child, n)
       decreases remaining
     {
-      Native.ListingIsCurrent(machine.tree, io.directoryCapabilities(), handle, above, remaining);
+      Native.ListingIsCurrent(machine.tree, io.directoryCapabilities(), handle, above, remaining,
+                              |machine.history|);
       Native.ViewsOfModel(io);
-      assert handle in io.directoryCapabilities() by {
+      assert handle in io.directoryCapabilities() &&
+             io.directoryCapabilities()[handle].openedVersion == |machine.history| by {
         reveal Native.Listing();
       }
       NextFits(io, machine, W.DirectoryReadNext, handle, 0, "");
@@ -163,7 +170,7 @@ module PwdRecoveryCore {
         return;
       }
       Native.ReadListing(request, machine.answers, response, io.directoryPosition(), io.directoryCapabilities(),
-                         io.directoryOrdinal(), io.statusCursor(), above, remaining);
+                         io.directoryOrdinal(), io.statusCursor(), above, remaining, |machine.history|);
       assert read.v == response.read by {
         reveal C.DirectoryReadResultFields();
       }
@@ -245,7 +252,7 @@ module PwdRecoveryCore {
               io.directoryPosition() == machine.tree.nodes[old(io.directoryPosition())].parent &&
               parent.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey &&
               Native.Listing(machine.tree, io.directoryCapabilities(), handle, io.directoryPosition(),
-                             machine.tree.nodes[io.directoryPosition()].entries.Keys)
+                             machine.tree.nodes[io.directoryPosition()].entries.Keys, |machine.history|)
   {
     hide *;
     reveal Shows(), NextRequest(), CwdNamed();
@@ -296,9 +303,9 @@ module PwdRecoveryCore {
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
     Native.OperationCapabilities(describe, machine.answers, described, io.directoryPosition(),
                                  io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Native.ListingIsCurrent(machine.tree, describe.capabilities, handle, above, names);
+    Native.ListingIsCurrent(machine.tree, describe.capabilities, handle, above, names, |machine.history|);
     Native.DescribedListing(describe, machine.answers, described, io.directoryPosition(), io.directoryCapabilities(),
-                            io.directoryOrdinal(), io.statusCursor(), above, names);
+                            io.directoryOrdinal(), io.statusCursor(), above, names, |machine.history|);
     ghost var move: W.DirectoryRequest;
     var moved: W.IOResult<W.Unit>;
     if descriptor.Ok? {
