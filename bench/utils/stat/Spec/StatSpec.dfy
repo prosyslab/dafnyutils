@@ -14,7 +14,6 @@ module StatSpec {
   import Sequences
   import Utf8 = Utf8Semantics
   import opened BenchWorld
-  import opened CliTypes
   import opened Emission
   import opened StatSchema
 

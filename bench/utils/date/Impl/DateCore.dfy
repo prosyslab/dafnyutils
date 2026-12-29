@@ -7,7 +7,6 @@ module DateCore {
   import C = IOContract
   import CliText
   import Utf8 = Utf8Semantics
-  import opened BenchWorld
   import opened Emission
   import opened DateSchema
   import opened DateSpec

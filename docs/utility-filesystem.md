@@ -275,20 +275,20 @@ ends the chain.
 
 ### Implementation
 
-[StatCore.Format](../bench/utils/stat/Impl/StatCore.dfy#L219) cuts the bytes of the format into
+[StatCore.Format](../bench/utils/stat/Impl/StatCore.dfy#L218) cuts the bytes of the format into
 pieces once and looks for the first directive that GNU refuses or that the benchmark leaves out. A
 left-out directive refuses the run. Otherwise
-[ListFiles](../bench/utils/stat/Impl/StatCore.dfy#L152) requests one status per operand with the chosen
+[ListFiles](../bench/utils/stat/Impl/StatCore.dfy#L151) requests one status per operand with the chosen
 symlink-following policy, prints the pieces with its fields, and collects the parts of one report: a
 newline after each FILE, a diagnostic for a FILE without a status, and at a refused directive the pieces
 before it and GNU's diagnostic, which ends the run.
 
 ### Proof idea
 
-[StatSpec.CutAt](../bench/utils/stat/Spec/StatSpec.dfy#L200) says that the format is a row of pieces,
+[StatSpec.CutAt](../bench/utils/stat/Spec/StatSpec.dfy#L199) says that the format is a row of pieces,
 each a literal byte or a directive as long as GNU reads it, and
-[FileParts](../bench/utils/stat/Spec/StatSpec.dfy#L308) says what one FILE adds for the answer of some
-status call on it. [Listed](../bench/utils/stat/Spec/StatSpec.dfy#L322) puts these answers in operand
+[FileParts](../bench/utils/stat/Spec/StatSpec.dfy#L307) says what one FILE adds for the answer of some
+status call on it. [Listed](../bench/utils/stat/Spec/StatSpec.dfy#L321) puts these answers in operand
 order and says how far the run gets. The loops of Core keep these statements for the operands done, so
 [StatProof.ReportImpliesSpec](../bench/utils/stat/Proof/StatProof.dfy) only has to connect the report to
 its emission.

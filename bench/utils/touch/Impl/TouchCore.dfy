@@ -6,7 +6,6 @@ module TouchCore {
   import C = IOContract
   import CliText
   import Errnos
-  import Utf8 = Utf8Semantics
   import Proof = TouchProof
   import opened BenchWorld
   import opened CliTypes
