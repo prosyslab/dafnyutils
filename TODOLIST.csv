@@ -41,8 +41,8 @@ candidate,id,identity_and_permissions,Identity reporting,model_preparation,Revie
 candidate,install,filesystem_and_paths,Filesystem and path behavior,model_preparation,Reviewed blocker: see remaining_preparation,"No ownership-setting contract, copy error relation or prepared install-directory ownership/mode policy; cp and mkdir availability does not supply these."
 benchmark,join,text_and_streams,"All GNU options for the finite C-locale two-input profile, including output fields, headers, NUL records and order diagnostics.",released,Stream benchmark: bench/utils/join/join.md,
 candidate,kill,shell_and_control,Shell-oriented status timing and process-control behavior,model_preparation,Reviewed blocker: see remaining_preparation,"No process table, signal delivery, permission or observable target-process outcome contract; listing signal names alone does not prepare signal delivery."
-candidate,link,filesystem_and_paths,Exactly two operands; normal option delimiter/help/version handling.,open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
-benchmark,ln,filesystem_and_paths,Symbolic-link subset,released,Existing benchmark,
+benchmark,link,filesystem_and_paths,GNU-compatible supported subset,released,Existing benchmark,
+benchmark,ln,filesystem_and_paths,Hard and symbolic link creation,released,Existing benchmark,
 benchmark,logname,identity_and_permissions,GNU-compatible supported subset,released,Existing benchmark,
 benchmark,ls,filesystem_and_paths,GNU-compatible supported subset,released,Existing benchmark,
 candidate,md5sum,encoding_and_checksums,"Digest generation; -b, -t, -z; ordered file/stdin operands.",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
@@ -58,7 +58,7 @@ candidate,nproc,system_information,System terminal user and filesystem-informati
 candidate,numfmt,numeric_and_sequences,C-locale unit conversion and rounding,scope_investigation,Reviewed blocker: see remaining_preparation,"Exact long-double parsing, intermediate rounding, printf conversion and precision diagnostics need a reviewed numerical relation or prepared trusted formatter. Ideal decimal arithmetic is not a justified GNU specification; no wrapper currently provides those results."
 candidate,od,text_and_streams,"Explicit -t x1, o1 or u1; -A, -j, -N, -v, -w; regular file operands (no stdin for bounded reads).",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
 benchmark,paste,text_and_streams,GNU-compatible supported subset,released,Existing benchmark,
-candidate,pathchk,filesystem_and_paths,-p or --portability (equivalent to -p -P); one or more names.,open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
+benchmark,pathchk,filesystem_and_paths,GNU-compatible supported subset,released,Existing benchmark,
 candidate,pinky,system_information,System terminal user and filesystem-information reporting,model_preparation,Reviewed blocker: see remaining_preparation,No login-session/utmp and passwd/GECOS/home information model; reading arbitrary ABI bytes is not a prepared interface.
 candidate,pr,text_and_streams,"Explicit -t; single-column output; -l page length, -d double spacing, -n numbering, -o indentation; file/stdin operands.",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
 benchmark,printenv,process_and_environment,GNU-compatible supported subset,released,Existing benchmark,
@@ -84,7 +84,7 @@ candidate,split,text_and_streams,Explicit -n r/K/N to stdout; optional one file 
 benchmark,stat,filesystem_and_paths,GNU-compatible supported subset,released,Existing benchmark,
 candidate,stdbuf,process_and_environment,Process execution and environment behavior,model_preparation,Reviewed blocker: see remaining_preparation,"No environment mutation, child execution or child stream-buffering contract."
 candidate,stty,system_information,System terminal user and filesystem-information reporting,model_preparation,Reviewed blocker: see remaining_preparation,No public terminal-attribute query/set API; historical raw terminal support is not exported.
-candidate,sum,encoding_and_checksums,Default BSD checksum; -r and -s; ordered file/stdin operands.,open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
+benchmark,sum,encoding_and_checksums,GNU-compatible supported subset,released,Existing benchmark,
 candidate,sync,filesystem_and_paths,Global no-operand sync; --help/--version and invalid option combinations including -d without operands.,open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
 candidate,tac,text_and_streams,Text and byte-stream processing,model_preparation,Reviewed blocker: see remaining_preparation,"GNU tac seeks to the end before reading (tac.c lseek SEEK_END); directory read errors depend on that offset (EISDIR vs EINVAL). Needs a general seek/offset-read observation; the tac-only ReadFile mode was removed."
 benchmark,tail,text_and_streams,GNU-compatible supported subset,released,Existing benchmark,
@@ -100,7 +100,7 @@ candidate,tty,system_information,System terminal user and filesystem-information
 candidate,uname,system_information,System terminal user and filesystem-information reporting,model_preparation,Reviewed blocker: see remaining_preparation,No kernel/node/release/version/machine/platform observations.
 candidate,unexpand,text_and_streams,"Default leading blanks; -a, --first-only, -t tab lists including continuation; ordered file/stdin operands.",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
 benchmark,uniq,text_and_streams,GNU-compatible supported subset,released,Existing benchmark,
-candidate,unlink,filesystem_and_paths,"Exactly one operand, including symlink operands.",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
+benchmark,unlink,filesystem_and_paths,GNU-compatible supported subset,released,Existing benchmark,
 candidate,uptime,system_information,System terminal user and filesystem-information reporting,model_preparation,Reviewed blocker: see remaining_preparation,"No boot/uptime, load-average or session-count observations; Now is current wall-clock seconds only."
 candidate,users,system_information,System terminal user and filesystem-information reporting,model_preparation,Reviewed blocker: see remaining_preparation,No prepared utmp session contract/ABI parser and fixture model.
 candidate,vdir,filesystem_and_paths,"Explicit -n --time-style=long-iso; -a, -A, -d, -r; C locale and UTC0.",open_for_contribution,Contribution guide: CONTRIBUTING.md#define-the-observable-behavior,
