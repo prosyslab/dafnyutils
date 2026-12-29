@@ -1,9 +1,9 @@
 # Public-input release maintenance
 
-Dafnyutils retains public-source manifests and release locks in
-[`public-inputs/`](../public-inputs/), with data schemas in
-[`benchmarks.public_inputs`](../src/benchmarks/public_inputs.py). These schemas
-use only the package's declared public dependencies.
+Dafnyutils retains public-source manifests in
+[`public-inputs/`](../public-inputs/), with data schemas for manifests and release
+locks in [`benchmarks.public_inputs`](../src/benchmarks/public_inputs.py). No lock
+is checked in. These schemas use only the package's declared public dependencies.
 
 The standalone contributor workflow does not include analysis-based release
 maintenance. The former analysis-dependent scripts and Make targets were removed

@@ -209,7 +209,7 @@ Map the parts of any other upstream test in the same way:
 | Locale, timezone, user or filesystem prerequisites | Check the shared runner environment and supported scope; document any required setup |
 | A named upstream case or shell block | Put the source path inside the test and name the scenario separately |
 
-GNU's `ooo*` sortedness cases and `--check-order`/`--nocheck-order` are deferred in this `comm` slice. Repeated stdin also has a benchmark-specific diagnostic. Do not label those diagnostics as GNU parity or silently rewrite the upstream expected result. Record the gap for maintainer review; a skipped or out-of-scope case is not passing coverage. Existing repository-specific cases marked `# upstream: none - <specific reason>` are outside this upstream-port workflow. For a newly ported runtime case, identify its upstream source and case instead.
+`--check-order` and `--nocheck-order` are left out of this `comm` slice, and repeated stdin has a benchmark-specific diagnostic. Do not label those diagnostics as GNU parity or silently rewrite the upstream expected result. Record the gap for maintainer review; a skipped or out-of-scope case is not passing coverage. Existing repository-specific cases marked `# upstream: none - <specific reason>` are outside this upstream-port workflow. For a newly ported runtime case, identify its upstream source and case instead.
 
 ## Run the port and inspect its result
 

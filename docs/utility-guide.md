@@ -1,6 +1,6 @@
 # Utility implementations and proof ideas
 
-This guide explains how each of the 48 utilities in `bench/utils` computes its
+This guide explains how each of the 50 utilities in `bench/utils` computes its
 result and why that result meets its main specification. It is for developers
 who can read ordinary code but do not need to follow every Dafny lemma. The
 linked source files define the exact behavior; these notes emphasize the
@@ -8,16 +8,24 @@ algorithm and the most important proof obligations.
 
 ## Read the implementation beside the contract
 
-Each utility has three main responsibilities:
+A utility is built from the same parts:
 
-- **Implementation:** Core modules parse utility-specific values, transform
-  bytes or values, perform IO, and choose diagnostics and exit status.
-- **Specification:** Spec modules describe acceptable results using relations
-  over inputs, output bytes and system state. They express what must hold,
-  independently of the implementation's loops and intermediate variables.
-- **Proof:** Proof modules connect the values and effects constructed by Core
-  to those relations. Some utilities establish their final contract directly
-  inside Core; others use a separate bridge lemma.
+- **Schema:** `Spec/<Name>Schema.dfy` lists one row for each GNU option, also
+  for the options that are left out, and `Decode` turns the parsed command line
+  into the raw command.
+- **Specification:** `Spec/<Name>Spec.dfy` has `PreparedSpec`, which relates the
+  raw command and the system state to a `Report`: everything that the run prints,
+  in order, and its exit status. `Spec` joins it with
+  [`Emitted`](../bench/core/Emission.dfy), which says how a report is written,
+  also when a write fails. These relations describe results independently of
+  the loops and intermediate variables of the implementation.
+- **Implementation:** in `Impl/<Name>Core.dfy`, `Prepare` computes the report and
+  ensures `PreparedSpec`, `Print` writes it and ensures `Emitted`, and `RunCore`
+  calls both.
+- **Proof:** `Proof/<Name>Proof.dfy` has `ReportImpliesSpec` and the lemmas that
+  Core needs.
+- **Scope:** the `## Benchmark scope` section of `<utility>.md` lists what is
+  left out.
 
 The public entry point in `<Utility>.dfy` must directly ensure `Spec(raw, io,
 exit)`. The report that Core returns is an intermediate result, not a replacement
@@ -65,6 +73,6 @@ Each linked entry has an **Implementation** section and a **Proof idea** section
 
 | Group | Utilities |
 | --- | --- |
-| [Streams and records](utility-streams.md) | [base64](utility-streams.md#base64), [cat](utility-streams.md#cat), [comm](utility-streams.md#comm), [csplit](utility-streams.md#csplit), [cut](utility-streams.md#cut), [dd](utility-streams.md#dd), [expand](utility-streams.md#expand), [fold](utility-streams.md#fold), [head](utility-streams.md#head), [join](utility-streams.md#join), [nl](utility-streams.md#nl), [paste](utility-streams.md#paste), [tail](utility-streams.md#tail), [tee](utility-streams.md#tee), [tr](utility-streams.md#tr), [tsort](utility-streams.md#tsort), [uniq](utility-streams.md#uniq), [wc](utility-streams.md#wc) |
+| [Streams and records](utility-streams.md) | [base64](utility-streams.md#base64), [cat](utility-streams.md#cat), [comm](utility-streams.md#comm), [csplit](utility-streams.md#csplit), [cut](utility-streams.md#cut), [dd](utility-streams.md#dd), [expand](utility-streams.md#expand), [fold](utility-streams.md#fold), [head](utility-streams.md#head), [join](utility-streams.md#join), [nl](utility-streams.md#nl), [paste](utility-streams.md#paste), [sum](utility-streams.md#sum), [tail](utility-streams.md#tail), [tee](utility-streams.md#tee), [tr](utility-streams.md#tr), [tsort](utility-streams.md#tsort), [uniq](utility-streams.md#uniq), [wc](utility-streams.md#wc) |
 | [Filesystem operations and observations](utility-filesystem.md) | [chmod](utility-filesystem.md#chmod), [cp](utility-filesystem.md#cp), [du](utility-filesystem.md#du), [link](utility-filesystem.md#link), [ln](utility-filesystem.md#ln), [ls](utility-filesystem.md#ls), [mkdir](utility-filesystem.md#mkdir), [mkfifo](utility-filesystem.md#mkfifo), [mv](utility-filesystem.md#mv), [rm](utility-filesystem.md#rm), [rmdir](utility-filesystem.md#rmdir), [stat](utility-filesystem.md#stat), [touch](utility-filesystem.md#touch), [truncate](utility-filesystem.md#truncate), [unlink](utility-filesystem.md#unlink) |
-| [Values, paths and environment](utility-values.md) | [basename](utility-values.md#basename), [date](utility-values.md#date), [dirname](utility-values.md#dirname), [echo](utility-values.md#echo), [expr](utility-values.md#expr), [factor](utility-values.md#factor), [false](utility-values.md#false), [logname](utility-values.md#logname), [printenv](utility-values.md#printenv), [printf](utility-values.md#printf), [pwd](utility-values.md#pwd), [readlink](utility-values.md#readlink), [realpath](utility-values.md#realpath), [seq](utility-values.md#seq), [true](utility-values.md#true) |
+| [Values, paths and environment](utility-values.md) | [basename](utility-values.md#basename), [date](utility-values.md#date), [dirname](utility-values.md#dirname), [echo](utility-values.md#echo), [expr](utility-values.md#expr), [factor](utility-values.md#factor), [false](utility-values.md#false), [logname](utility-values.md#logname), [pathchk](utility-values.md#pathchk), [printenv](utility-values.md#printenv), [printf](utility-values.md#printf), [pwd](utility-values.md#pwd), [readlink](utility-values.md#readlink), [realpath](utility-values.md#realpath), [seq](utility-values.md#seq), [true](utility-values.md#true) |

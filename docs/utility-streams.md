@@ -269,6 +269,22 @@ the output line at which the input ends, because that order decides the last lin
 read each operand gets. The implementation builds each list with a loop whose invariant is the definition for
 the elements done so far.
 
+## sum
+
+### Implementation
+
+[`Prepare`](../bench/utils/sum/Impl/SumCore.dfy) reads the operands in order (`ReadInputs`), and `Render`
+makes one write for each: the line with the checksum, the block count and the name, or the diagnostic of a
+failed read. `BsdChecksumOf` (the default, `-r`) and `SysvChecksumOf` (`-s`) compute the checksum. If standard
+input was an operand and was never open, a last diagnostic says so, as GNU finds out when it closes it.
+
+### Proof idea
+
+[`PreparedSpec`](../bench/utils/sum/Spec/SumSpec.dfy) ties the report to the reads in order (`InputsRead`)
+and to `RunReport`. `SysvChecksum` is the byte total folded into 16 bits, and `BsdChecksum` asks for the
+sequence of rotated partial sums; the loops keep these as invariants. `sum` writes line by line, so its
+failed write is of the kind `ByLine`.
+
 ## tail
 
 ### Implementation

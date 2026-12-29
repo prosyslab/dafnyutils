@@ -260,7 +260,7 @@ ensures Spec(raw, io, exit)
 
 This is a contract line, not a complete method. Use the actual argument types and frames of your utility. The lemma `ReportImpliesSpec` helps prove this condition; it does not replace it. Use narrow `reads` and `modifies` clauses. Do not add `assume`, trust annotations, or verification skips.
 
-The shared runner calls `RunCore` only for a run plan. Help, version and parse errors may use an early-exit plan. Review and test that CLI path separately; a `RunCore` proof alone does not prove every early-exit branch.
+The shared runner calls `RunCore` only for a run plan. `--help` and `--version` are normally modes of the raw command, so the specification covers them. A parse error or a left-out option ends in an early-exit plan. Review and test that CLI path separately; a `RunCore` proof alone does not prove any early-exit branch.
 
 #### Add differential cases and a generator
 

@@ -16,10 +16,10 @@ the same runner interface.
 
 | Utility source | Responsibility |
 | --- | --- |
-| `Spec/<Name>Schema.dfy` | Raw command datatype and input parsing |
-| `Spec/<Name>Spec.dfy` | Declarative observable relation and fixed diagnostic text |
-| `Impl/<Name>Core.dfy` | `Prepare` computes the report and ensures `PreparedSpec`; `Print` writes it and ensures `Emitted` |
-| `Proof/<Name>Proof.dfy` | `ReportImpliesSpec` and the lemmas that Core needs; it includes only Spec files |
+| `Spec/<Name>Schema.dfy` | Option rows, raw command datatype and `Decode` |
+| `Spec/<Name>Spec.dfy` | `PreparedSpec` over the raw command and a report, `Spec` with `Emitted`, and fixed text |
+| `Impl/<Name>Core.dfy` | `Prepare` computes the report and ensures `PreparedSpec`; `Print` writes it and ensures `Emitted`; `RunCore` calls both |
+| `Proof/<Name>Proof.dfy` | `ReportImpliesSpec` and the lemmas that Core needs |
 | `Impl/<Name>.dfy` | BenchmarkItem class; RunCore directly ensures Spec(raw, io, exit) |
 | `Impl/<Name>Cli.dfy` | Native process entry and shared runner call |
 | `dfyconfig.toml` | Builds `Impl/<Name>Cli.dfy` with the common native IO adapter |
@@ -72,8 +72,9 @@ editable task closure.
 ## Algorithm task contracts
 
 Algorithm files use class-prefixed names. Their typed mathematical specification
-is `Answer`; `Solve`, `AnswerSummary` and `AnswerSummaryImpliesAnswer` provide
-the implementation and its connecting proof inside the task.
+is `Answer`. `Solve` in Core computes an answer and `CoreSummaryImpliesSpec` in
+Proof connects the run to `Spec`; most tasks state the result of `Solve` as
+`AnswerSummary` and prove `AnswerSummaryImpliesAnswer`.
 
 The principal `Spec(raw, io, exit)` existentially relates the same answer to its
 encoded standard output. It binds the actual stream observation, including a
@@ -86,8 +87,6 @@ parsing, so a plausible partial input cannot turn a failed read into success.
 [`AlgorithmIO`](../bench/core/AlgorithmIO.dfy) splits the input at ASCII whitespace, parses unbounded signed
 decimal integers and defines the output relations `Answered` and `InvalidInput`. Each schema checks the input
 shape and passes the decoded values to RunCore. Typed preconditions are expressed by `Valid`.
-Where Core and Spec have separate validity predicates, the entry invokes the
-validity bridge before calling the implementation.
 The CLI accepts no command arguments for these stdin-only problems. `RunCore` and
 `Solve` prove termination. Only the shared runner and the `Main`
 or `RunCli` that calls it use `decreases *`.

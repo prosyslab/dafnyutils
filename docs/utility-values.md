@@ -150,6 +150,25 @@ environment variable.
 and the property `loginName`. `GetLoginNameSpec` says that the lookup succeeds exactly when that property
 exists, so `Prepare` needs no further lemma.
 
+## pathchk
+
+### Implementation
+
+[`CheckName`](../bench/utils/pathchk/Impl/PathchkCore.dfy) checks one name. `-P` first looks for a component
+that starts with `-`, and `-p` and `-P` refuse an empty name. `-p` then looks at the bytes and the lengths of
+the name (`CheckPortable`). Without `-p`, `CheckHost` asks `GetFileStatus` for the name without following a
+link. A missing name that is too long for the portable limits would need `pathconf`, which the model lacks,
+so it is reported as not supported. `CheckNames` makes one diagnostic part for each name, empty if it
+passes, and the status is 1 if one is not empty.
+
+### Proof idea
+
+[`NameLine`](../bench/utils/pathchk/Spec/PathchkSpec.dfy) states the diagnostic for one name, and
+`PreparedSpec` asks for one part for each name, in operand order, from the status calls of the run. The loop
+of `CheckNames` keeps this for the names done:
+[`NameLineLater`](../bench/utils/pathchk/Proof/PathchkProof.dfy) keeps a line when more status calls are
+made, and `ComponentUnique` shows that the long component that is found is the first one.
+
 ## printenv
 
 ### Implementation

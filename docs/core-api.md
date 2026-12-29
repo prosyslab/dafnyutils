@@ -104,7 +104,7 @@ The other hooks have the usual GNU behavior and are overridden only for an excep
 | Hook | Default | Override it for |
 | --- | --- | --- |
 | `ParseConfig` | operands may be mixed with options | an optstring that starts with `+` or `-`, nl, du, seq |
-| `FailureExit` | 1 | another status for usage errors (ls, printenv) |
+| `FailureExit` | 1 | another status for usage errors (expr, ls, printenv) |
 | `EndsEarly(raw)` | false | values that GNU checks while it reads options |
 | `PlanParseFailure(result)` | the diagnostic of the first error | text between the diagnostic and the "Try" line, several errors |
 | `PlanArgv(argv, posixlyCorrect)` | `PlanOptions` | old syntax before getopt_long, programs without getopt_long |
@@ -164,7 +164,7 @@ the four cases:
 | `AtExit` | all | only if output follows the last diagnostic | most utilities |
 | `AtNextOutput` | until the next output | as `AtExit`; always if the run stops early | comm, join, nl, readlink, realpath |
 | `AtOnce` | none | always | cat, du, wc |
-| `ByLine` | all | never | sum |
+| `ByLine` | all | never | sum, and wc for `--help` and `--version` |
 
 A closed standard output (`EBADF`) always gives a reason and never stops a run of kind `AtNextOutput`.
 
