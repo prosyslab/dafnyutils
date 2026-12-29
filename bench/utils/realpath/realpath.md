@@ -104,5 +104,10 @@ All options of GNU realpath are implemented, including `-L`, `-P`, `-s`, `--rela
 - After a diagnostic could not flush standard output, GNU reports the write error at the next resolved
   name, with the reason of a later system call, such as `Invalid argument`. The utility reports it at the
   same name with the reason of the failed write.
-- The time grows with the square of the number of path components. With 16,000 of them `-m` and `-s` take 14 to
-  17 seconds and `-s` needs 1 GB of memory, where GNU takes a fraction of a second.
+- With `-s` the time grows with the length of the name, except that each `..` copies the resolved name: with
+  20,000 names and 20,000 `..` after them `-s -m` took 1 second.
+- Without `-s` each component is looked up by its whole resolved name, which is converted for the system call
+  each time. With `-m`, which goes on past missing components, the time therefore grows with the square of
+  their number: with 16,000 of them it took 25 seconds, where GNU takes less than a tenth of a second.
+- Each symbolic link that is followed copies the rest of the name, as in GNU. With 4,000 links to `.` in one
+  name the utility took 4 seconds and GNU 0.8 seconds.

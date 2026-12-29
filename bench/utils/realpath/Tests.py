@@ -280,6 +280,21 @@ def test_posixly_correct(executables: tuple[Path, Path], args: list[str]) -> Non
     assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
 
 
+# A name of many components is walked without a copy of the rest of the name at each component.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-s", "a/" * 40_000],
+        ["-sm", "--relative-to=" + "/b" * 40_000, "a/" * 40_000],
+    ],
+    ids=["strip", "relative"],
+)
+def test_long_name(executables: tuple[Path, Path], args: list[str]) -> None:
+    # upstream: none - Time and memory must not grow with the square of the number of components.
+    assert_parity(executables, args)
+
+
 # Verify each utility proof target without depending on executable fixture construction.
 @pytest.mark.integration
 @pytest.mark.dafny_verify
