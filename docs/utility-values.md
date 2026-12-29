@@ -232,9 +232,10 @@ the listing was read through to its end or to the wanted entry, so an error of
 need a successful `closedir`. The answers that count are those to requests that
 fit the state (`Fits`) and that are about the directory of the step (`Concerns`):
 the files and the name of the working directory are the real ones, a listing that
-is read or closed is one of that directory, and so is the descriptor of `fchdir`
-and `fstat`. `pwd` changes no entry, so a listing request also carries the
-namespace history of the start, and the listing that it reads was opened at it.
+is read or closed is one of that directory, `fstat` asks about its descriptor, and
+`fchdir` goes from it into a listing of its parent. `pwd` changes no entry, so a
+listing request also carries the namespace history of the start, and the listing
+that it reads was opened at it.
 Without this, a request that no state can answer with success would prove a
 failure without any call.
 [`AscentPrepend` and `PathOfNames`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
