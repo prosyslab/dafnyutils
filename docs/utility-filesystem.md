@@ -8,15 +8,15 @@ relations to read alongside it; the guide explains their shared IO trust boundar
 
 ### Implementation
 
-[`Run`](../bench/utils/chmod/Impl/ChmodCore.dfy) checks the command line in GNU's order, takes the
-change from `--reference` or from MODE, looks up `/` for `--preserve-root` and walks the operands.
-`Visit` handles one entry: it takes its status, `Apply` changes the mode and takes the status again
-where the lines depend on it, and `Enter` lists a directory through a handle. As in GNU's `fts`, a
-name below an operand is reached from the handle of its directory, so paths of 4096 bytes or more
-work. With `-L` it is reached by its whole path, and the directory is closed before its names are
-visited. The limits for deep trees are listed in [`chmod.md`](../bench/utils/chmod/chmod.md).
-[`ChmodModeCore`](../bench/utils/chmod/Impl/ChmodModeCore.dfy) reads MODE into a syntax tree and computes
-the permissions.
+In [`ChmodCore`](../bench/utils/chmod/Impl/ChmodCore.dfy), `Prepare` checks the command line in GNU's
+order, `Choose` takes the change from `--reference` or MODE, `Run` looks up `/` for `--preserve-root`
+and `WalkOperands` walks the operands. `Visit` handles one entry: it takes its status, `Apply` changes
+the mode and takes the status again where the lines depend on it, and `Enter` lists a directory through
+a handle. As in GNU's `fts`, a name below an operand is reached from the handle of its directory, so
+paths of 4096 bytes or more work. With `-L` it is reached by its whole path, and the directory is closed
+before its names are visited. The limits for deep trees are listed in
+[`chmod.md`](../bench/utils/chmod/chmod.md). [`ChmodModeCore`](../bench/utils/chmod/Impl/ChmodModeCore.dfy)
+reads MODE into a syntax tree and computes the permissions.
 
 ### Proof idea
 
