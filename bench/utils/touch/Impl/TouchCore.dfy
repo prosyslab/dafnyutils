@@ -1,1096 +1,514 @@
-include "../../../core/Utf8.dfy"
 include "../Spec/TouchSpec.dfy"
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../Spec/TouchSchema.dfy"
+include "../Proof/TouchProof.dfy"
 
 module TouchCore {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
   import BenchIO
-  import IOContract
-  import BenchWorld
+  import C = IOContract
+  import CliText
+  import Errnos
   import Utf8 = Utf8Semantics
-  import Schema = TouchSchema
-  import Spec = TouchSpec
+  import Proof = TouchProof
+  import opened BenchWorld
+  import opened CliTypes
+  import opened Emission
+  import opened TouchSchema
+  import opened TouchSpec
 
-
-  ghost predicate SetPathTimesSummaryFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    fs2: BenchWorld.FileSystem,
-    ok: bool,
-    err: int
-  )
+  // Judges the -t texts and --time words in order. `refused` is the position of the first refused one, or their
+  // number. `stamp` and `time` belong to the last -t.
+  method ScanChecks(checks: seq<Check>, start: int, io: BenchIO.IO, ghost calls: Calls)
+    returns (refused: nat, asksAccess: bool, asksModification: bool, stamp: OptionalString, time: Instant)
+    requires calls.parses == io.trustedTimeParses() && calls.start == start
+    ensures refused <= |checks|
+    ensures refused < |checks| ==> FirstRefused(calls, checks, refused)
+    ensures refused == |checks| ==> forall i: nat :: !FirstRefused(calls, checks, i)
+    ensures refused == |checks| ==>
+              asksAccess == Named(checks, AccessTime) && asksModification == Named(checks, ModificationTime) &&
+              stamp == LastStamp(checks)
+    ensures refused == |checks| && stamp.Some? ==>
+              time == Instant(StampReading(calls, stamp.value).sec, StampReading(calls, stamp.value).nsec)
   {
-    Spec.SetPathTimesSpecFields(
-      observations, path, followSymlink, selection, source,
-      preFs, preNow, fs2, ok, err
-    )
-  }
-
-  ghost predicate SetStdoutTimesSummaryFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preNow: int,
-    beforeTarget: BenchWorld.StdoutTimestampState,
-    afterTarget: BenchWorld.StdoutTimestampState,
-    ok: bool,
-    err: int
-  )
-  {
-    Spec.SetStdoutTimesSpecFields(nativeFailures,
-                                  selection, source, preNow, beforeTarget, afterTarget, ok, err
-    )
-  }
-
-  opaque ghost predicate RunStepSummaryFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
-  {
-    if path == "-" then
-      fs2 == preFs &&
-      stdout2 == preStdout &&
-      exists okStdout: bool, stdoutErr: int ::
-        SetStdoutTimesSummaryFields(nativeFailures,
-                                    selection, source, preNow, preStdoutTarget, stdoutTarget2,
-                                    okStdout, stdoutErr
-        ) &&
-        hadError == !okStdout &&
-        errOut == (if okStdout then [] else Spec.StdoutErrorMessageSpec(stdoutErr))
-    else
-      stdout2 == preStdout &&
-      stdoutTarget2 == preStdoutTarget &&
-      exists found: bool, existsErr: int ::
-        IOContract.TrustedPathExistsContractFields(
-          observations, preFs, path, followSymlink, found, existsErr
-        ) &&
-        if found then
-          exists okSet: bool, setErr: int ::
-            SetPathTimesSummaryFields(
-              observations, path, followSymlink, selection, source,
-              preFs, preNow, fs2, okSet, setErr
-            ) &&
-            hadError == !okSet &&
-            errOut == (if okSet then [] else Spec.TouchErrorMessageSpec(path, setErr))
-        else if noCreate then
-          fs2 == preFs &&
-          hadError == (existsErr != Errno.ENOENT) &&
-          errOut == (if existsErr == Errno.ENOENT then [] else Spec.TouchErrorMessageSpec(path, existsErr))
-        else if !followSymlink then
-          fs2 == preFs &&
-          hadError == true &&
-          errOut == Spec.SetTimesErrorMessageSpec(path, existsErr)
-        else
-          exists okCreate: bool, createErr: int, createFs: BenchWorld.FileSystem ::
-            IOContract.TrustedCreateFileContractFields(
-              observations, preFs, preNow, path,
-              okCreate, createErr, createFs
-            ) &&
-            if okCreate then
-              if source == Schema.TimeSourceCurrent && selection == Schema.TimeBoth then
-                fs2 == createFs &&
-                hadError == false &&
-                errOut == []
-              else
-                exists okSet: bool, setErr: int ::
-                  SetPathTimesSummaryFields(
-                    observations, path, followSymlink, selection, source,
-                    createFs, preNow, fs2, okSet, setErr
-                  ) &&
-                  hadError == !okSet &&
-                  errOut == (if okSet then [] else Spec.TouchErrorMessageSpec(path, setErr))
-            else
-              fs2 == createFs &&
-              hadError == true &&
-              errOut == Spec.TouchErrorMessageSpec(path, createErr)
-  }
-
-  opaque ghost predicate RunFilesSummaryFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    files: seq<BenchWorld.Path>,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
-    decreases |files|
-  {
-    if |files| == 0 then
-      fs2 == preFs &&
-      stdout2 == preStdout &&
-      stdoutTarget2 == preStdoutTarget &&
-      hadError == false &&
-      errOut == []
-    else
-      exists fs1: BenchWorld.FileSystem, stdout1: BenchWorld.Bytes,
-        stdoutTarget1: BenchWorld.StdoutTimestampState,
-        prefixError: bool, stepError: bool, prefixOut: BenchWorld.Bytes, stepOut: BenchWorld.Bytes
-        {:trigger RunFilesSummaryFields(nativeFailures, observations, files[..|files| - 1], noCreate, followSymlink, selection, source, preFs, preNow, preStdout, preStdoutTarget, fs1, stdout1, stdoutTarget1, prefixError, prefixOut),
-        RunStepSummaryFields(nativeFailures, observations, files[|files| - 1], noCreate, followSymlink, selection, source, fs1, preNow, stdout1, stdoutTarget1, fs2, stdout2, stdoutTarget2, stepError, stepOut)} ::
-        RunFilesSummaryFields(nativeFailures,
-                              observations, files[..|files| - 1], noCreate, followSymlink, selection, source,
-                              preFs, preNow, preStdout, preStdoutTarget,
-                              fs1, stdout1, stdoutTarget1, prefixError, prefixOut
-        ) &&
-        RunStepSummaryFields(nativeFailures,
-                             observations, files[|files| - 1], noCreate, followSymlink, selection, source,
-                             fs1, preNow, stdout1, stdoutTarget1,
-                             fs2, stdout2, stdoutTarget2, stepError, stepOut
-        ) &&
-        hadError == (prefixError || stepError) &&
-        errOut == prefixOut + stepOut
-  }
-
-
-  lemma RunFilesSummaryFieldsEmpty(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState
-  )
-    ensures RunFilesSummaryFields(nativeFailures,
-                                  observations, [], noCreate, followSymlink, selection, source,
-                                  preFs, preNow, preStdout, preStdoutTarget,
-                                  preFs, preStdout, preStdoutTarget, false, []
-            )
-  {
-    reveal RunFilesSummaryFields();
-  }
-
-  lemma RunFilesSummaryFieldsAppend(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    files: seq<BenchWorld.Path>,
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs1: BenchWorld.FileSystem,
-    stdout1: BenchWorld.Bytes,
-    stdoutTarget1: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    prefixError: bool,
-    stepError: bool,
-    prefixOut: BenchWorld.Bytes,
-    stepOut: BenchWorld.Bytes
-  )
-    requires RunFilesSummaryFields(nativeFailures, observations, files, noCreate, followSymlink, selection, source, preFs, preNow, preStdout, preStdoutTarget, fs1, stdout1, stdoutTarget1, prefixError, prefixOut)
-    requires RunStepSummaryFields(nativeFailures, observations, path, noCreate, followSymlink, selection, source, fs1, preNow, stdout1, stdoutTarget1, fs2, stdout2, stdoutTarget2, stepError, stepOut)
-    ensures RunFilesSummaryFields(nativeFailures, observations, files + [path], noCreate, followSymlink, selection, source, preFs, preNow, preStdout, preStdoutTarget, fs2, stdout2, stdoutTarget2, prefixError || stepError, prefixOut + stepOut)
-  {
-    reveal RunFilesSummaryFields();
-    assert |files + [path]| > 0;
-    assert (files + [path])[..|files + [path]| - 1] == files;
-    assert (files + [path])[|files + [path]| - 1] == path;
-  }
-
-  method GetHelpText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.HelpTextSpec()
-  {
-    out := Spec.HelpTextSpec();
-  }
-
-  method GetVersionText() returns (out: BenchWorld.Bytes)
-    ensures out == Spec.VersionTextSpec()
-  {
-    out := Spec.VersionTextSpec();
-  }
-
-  method GetTouchErrorMessage(path: BenchWorld.Path, err: int, io: BenchIO.IO)
-    returns (out: BenchWorld.Bytes)
-    ensures out == Spec.TouchErrorMessageSpec(path, err)
-  {
-    var quoted := io.QuoteafPath(path);
-    var errnoText := io.GetCLocaleErrnoText(err);
-    out := Spec.PathErrorMessageText(Spec.TouchErrorMessageSpecPart1(), quoted, errnoText);
-  }
-
-  method GetReferenceErrorMessage(path: BenchWorld.Path, err: int, io: BenchIO.IO)
-    returns (out: BenchWorld.Bytes)
-    ensures out == Spec.ReferenceErrorMessageSpec(path, err)
-  {
-    var quoted := io.QuoteafPath(path);
-    var errnoText := io.GetCLocaleErrnoText(err);
-    out := Spec.PathErrorMessageText(Spec.ReferenceErrorMessageSpecPart1(), quoted, errnoText);
-  }
-
-  method GetSetTimesErrorMessage(path: BenchWorld.Path, err: int, io: BenchIO.IO)
-    returns (out: BenchWorld.Bytes)
-    ensures out == Spec.SetTimesErrorMessageSpec(path, err)
-  {
-    var quoted := io.QuoteafPath(path);
-    var errnoText := io.GetCLocaleErrnoText(err);
-    out := Spec.PathErrorMessageText(Spec.SetTimesErrorMessageSpecPart1(), quoted, errnoText);
-  }
-
-  method GetStdoutErrorMessage(err: int, io: BenchIO.IO) returns (out: BenchWorld.Bytes)
-    ensures out == Spec.StdoutErrorMessageSpec(err)
-  {
-    reveal Spec.StdoutErrorMessageSpec();
-    var quoted := io.QuoteafPath("-");
-    var errnoText := io.GetCLocaleErrnoText(err);
-    out := Spec.PathErrorMessageText(Spec.SetTimesErrorMessageSpecPart1(), quoted, errnoText);
-  }
-
-  method GetMissingOperandMessage() returns (out: string)
-    ensures out == Spec.MissingOperandMessageSpec()
-  {
-    out := Spec.MissingOperandMessageSpec();
-  }
-
-  method GetInvalidTimeMessage(value: string) returns (out: BenchWorld.Bytes)
-    ensures out == Spec.InvalidTimeMessageSpec(value)
-  {
-    out := Spec.InvalidTimeMessageSpec(value);
-  }
-
-  method GetAmbiguousTimeMessage(value: string) returns (out: BenchWorld.Bytes)
-    ensures out == Spec.AmbiguousTimeMessageSpec(value)
-  {
-    out := Spec.AmbiguousTimeMessageSpec(value);
-  }
-
-  method GetInvalidDateMessage(value: string) returns (out: BenchWorld.Bytes)
-    ensures out == Spec.InvalidDateMessageSpec(value)
-  {
-    out := Spec.InvalidDateMessageSpec(value);
-  }
-
-  twostate predicate ResolvedRunSummaryFields(
-    cmd: Schema.TouchCmd,
-    io: BenchIO.IO,
-    exit: int
-  , plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.stdoutTimestampRegion
-  {
-    exists selection: Schema.TimeSelection, source: Schema.TimeSource ::
-      Spec.RequestedSelection(cmd, selection) &&
-      Spec.RequestedSourceFields(
-        old(io.trustedFilesystem()), cmd, old(io.fs()), old(io.now()),
-        old(io.trustedTimeParses()), source
-      ) &&
-      if |cmd.files| == 0 then
-        io.fs() == old(io.fs()) &&
-        plannedStdout == old(io.stdout()) &&
-        plannedStderr == old(io.stderr()) + Spec.MissingOperandMessageSpec() &&
-        exit == 1
-      else
-        exists hadError: bool, errOut: BenchWorld.Bytes ::
-          exit == (if hadError then 1 else 0) &&
-          RunFilesSummaryFields(old(io.trustedNativeFailures()),
-                                old(io.trustedFilesystem()), cmd.files, cmd.noCreate,
-                                cmd.followSymlink, selection, source,
-                                old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                                io.fs(), plannedStdout, io.stdoutTimestamp(), hadError, errOut
-          ) &&
-          plannedStderr == old(io.stderr()) + errOut
-  }
-
-  opaque twostate predicate PreparedSummary(raw: Schema.TouchCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.stdoutTimestampRegion
-  {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidTime then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + Spec.InvalidTimeMessageSpec(cmd.timeArg)
-    else if cmd.mode == Schema.ModeAmbiguousTime then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + Spec.AmbiguousTimeMessageSpec(cmd.timeArg)
-    else if cmd.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == old(io.stdout()) + Spec.HelpTextSpec() &&
-      plannedStderr == old(io.stderr())
-    else if cmd.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == old(io.stdout()) + Spec.VersionTextSpec() &&
-      plannedStderr == old(io.stderr())
-    else if cmd.timeArg != "" && Schema.ClassifyTimeWord(cmd.timeArg) == Schema.TimeWordAmbiguous then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + Spec.AmbiguousTimeMessageSpec(cmd.timeArg)
-    else if cmd.timeArg != "" && Schema.ClassifyTimeWord(cmd.timeArg) == Schema.TimeWordInvalid then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + Spec.InvalidTimeMessageSpec(cmd.timeArg)
-    else if cmd.hasTimestamp then
-      (exists sec: int, nsec: int ::
-         IOContract.ParseTimestampContractFields(
-           old(io.trustedTimeParses()), cmd.timestampArg, old(io.now()), 0,
-           false, sec, nsec
-         ) &&
-         io.fs() == old(io.fs()) &&
-         plannedStdout == old(io.stdout()) &&
-         plannedStderr == old(io.stderr()) + Spec.InvalidDateMessageSpec(cmd.timestampArg) &&
-         exit == 1) ||
-      (Spec.SourceConflict(cmd) &&
-       IOContract.TrustedTimeParseResultFields(
-         old(io.trustedTimeParses()),
-         BenchWorld.TimestampParseRequest(cmd.timestampArg, old(io.now()), 0)).ok &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) + Spec.SourceConflictMessageSpec() &&
-       exit == 1) ||
-      ResolvedRunSummaryFields(cmd, io, exit, plannedStdout, plannedStderr)
-    else if cmd.hasDate then
-      (cmd.hasReference &&
-       var observed := old(io.trustedFilesystem())(
-                         BenchWorld.FilesystemQuery(
-                           old(io.fs()), cmd.referenceArg, cmd.followSymlink
-                         )
-                       );
-       observed.postFs == old(io.fs()) && !observed.ok &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) +
-       Spec.ReferenceErrorMessageSpec(cmd.referenceArg, observed.err) &&
-       exit == 1) ||
-      (Spec.DateParseFailureFields(
-         old(io.trustedFilesystem()), cmd, old(io.fs()), old(io.now()),
-         old(io.trustedTimeParses())) &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) + Spec.InvalidDateMessageSpec(cmd.dateArg) &&
-       exit == 1) ||
-      ResolvedRunSummaryFields(cmd, io, exit, plannedStdout, plannedStderr)
-    else if cmd.hasReference then
-      (var observed := old(io.trustedFilesystem())(
-                         BenchWorld.FilesystemQuery(
-                           old(io.fs()), cmd.referenceArg, cmd.followSymlink
-                         )
-                       );
-       observed.postFs == old(io.fs()) && !observed.ok &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) +
-       Spec.ReferenceErrorMessageSpec(cmd.referenceArg, observed.err) &&
-       exit == 1) ||
-      ResolvedRunSummaryFields(cmd, io, exit, plannedStdout, plannedStderr)
-    else
-      ResolvedRunSummaryFields(cmd, io, exit, plannedStdout, plannedStderr)
-  }
-
-  twostate predicate CoreSummary(raw: Schema.TouchCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
-  {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit, old(io.stdout()) + output, old(io.stderr()) + diagnostics) &&
-      Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                          io.trustedStreams(), output, diagnostics, normalExit, exit)
-  }
-
-  method ResolveDateSource(
-    cmd: Schema.TouchCmd, selection: Schema.TimeSelection, io: BenchIO.IO
-  ) returns (ok: bool, source: Schema.TimeSource, errOut: BenchWorld.Bytes)
-    requires cmd.hasDate && !Spec.SourceConflict(cmd)
-    requires Spec.RequestedSelection(cmd, selection)
-    ensures if ok then
-              Spec.RequestedSourceFields(
-                io.trustedFilesystem(), cmd, io.fs(), io.now(), io.trustedTimeParses(), source
-              ) && errOut == []
-            else
-              (Spec.DateParseFailureFields(
-                 io.trustedFilesystem(), cmd, io.fs(), io.now(), io.trustedTimeParses()
-               ) && errOut == Spec.InvalidDateMessageSpec(cmd.dateArg)) ||
-              (cmd.hasReference &&
-               var observed := io.trustedFilesystem()(
-                                 BenchWorld.FilesystemQuery(io.fs(), cmd.referenceArg, cmd.followSymlink));
-               observed.postFs == io.fs() && !observed.ok &&
-               errOut == Spec.ReferenceErrorMessageSpec(cmd.referenceArg, observed.err))
-  {
-    ok := false;
-    source := Schema.TimeSourceCurrent;
-    errOut := [];
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    ghost var preParses := io.trustedTimeParses();
-    ghost var preFilesystemObservations := io.trustedFilesystem();
-    var nowSec := io.Now();
-    var referenceSec := nowSec;
-    var referenceNsec := 0;
-    var accessReferenceSec := nowSec;
-    var accessReferenceNsec := 0;
-    if cmd.hasReference {
-      var getFileTimesResult := io.GetFileTimes(cmd.referenceArg, cmd.followSymlink);
-      var refOk := getFileTimesResult.Ok?;
-      var refAtimeSec := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeSec;
-      var refAtimeNsec := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeNsec;
-      var refMtimeSec := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeSec;
-      var refMtimeNsec := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeNsec;
-      var refIsDir := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isDir;
-      var refIsSymlink := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isSymlink;
-      var refDevice := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).device;
-      var refInode := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).inode;
-      var refLinkCount := IOContract.ResultValue(getFileTimesResult, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).linkCount;
-      var refErr := IOContract.ResultErrno(getFileTimesResult);
-      if !refOk {
-        errOut := GetReferenceErrorMessage(cmd.referenceArg, refErr, io);
-        return;
-      }
-      accessReferenceSec := refAtimeSec;
-      accessReferenceNsec := refAtimeNsec;
-      referenceSec := refMtimeSec;
-      referenceNsec := refMtimeNsec;
-    }
-    assert Spec.DateReferenceFields(
-        preFilesystemObservations, cmd, preFs, preNow,
-        referenceSec, referenceNsec
-      ) by {
-      reveal Spec.DateReferenceFields();
-    }
-    assert Spec.DateAccessReferenceFields(
-        preFilesystemObservations, cmd, preFs, preNow,
-        accessReferenceSec, accessReferenceNsec
-      );
-    var atimeSec := accessReferenceSec;
-    var atimeNsec := accessReferenceNsec;
-    var mtimeSec := referenceSec;
-    var mtimeNsec := referenceNsec;
-    if selection != Schema.TimeModify {
-      var dateOk;
-      var parseDateResult := io.ParseDate(cmd.dateArg, accessReferenceSec, accessReferenceNsec);
-      dateOk := parseDateResult.Ok?;
-      atimeSec := IOContract.ParsedResultValue(parseDateResult).sec;
-      atimeNsec := IOContract.ParsedResultValue(parseDateResult).nsec;
-      if !dateOk {
-        assert Spec.DateParseFailureFields(
-            preFilesystemObservations, cmd, preFs, preNow, preParses
-          ) by {
-          hide *;
-          reveal Spec.DateParseFailureFields(), Spec.RequestedSelection();
-          reveal IOContract.ParseDateSpec(), IOContract.ParseDateContractFields();
-          var aSec := accessReferenceSec;
-          var aNsec := accessReferenceNsec;
-          var mSec := referenceSec;
-          var mNsec := referenceNsec;
-        }
-        errOut := Spec.InvalidDateMessageSpec(cmd.dateArg);
-        return;
-      }
-    }
-    if !cmd.hasReference && selection == Schema.TimeBoth {
-      mtimeSec := atimeSec;
-      mtimeNsec := atimeNsec;
-    } else if selection != Schema.TimeAccess {
-      var dateOk;
-      var parseDateResult2 := io.ParseDate(cmd.dateArg, referenceSec, referenceNsec);
-      dateOk := parseDateResult2.Ok?;
-      mtimeSec := IOContract.ParsedResultValue(parseDateResult2).sec;
-      mtimeNsec := IOContract.ParsedResultValue(parseDateResult2).nsec;
-      if !dateOk {
-        assert Spec.DateParseFailureFields(
-            preFilesystemObservations, cmd, preFs, preNow, preParses
-          ) by {
-          hide *;
-          reveal Spec.DateParseFailureFields(), Spec.RequestedSelection();
-          reveal IOContract.ParseDateSpec(), IOContract.ParseDateContractFields();
-          var aSec := accessReferenceSec;
-          var aNsec := accessReferenceNsec;
-          var mSec := referenceSec;
-          var mNsec := referenceNsec;
-        }
-        errOut := Spec.InvalidDateMessageSpec(cmd.dateArg);
-        return;
-      }
-    }
-    source := Schema.TimeSourceFixed(atimeSec, atimeNsec, mtimeSec, mtimeNsec);
-    assert Spec.RequestedSourceFields(
-        preFilesystemObservations, cmd, preFs, preNow, preParses, source
-      ) by {
-      hide *;
-      reveal Spec.RequestedSourceFields(), Spec.RequestedSelection(), Spec.SourceConflict();
-      reveal Spec.DateReferenceFields(), Spec.DateAccessReferenceFields();
-      reveal IOContract.ParseDateSpec(), IOContract.ParseDateContractFields();
-      var aSec := accessReferenceSec;
-      var aNsec := accessReferenceNsec;
-      var mSec := referenceSec;
-      var mNsec := referenceNsec;
-    }
-    ok := true;
-  }
-
-  method Prepare(raw: Schema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    modifies io.fsRegion, io.stdoutTimestampRegion
-    ensures PreparedSummary(raw, io, exit, old(io.stdout()) + plannedStdout, old(io.stderr()) + plannedStderr)
-  {
-    ghost var emissionBeforeOut := io.stdout();
-    ghost var emissionBeforeErr := io.stderr();
-    plannedStdout := [];
-    plannedStderr := [];
-    ghost var preFs := io.fs();
-    ghost var preStdout := (emissionBeforeOut + plannedStdout);
-    ghost var preStderr := (emissionBeforeErr + plannedStderr);
-    ghost var preNow := io.now();
-    ghost var preParses := io.trustedTimeParses();
-    ghost var preFilesystemObservations := io.trustedFilesystem();
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidTime {
-      var err := GetInvalidTimeMessage(cmd.timeArg);
-      plannedStderr := plannedStderr + (err);
-      exit := 1;
-      assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-      return;
-    }
-
-    if cmd.mode == Schema.ModeAmbiguousTime {
-      var err := GetAmbiguousTimeMessage(cmd.timeArg);
-      plannedStderr := plannedStderr + (err);
-      exit := 1;
-      assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-      return;
-    }
-
-    if cmd.mode == Schema.ModeHelp {
-      var out := GetHelpText();
-      plannedStdout := plannedStdout + (out);
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-      return;
-    }
-
-    if cmd.mode == Schema.ModeVersion {
-      var out := GetVersionText();
-      plannedStdout := plannedStdout + (out);
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-      return;
-    }
-
-    var selection := Spec.RequestedSelectionValue(cmd);
-    if cmd.timeArg != "" {
-      var timeWord := Schema.ClassifyTimeWord(cmd.timeArg);
-      if timeWord == Schema.TimeWordAmbiguous {
-        var err := GetAmbiguousTimeMessage(cmd.timeArg);
-        plannedStderr := plannedStderr + (err);
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-        return;
-      } else if timeWord == Schema.TimeWordInvalid {
-        var err := GetInvalidTimeMessage(cmd.timeArg);
-        plannedStderr := plannedStderr + (err);
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-        return;
-      }
-    } else if cmd.touchAtime && !cmd.touchMtime {
-      selection := Schema.TimeAccess;
-    } else if cmd.touchMtime && !cmd.touchAtime {
-      selection := Schema.TimeModify;
-    }
-    assert Spec.RequestedSelection(cmd, selection);
-
-    var source := Schema.TimeSourceCurrent;
-    if cmd.hasTimestamp {
-      var nowSec := io.Now();
-      var parseTimestampResult := io.ParseTimestamp(cmd.timestampArg, nowSec, 0);
-      var timestampOk := parseTimestampResult.Ok?;
-      var timestampSec := IOContract.ParsedResultValue(parseTimestampResult).sec;
-      var timestampNsec := IOContract.ParsedResultValue(parseTimestampResult).nsec;
-      assert IOContract.ParseTimestampContractFields(preParses, cmd.timestampArg, preNow, 0,
-                                                     timestampOk, timestampSec, timestampNsec) by {
-        hide *; reveal IOContract.ParseTimestampSpec();
-      }
-      if !timestampOk {
-        var err := GetInvalidDateMessage(cmd.timestampArg);
-        plannedStderr := plannedStderr + (err);
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-        return;
-      }
-      if Spec.SourceConflict(cmd) {
-        assert IOContract.TrustedTimeParseResultFields(preParses,
-                                                       BenchWorld.TimestampParseRequest(cmd.timestampArg, preNow, 0)).ok by {
-          hide *; reveal IOContract.ParseTimestampContractFields();
-        }
-        plannedStderr := plannedStderr + (Spec.SourceConflictMessageSpec());
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by {
-          hide *; reveal PreparedSummary(), Schema.Command();
-        }
-        return;
-      }
-      source := Schema.TimeSourceFixed(timestampSec, timestampNsec, timestampSec, timestampNsec);
-      assert Spec.RequestedSourceFields(
-          preFilesystemObservations, cmd, preFs, preNow, preParses, source
-        );
-    } else if cmd.hasDate {
-      var dateOk, dateSource, dateError := ResolveDateSource(cmd, selection, io);
-      if !dateOk {
-        plannedStderr := plannedStderr + (dateError);
-        exit := 1;
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by {
-          hide *; reveal PreparedSummary(), Schema.Command();
-        }
-        return;
-      }
-      source := dateSource;
-    } else if cmd.hasReference {
-      var getFileTimesResult2 := io.GetFileTimes(cmd.referenceArg, cmd.followSymlink);
-      var refOk := getFileTimesResult2.Ok?;
-      var refAtimeSec := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeSec;
-      var refAtimeNsec := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeNsec;
-      var refMtimeSec := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeSec;
-      var refMtimeNsec := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeNsec;
-      var refIsDir := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isDir;
-      var refIsSymlink := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isSymlink;
-      var refDevice := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).device;
-      var refInode := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).inode;
-      var refLinkCount := IOContract.ResultValue(getFileTimesResult2, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).linkCount;
-      var refErr := IOContract.ResultErrno(getFileTimesResult2);
-      if !refOk {
-        var err := GetReferenceErrorMessage(cmd.referenceArg, refErr, io);
-        plannedStderr := plannedStderr + (err);
-        exit := 1;
-        assert IOContract.TrustedFilesystemQueryContractFields(
-            preFilesystemObservations, preFs,
-            cmd.referenceArg, cmd.followSymlink, false,
-            refAtimeSec, refAtimeNsec, refMtimeSec, refMtimeNsec,
-            refIsDir, refIsSymlink, refDevice, refInode, refLinkCount, refErr
-          );
-        assert var observed := preFilesystemObservations(BenchWorld.FilesystemQuery(preFs, cmd.referenceArg, cmd.followSymlink));
-               observed.postFs == preFs && !observed.ok && observed.err == refErr by {
-          hide *; reveal IOContract.TrustedFilesystemQueryContractFields();
-        }
-        assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-        return;
-      }
-      assert IOContract.TrustedFilesystemQueryContractFields(
-          preFilesystemObservations, preFs,
-          cmd.referenceArg, cmd.followSymlink, true,
-          refAtimeSec, refAtimeNsec, refMtimeSec, refMtimeNsec,
-          refIsDir, refIsSymlink, refDevice, refInode, refLinkCount, refErr
-        );
-      source := Schema.TimeSourceFixed(refAtimeSec, refAtimeNsec, refMtimeSec, refMtimeNsec);
-      assert Spec.SuccessfulReferenceSourceFields(
-          preFilesystemObservations, preFs, cmd.referenceArg,
-          cmd.followSymlink, source
-        ) by {
-        reveal Spec.SuccessfulReferenceSourceFields();
-      }
-      assert Spec.RequestedSourceFields(
-          preFilesystemObservations, cmd, preFs, preNow, preParses, source
-        );
-    }
-    assert Spec.RequestedSourceFields(
-        preFilesystemObservations, cmd, preFs, preNow, preParses, source
-      );
-
-    if |cmd.files| == 0 {
-      var err := GetMissingOperandMessage();
-      plannedStderr := plannedStderr + (err);
-      exit := 1;
-      assert ResolvedRunSummaryFields(cmd, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by {
-        hide *; reveal ResolvedRunSummaryFields();
-        assert Spec.RequestedSelection(cmd, selection);
-        assert Spec.RequestedSourceFields(
-            preFilesystemObservations, cmd, preFs, preNow, preParses, source
-          );
-      }
-      assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-      return;
-    }
-
-    assert plannedStdout == [] by { hide *; }
-    assert preStdout == emissionBeforeOut by { hide *; }
-    var hadError, errOut := RunFiles(cmd.files, cmd.noCreate, cmd.followSymlink, selection, source, io);
-    plannedStderr := plannedStderr + (errOut);
-    exit := if hadError then 1 else 0;
-    assert (emissionBeforeErr + plannedStderr) == preStderr + errOut by { hide *; }
-    assert RunFilesSummaryFields(io.trustedNativeFailures(),
-                                 preFilesystemObservations, cmd.files, cmd.noCreate,
-                                 cmd.followSymlink, selection, source,
-                                 preFs, preNow, preStdout, old(io.stdoutTimestamp()),
-                                 io.fs(), (emissionBeforeOut + plannedStdout), io.stdoutTimestamp(), hadError, errOut
-      ) by { hide *; }
-    assert ResolvedRunSummaryFields(cmd, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by {
-      hide *; reveal ResolvedRunSummaryFields();
-      assert Spec.RequestedSelection(cmd, selection);
-      assert Spec.RequestedSourceFields(
-          preFilesystemObservations, cmd, preFs, preNow, preParses, source
-        );
-    }
-    assert PreparedSummary(raw, io, exit, emissionBeforeOut + plannedStdout, emissionBeforeErr + plannedStderr) by { hide *; reveal PreparedSummary(), Schema.Command(); }
-  }
-
-
-  method Flush(output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-               normalExit: int, io: BenchIO.IO) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit)
-  {
-    var committed: nat := 0;
-    var outErr := 0;
-    if |output| != 0 {
-      var result := io.WriteStdout(output);
-      committed := StreamContract.WriteResultCommitted(result);
-      outErr := StreamContract.ResultErrno(result);
-    }
-    var finalDiagnostics := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostics := diagnostics + Spec.WriteErrorText(reason);
-    }
-    assert finalDiagnostics == diagnostics + (if outErr == 0 then []
-                                              else Spec.WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errCommitted: nat := 0;
-    var errErr := 0;
-    if |finalDiagnostics| != 0 {
-      var result := io.WriteStderr(finalDiagnostics);
-      errCommitted := StreamContract.WriteResultCommitted(result);
-      errErr := StreamContract.ResultErrno(result);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            finalDiagnostics, errCommitted, errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-    assert Spec.EmissionOutcomeFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                      io.trustedStreams(), output, diagnostics, normalExit, exit, committed, outErr, errCommitted, errErr);
-  }
-
-  method RunCore(raw: Schema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.stdoutTimestampRegion
-    ensures CoreSummary(raw, io, exit)
-  {
-    var normalExit, output, diagnostics := Prepare(raw, io);
-    exit := Flush(output, diagnostics, normalExit, io);
-  }
-
-  method SetPathTimes(
-    path: BenchWorld.Path,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    io: BenchIO.IO
-  ) returns (ok: bool, err: int)
-    modifies io.fsRegion
-    ensures SetPathTimesSummaryFields(
-              old(io.trustedFilesystem()), path, followSymlink, selection, source,
-              old(io.fs()), old(io.now()), io.fs(), ok, err
-            )
-  {
-    ok := false;
-    err := 0;
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeBoth {
-      var setFileTimesNowResult := io.SetFileTimesNow(path, followSymlink);
-      ok := setFileTimesNowResult.Ok?;
-      err := IOContract.ResultErrno(setFileTimesNowResult);
-      return;
-    }
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeAccess {
-      var setFileAccessTimeNowResult := io.SetFileAccessTimeNow(path, followSymlink);
-      ok := setFileAccessTimeNowResult.Ok?;
-      err := IOContract.ResultErrno(setFileAccessTimeNowResult);
-      return;
-    }
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeModify {
-      var setFileModificationTimeNowResult := io.SetFileModificationTimeNow(path, followSymlink);
-      ok := setFileModificationTimeNowResult.Ok?;
-      err := IOContract.ResultErrno(setFileModificationTimeNowResult);
-      return;
-    }
-
-    var atimeSec := 0;
-    var atimeNsec := 0;
-    var mtimeSec := 0;
-    var mtimeNsec := 0;
-
-    match source
-    case TimeSourceCurrent =>
-      var nowSec := io.Now();
-      atimeSec := nowSec;
-      mtimeSec := nowSec;
-    case TimeSourceFixed(sourceAtimeSec, sourceAtimeNsec, sourceMtimeSec, sourceMtimeNsec) =>
-      atimeSec := sourceAtimeSec;
-      atimeNsec := sourceAtimeNsec;
-      mtimeSec := sourceMtimeSec;
-      mtimeNsec := sourceMtimeNsec;
-
-      if selection != Schema.TimeBoth {
-        var getFileTimesResult3 := io.GetFileTimes(path, followSymlink);
-        var getOk := getFileTimesResult3.Ok?;
-        var oldAtimeSec := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeSec;
-        var oldAtimeNsec := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).atimeNsec;
-        var oldMtimeSec := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeSec;
-        var oldMtimeNsec := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).mtimeNsec;
-        var isDir := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isDir;
-        var isSymlink := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).isSymlink;
-        var device := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).device;
-        var inode := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).inode;
-        var linkCount := IOContract.ResultValue(getFileTimesResult3, BenchWorld.FileTimeStatus(0, 0, 0, 0, false, false, 0, 0, 0)).linkCount;
-        var getErr := IOContract.ResultErrno(getFileTimesResult3);
-        if !getOk {
-          ok := false;
-          err := getErr;
-          return;
-        }
-        if selection == Schema.TimeAccess {
-          mtimeSec := oldMtimeSec;
-          mtimeNsec := oldMtimeNsec;
-        } else {
-          atimeSec := oldAtimeSec;
-          atimeNsec := oldAtimeNsec;
-        }
-      }
-
-      var setFileTimesResult := io.SetFileTimes(
-        path, followSymlink, atimeSec, atimeNsec, mtimeSec, mtimeNsec
-      );
-      ok := setFileTimesResult.Ok?;
-      err := IOContract.ResultErrno(setFileTimesResult);
-  }
-
-  method SetStdoutTimesSelected(
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    io: BenchIO.IO
-  ) returns (ok: bool, err: int)
-    modifies io.stdoutTimestampRegion
-    ensures SetStdoutTimesSummaryFields(io.trustedNativeFailures(),
-                                        selection, source, old(io.now()),
-                                        old(io.stdoutTimestamp()), io.stdoutTimestamp(), ok, err
-            )
-  {
-    ok := false;
-    err := 0;
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeBoth {
-      var result := io.SetStdoutTimesNow();
-      ok := result.Ok?;
-      err := IOContract.ResultErrno(result);
-      return;
-    }
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeAccess {
-      var result := io.SetStdoutAccessTimeNow();
-      ok := result.Ok?;
-      err := IOContract.ResultErrno(result);
-      return;
-    }
-    if source == Schema.TimeSourceCurrent && selection == Schema.TimeModify {
-      var result := io.SetStdoutModificationTimeNow();
-      ok := result.Ok?;
-      err := IOContract.ResultErrno(result);
-      return;
-    }
-
-    var atimeSec := 0;
-    var atimeNsec := 0;
-    var mtimeSec := 0;
-    var mtimeNsec := 0;
-    match source
-    case TimeSourceCurrent =>
-      var nowSec := io.Now();
-      atimeSec := nowSec;
-      mtimeSec := nowSec;
-    case TimeSourceFixed(sourceAtimeSec, sourceAtimeNsec, sourceMtimeSec, sourceMtimeNsec) =>
-      atimeSec := sourceAtimeSec;
-      atimeNsec := sourceAtimeNsec;
-      mtimeSec := sourceMtimeSec;
-      mtimeNsec := sourceMtimeNsec;
-      var setStdoutTimesResult := io.SetStdoutTimes(
-        if selection == Schema.TimeModify then BenchWorld.Keep else BenchWorld.Exact(atimeSec, atimeNsec),
-        if selection == Schema.TimeAccess then BenchWorld.Keep else BenchWorld.Exact(mtimeSec, mtimeNsec)
-      );
-      ok := setStdoutTimesResult.Ok?;
-      err := IOContract.ResultErrno(setStdoutTimesResult);
-  }
-
-  method {:isolate_assertions} RunOne(
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    io: BenchIO.IO
-  ) returns (stepError: bool, stepOut: BenchWorld.Bytes)
-    modifies io.fsRegion, io.stdoutTimestampRegion
-    ensures RunStepSummaryFields(io.trustedNativeFailures(),
-                                 old(io.trustedFilesystem()), path, noCreate, followSymlink, selection, source,
-                                 old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                                 io.fs(), io.stdout(), io.stdoutTimestamp(), stepError, stepOut)
-  {
-    stepError := false;
-    stepOut := [];
-
-    if path == "-" {
-      var okStdout, stdoutErr := SetStdoutTimesSelected(selection, source, io);
-      stepError := !okStdout;
-      if stepError {
-        stepOut := GetStdoutErrorMessage(stdoutErr, io);
-      }
-    } else {
-      var pathExistsResult := io.PathExists(path, followSymlink);
-      var found := pathExistsResult.Ok?;
-      var existsErr := IOContract.ResultErrno(pathExistsResult);
-      assert IOContract.TrustedPathExistsContractFields(io.trustedFilesystem(), old(io.fs()),
-                                                        path, followSymlink, found, existsErr) by { hide *; reveal IOContract.PathExistsSpec(); }
-      if found {
-        var okSet, setErr := SetPathTimes(path, followSymlink, selection, source, io);
-        stepError := !okSet;
-        if stepError {
-          stepOut := GetTouchErrorMessage(path, setErr, io);
-        }
-      } else if noCreate {
-        if existsErr == Errno.ENOENT {
-          stepError := false;
-        } else {
-          stepError := true;
-          stepOut := GetTouchErrorMessage(path, existsErr, io);
-        }
-      } else if !followSymlink {
-        stepError := true;
-        stepOut := GetSetTimesErrorMessage(path, existsErr, io);
-      } else {
-        var createFileResult := io.CreateFile(path);
-        var okCreate := createFileResult.Ok?;
-        var createErr := IOContract.ResultErrno(createFileResult);
-        ghost var createdFs := io.fs();
-        assert IOContract.TrustedCreateFileContractFields(io.trustedFilesystem(), old(io.fs()),
-                                                          old(io.now()), path, okCreate, createErr, createdFs) by { hide *; reveal IOContract.CreateFileSpec(); }
-        if okCreate {
-          if source == Schema.TimeSourceCurrent && selection == Schema.TimeBoth {
-            stepError := false;
-          } else {
-            var okSet, setErr := SetPathTimes(path, followSymlink, selection, source, io);
-            stepError := !okSet;
-            if stepError {
-              stepOut := GetTouchErrorMessage(path, setErr, io);
-            }
-          }
-        } else {
-          stepError := true;
-          stepOut := GetTouchErrorMessage(path, createErr, io);
-        }
-      }
-    }
-    assert RunStepSummaryFields(io.trustedNativeFailures(), old(io.trustedFilesystem()),
-                                path, noCreate, followSymlink, selection, source,
-                                old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                                io.fs(), io.stdout(), io.stdoutTimestamp(), stepError, stepOut) by {
-      hide *; reveal RunStepSummaryFields();
-    }
-
-  }
-
-  method {:isolate_assertions} RunFiles(
-    files: seq<BenchWorld.Path>,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    io: BenchIO.IO
-  )
-    returns (hadError: bool, errOut: BenchWorld.Bytes)
-    modifies io.fsRegion, io.stdoutTimestampRegion
-    ensures RunFilesSummaryFields(io.trustedNativeFailures(),
-                                  old(io.trustedFilesystem()), files, noCreate,
-                                  followSymlink, selection, source,
-                                  old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                                  io.fs(), io.stdout(), io.stdoutTimestamp(), hadError, errOut
-            )
-  {
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    ghost var preStdout := io.stdout();
-    ghost var preStdoutTarget := io.stdoutTimestamp();
-    ghost var preFilesystemObservations := io.trustedFilesystem();
-    hadError := false;
-    errOut := [];
-    var i := 0;
-    RunFilesSummaryFieldsEmpty(io.trustedNativeFailures(),
-                               preFilesystemObservations, noCreate, followSymlink, selection, source,
-                               preFs, preNow, preStdout, preStdoutTarget
-    );
-    while i < |files|
-      invariant 0 <= i <= |files|
-      invariant RunFilesSummaryFields(io.trustedNativeFailures(),
-                                      preFilesystemObservations, files[..i], noCreate,
-                                      followSymlink, selection, source,
-                                      preFs, preNow, preStdout, preStdoutTarget,
-                                      io.fs(), io.stdout(), io.stdoutTimestamp(), hadError, errOut
-                )
-      decreases |files| - i
+    asksAccess, asksModification, stamp, time := false, false, None, Instant(0, 0);
+    for i := 0 to |checks|
+      invariant forall j: nat | j < i :: Accepted(calls, checks[j])
+      invariant asksAccess == Named(checks[..i], AccessTime)
+      invariant asksModification == Named(checks[..i], ModificationTime)
+      invariant stamp == LastStamp(checks[..i])
+      invariant stamp.Some? ==>
+          time == Instant(StampReading(calls, stamp.value).sec, StampReading(calls, stamp.value).nsec)
     {
-      var prefixError := hadError;
-      var prefixOut := errOut;
-      ghost var stepFs := io.fs();
-      ghost var stepStdout := io.stdout();
-      ghost var stepStdoutTarget := io.stdoutTimestamp();
-      var path := files[i];
-      var stepError, stepOut := RunOne(path, noCreate, followSymlink, selection, source, io);
-
-      hadError := prefixError || stepError;
-      errOut := prefixOut + stepOut;
-      assert RunStepSummaryFields(io.trustedNativeFailures(),
-                                  preFilesystemObservations, path, noCreate, followSymlink, selection, source,
-                                  stepFs, preNow, stepStdout, stepStdoutTarget,
-                                  io.fs(), io.stdout(), io.stdoutTimestamp(), stepError, stepOut
-        );
-      RunFilesSummaryFieldsAppend(io.trustedNativeFailures(),
-                                  preFilesystemObservations, files[..i], path,
-                                  noCreate, followSymlink, selection, source,
-                                  preFs, preNow, preStdout, preStdoutTarget,
-                                  stepFs, stepStdout, stepStdoutTarget,
-                                  io.fs(), io.stdout(), io.stdoutTimestamp(),
-                                  prefixError, stepError, prefixOut, stepOut
-      );
-      assert files[..i] + [path] == files[..i + 1] by { hide *; }
-      i := i + 1;
+      assert checks[..i + 1] == checks[..i] + [checks[i]];
+      assert checks[..i + 1][..i] == checks[..i];
+      match checks[i] {
+        case Stamp(text) =>
+          var parsed := io.ParseTimestamp(text, start, 0);
+          if parsed.Err? {
+            refused := i;
+            return;
+          }
+          stamp, time := Some(text), Instant(parsed.v.sec, parsed.v.nsec);
+        case TimeWord(word) =>
+          match CliText.MatchWord(word, TimeWords) {
+            case WordMatched(selection) =>
+              if selection == AccessTime {
+                asksAccess := true;
+              } else {
+                asksModification := true;
+              }
+            case _ =>
+              refused := i;
+              return;
+          }
+      }
     }
-    assert i == |files|;
-    assert files[..i] == files;
+    assert checks[..|checks|] == checks;
+    refused := |checks|;
+  }
+
+  method ReadDate(text: string, referenceSec: int, referenceNsec: int, io: BenchIO.IO, ghost calls: Calls)
+    returns (ok: bool, instant: Instant)
+    requires calls.parses == io.trustedTimeParses()
+    ensures ok == DateReading(calls, text, referenceSec, referenceNsec).ok
+    ensures ok ==> instant == Instant(DateReading(calls, text, referenceSec, referenceNsec).sec,
+                                      DateReading(calls, text, referenceSec, referenceNsec).nsec)
+  {
+    var parsed := io.ParseDate(text, referenceSec, referenceNsec);
+    ok := parsed.Ok?;
+    instant := if parsed.Ok? then Instant(parsed.v.sec, parsed.v.nsec) else Instant(0, 0);
+  }
+
+  method ReadTimes(path: string, follow: bool, io: BenchIO.IO, ghost calls: Calls)
+    returns (status: IOResult<FileTimeStatus>)
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    modifies io.statusObservationsRegion
+    ensures C.FileTimesResultFields(calls.statusTimes, calls.failures, io.fs(), path, follow, status)
+  {
+    ghost var cursor := io.statusCursor();
+    status := io.GetFileTimes(path, follow);
+    assert status == C.ObservedFileTimesResultFields(
+                       calls.statusTimes, calls.failures, cursor, io.fs(), path, follow);
+  }
+
+  method ReferenceSource(
+    raw: TouchCmdRaw, changesAccess: bool, changesModification: bool, io: BenchIO.IO, ghost calls: Calls)
+    returns (source: Source)
+    requires raw.reference.Some?
+    requires changesAccess == ChangesAccess(raw) && changesModification == ChangesModification(raw)
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    requires calls.parses == io.trustedTimeParses()
+    modifies io.statusObservationsRegion
+    ensures FromReference(raw, calls, io.fs(), source)
+  {
+    var path := raw.reference.value;
+    var follow := !raw.noDereference;
+    var status := ReadTimes(path, follow, io, calls);
+    if status.Err? {
+      var quoted := io.QuoteafPath(path);
+      var reason := io.GetCLocaleErrnoText(C.ResultErrno(status));
+      source := Failed(FailureText("failed to get attributes of", quoted, reason));
+      return;
+    }
+    var file := status.v;
+    var access := Instant(file.atimeSec, file.atimeNsec);
+    var modification := Instant(file.mtimeSec, file.mtimeNsec);
+    if raw.date.None? {
+      source := Found(GivenTimes(access, modification));
+      return;
+    }
+    var accessOk, newAccess := ReadDate(raw.date.value, access.sec, access.nsec, io, calls);
+    var modificationOk, newModification := ReadDate(raw.date.value, modification.sec, modification.nsec, io, calls);
+    if (changesAccess && !accessOk) || (changesModification && !modificationOk) {
+      source := Failed(InvalidDateText(raw.date.value));
+    } else {
+      source := Found(GivenTimes(if changesAccess then newAccess else access,
+                                 if changesModification then newModification else modification));
+    }
+  }
+
+  method DateSource(
+    raw: TouchCmdRaw, changesAccess: bool, changesModification: bool, start: int, io: BenchIO.IO,
+    ghost calls: Calls)
+    returns (source: Source)
+    requires raw.date.Some?
+    requires changesAccess == ChangesAccess(raw) && changesModification == ChangesModification(raw)
+    requires calls.parses == io.trustedTimeParses() && calls.start == start
+    ensures FromDate(raw, calls, source)
+  {
+    var text := raw.date.value;
+    var ok, instant := ReadDate(text, start, 0, io, calls);
+    if !ok {
+      return Failed(InvalidDateText(text));
+    }
+    if !(changesAccess && changesModification && instant == Instant(start, 0)) {
+      return Found(GivenTimes(instant, instant));
+    }
+    var other := if start % 2 == 0 then start + 1 else start - 1;
+    var secondOk, second := ReadDate(text, other, 0, io, calls);
+    if !secondOk {
+      return Failed(InvalidDateText(text));
+    }
+    return Found(if second == Instant(other, 0) then CurrentTime else GivenTimes(instant, instant));
+  }
+
+  method FindSource(
+    raw: TouchCmdRaw, changesAccess: bool, changesModification: bool, stamp: OptionalString, time: Instant,
+    start: int, io: BenchIO.IO, ghost calls: Calls)
+    returns (source: Source)
+    requires changesAccess == ChangesAccess(raw) && changesModification == ChangesModification(raw)
+    requires stamp == LastStamp(raw.checks)
+    requires stamp.Some? ==>
+               time == Instant(StampReading(calls, stamp.value).sec, StampReading(calls, stamp.value).nsec)
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    requires calls.parses == io.trustedTimeParses() && calls.start == start
+    modifies io.statusObservationsRegion
+    ensures SourceOf(raw, calls, io.fs(), source)
+  {
+    if stamp.Some? && (raw.reference.Some? || raw.date.Some?) {
+      source := Failed(UsageText("cannot specify times from more than one source"));
+    } else if stamp.Some? {
+      source := Found(GivenTimes(time, time));
+    } else if raw.reference.Some? {
+      source := ReferenceSource(raw, changesAccess, changesModification, io, calls);
+    } else if raw.date.Some? {
+      source := DateSource(raw, changesAccess, changesModification, start, io, calls);
+    } else {
+      source := Found(CurrentTime);
+    }
+  }
+
+  // ObsoleteVersion, read with loops.
+  method ScanVersion(value: string) returns (obsolete: bool)
+    ensures obsolete == ObsoleteVersion(value)
+  {
+    var start := 0;
+    while start < |value| && (value[start] == ' ' || '\t' <= value[start] <= '\r')
+      invariant start <= |value| && SkipSpaces(value[start..]) == SkipSpaces(value)
+    {
+      assert value[start..][1..] == value[start + 1..];
+      start := start + 1;
+    }
+    var number := value[start..];
+    assert number == SkipSpaces(value);
+    var negative := number != "" && number[0] == '-';
+    var digits := if negative || (number != "" && number[0] == '+') then number[1..] else number;
+    if digits == "" {
+      return false;
+    }
+    var total: nat := 0;
+    for i := 0 to |digits|
+      invariant IsDigits(digits[..i]) && total == DecimalValue(digits[..i])
+    {
+      if !('0' <= digits[i] <= '9') {
+        assert digits[i] in digits;
+        return false;
+      }
+      assert digits[..i + 1][..i] == digits[..i];
+      total := total * 10 + (digits[i] as int - '0' as int);
+    }
+    assert digits[..|digits|] == digits;
+    obsolete := negative || total < 200112;
+  }
+
+  method ObsoleteForm(files: seq<string>, io: BenchIO.IO, ghost calls: Calls) returns (obsolete: bool)
+    requires calls.env == io.env()
+    ensures obsolete == ObsoleteOperand(calls.env, files)
+  {
+    if |files| < 2 {
+      return false;
+    }
+    var setting := io.GetEnv("_POSIX2_VERSION");
+    reveal C.GetEnvSpec(), C.GetEnvContractFields();
+    if setting.Err? {
+      return false;
+    }
+    obsolete := ScanVersion(setting.v);
+    obsolete := obsolete && ObsoleteTimeShape(files[0]);
+  }
+
+  // The updates that the system calls of touch can express.
+  predicate Settable(updates: Updates)
+  {
+    var access := updates.access;
+    var modification := updates.modification;
+    (access.Current? && !modification.Exact?) || (access.Exact? && !modification.Current?) ||
+    (access.Keep? && !modification.Keep?)
+  }
+
+  method OpenFile(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (openErr: int)
+    requires calls.files == io.trustedFilesystem() && calls.clock == io.now()
+    modifies io.fsRegion
+    ensures Opened(job, path, calls, old(io.fs()), io.fs(), openErr)
+  {
+    if job.noCreate || job.noDereference {
+      return 0;
+    }
+    ghost var fs := io.fs();
+    var result := io.CreateFile(path);
+    openErr := C.ResultErrno(result);
+    assert C.CreateFileSpec(fs, calls.clock, calls.files, io.fs(), path, result.Ok?, openErr);
+  }
+
+  method SetPathTimes(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (ok: bool, err: int)
+    requires Settable(job.updates)
+    requires calls.files == io.trustedFilesystem() && calls.clock == io.now()
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures PathTimesSet(job, path, calls, old(io.fs()), io.fs(), ok, err)
+  {
+    var access := job.updates.access;
+    var modification := job.updates.modification;
+    var follow := !job.noDereference;
+    if (access.Exact? && modification.Keep?) || (access.Keep? && modification.Exact?) {
+      var status := ReadTimes(path, follow, io, calls);
+      if status.Err? {
+        ok, err := false, C.ResultErrno(status);
+        return;
+      }
+      var file := status.v;
+      var atime := if access.Keep? then Exact(file.atimeSec, file.atimeNsec) else access;
+      var mtime := if modification.Keep? then Exact(file.mtimeSec, file.mtimeNsec) else modification;
+      var result := io.SetFileTimes(path, follow, atime.sec, atime.nsec, mtime.sec, mtime.nsec);
+      ok, err := result.Ok?, C.ResultErrno(result);
+      reveal C.SetFileTimesSpec();
+    } else if access.Exact? {
+      var result := io.SetFileTimes(path, follow, access.sec, access.nsec, modification.sec, modification.nsec);
+      ok, err := result.Ok?, C.ResultErrno(result);
+      reveal C.SetFileTimesSpec();
+    } else if access.Keep? {
+      var result := io.SetFileModificationTimeNow(path, follow);
+      ok, err := result.Ok?, C.ResultErrno(result);
+      reveal C.SetFileModificationTimeNowSpec();
+    } else if modification.Keep? {
+      var result := io.SetFileAccessTimeNow(path, follow);
+      ok, err := result.Ok?, C.ResultErrno(result);
+      reveal C.SetFileAccessTimeNowSpec();
+    } else {
+      var result := io.SetFileTimesNow(path, follow);
+      ok, err := result.Ok?, C.ResultErrno(result);
+      reveal C.SetFileTimesNowSpec();
+    }
+  }
+
+  method TouchPath(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
+    requires Settable(job.updates)
+    requires calls.files == io.trustedFilesystem() && calls.clock == io.now()
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures PathDone(job, path, calls, old(io.fs()), io.fs(), diagnostic)
+  {
+    hide *;
+    reveal PathDone();
+    ghost var fs := io.fs();
+    var openErr := OpenFile(job, path, io, calls);
+    ghost var afterOpen := io.fs();
+    var ok, err := SetPathTimes(job, path, io, calls);
+    diagnostic := [];
+    if !ok {
+      var explains := openErr != 0 && openErr != Errnos.EISDIR;
+      if openErr == Errnos.EINVAL || openErr == Errnos.EEXIST {
+        var directory := io.IsDirectory(path, true);
+        explains := !(directory.Ok? && C.ResultValue(directory, false));
+        reveal C.ResultValue();
+      }
+      assert OpenExplains(calls, io.fs(), path, openErr, explains) by {
+        reveal OpenExplains();
+      }
+      var quoted := io.QuoteafPath(path);
+      if explains {
+        var reason := io.GetCLocaleErrnoText(openErr);
+        diagnostic := FailureText("cannot touch", quoted, reason);
+      } else if !(job.noCreate && err == Errnos.ENOENT) {
+        var reason := io.GetCLocaleErrnoText(err);
+        diagnostic := FailureText("setting times of", quoted, reason);
+      }
+    }
+    assert Opened(job, path, calls, fs, afterOpen, openErr);
+    assert PathTimesSet(job, path, calls, afterOpen, io.fs(), ok, err);
+  }
+
+  method TouchStdout(job: Job, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
+    requires calls.failures == io.trustedNativeFailures() && calls.clock == io.now()
+    modifies io.stdoutTimestampRegion
+    ensures StdoutDone(job, calls, old(io.stdoutTimestamp()), io.stdoutTimestamp(), diagnostic)
+  {
+    hide *;
+    reveal StdoutDone();
+    ghost var times := io.stdoutTimestamp();
+    var result := io.SetStdoutTimes(job.updates.access, job.updates.modification);
+    var ok, err := result.Ok?, C.ResultErrno(result);
+    diagnostic := [];
+    if !(ok || (job.noCreate && (err == Errnos.EBADF || err == Errnos.ENOENT))) {
+      var quoted := io.QuoteafPath("-");
+      var reason := io.GetCLocaleErrnoText(err);
+      diagnostic := FailureText("setting times of", quoted, reason);
+    }
+    assert C.SetStdoutTimesSpec(
+        calls.clock, times, calls.failures, io.stdoutTimestamp(), job.updates.access, job.updates.modification,
+        ok, err);
+  }
+
+  method TouchFiles(job: Job, files: seq<string>, io: BenchIO.IO, ghost calls: Calls)
+    returns (report: Report, ghost diagnostics: seq<Bytes>)
+    requires Settable(job.updates)
+    requires calls.files == io.trustedFilesystem() && calls.clock == io.now()
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion, io.statusObservationsRegion, io.stdoutTimestampRegion
+    ensures FilesDone(job, files, calls, old(State(io.fs(), io.stdoutTimestamp())),
+                      State(io.fs(), io.stdoutTimestamp()), diagnostics)
+    ensures report == FilesReport(diagnostics)
+  {
+    hide *;
+    var parts: seq<Part> := [];
+    var failed := false;
+    ghost var states := [State(io.fs(), io.stdoutTimestamp())];
+    diagnostics := [];
+    assert Proof.Chain(job, files[..0], calls, states, diagnostics) by {
+      reveal Proof.Chain();
+    }
+    for i := 0 to |files|
+      invariant |states| == i + 1 && states[0] == old(State(io.fs(), io.stdoutTimestamp()))
+      invariant states[i] == State(io.fs(), io.stdoutTimestamp())
+      invariant Proof.Chain(job, files[..i], calls, states, diagnostics)
+      invariant |diagnostics| == i && |parts| == i
+      invariant forall k: nat | k < i :: parts[k] == Diag(diagnostics[k])
+      invariant failed <==> exists k: nat | k < i :: diagnostics[k] != []
+    {
+      var diagnostic;
+      if files[i] == "-" {
+        diagnostic := TouchStdout(job, io, calls);
+      } else {
+        diagnostic := TouchPath(job, files[i], io, calls);
+      }
+      ghost var next := State(io.fs(), io.stdoutTimestamp());
+      assert FileDone(job, files[i], calls, states[i], next, diagnostic) by {
+        reveal FileDone();
+      }
+      Proof.ExtendChain(job, files[..i], calls, states, diagnostics, files[i], next, diagnostic);
+      assert files[..i] + [files[i]] == files[..i + 1];
+      ghost var earlier := diagnostics;
+      states := states + [next];
+      diagnostics := diagnostics + [diagnostic];
+      parts := parts + [Diag(diagnostic)];
+      assert diagnostics[i] == diagnostic;
+      assert forall k: nat | k < i :: diagnostics[k] == earlier[k];
+      failed := failed || diagnostic != [];
+    }
+    assert files[..|files|] == files;
+    Proof.ChainDone(job, files, calls, states, diagnostics);
+    report := Report(parts, if failed then 1 else 0);
+    assert report == FilesReport(diagnostics) by {
+      reveal FilesReport();
+    }
+  }
+
+  // The checks of the operands, then the FILEs.
+  method RunSource(raw: TouchCmdRaw, source: Source, io: BenchIO.IO, ghost calls: Calls) returns (report: Report)
+    requires calls.files == io.trustedFilesystem() && calls.clock == io.now() && calls.env == io.env()
+    requires calls.statusTimes == io.statusObservations() && calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion, io.statusObservationsRegion, io.stdoutTimestampRegion
+    ensures RunWith(raw, calls, source, old(State(io.fs(), io.stdoutTimestamp())),
+                    State(io.fs(), io.stdoutTimestamp()), report)
+  {
+    hide *;
+    reveal RunWith();
+    if source.Failed? {
+      return Rejected(source.diagnostic, 1);
+    }
+    var times := source.times;
+    if times.CurrentTime? {
+      var obsolete := ObsoleteForm(raw.files, io, calls);
+      if obsolete {
+        assert raw.files[0] != "" by {
+          reveal ObsoleteOperand(), ObsoleteTimeShape();
+        }
+        return Rejected(ObsoleteOperandText(raw.files[0]), 1);
+      }
+    }
+    if raw.files == [] {
+      return Rejected(UsageText("missing file operand"), 1);
+    }
+    var changesAccess := ChangesAccess(raw);
+    var changesModification := ChangesModification(raw);
+    var updates := Updates(
+      if !changesAccess then Keep
+      else if times.CurrentTime? then Current
+      else Exact(times.access.sec, times.access.nsec),
+      if !changesModification then Keep
+      else if times.CurrentTime? then Current
+      else Exact(times.modification.sec, times.modification.nsec));
+    assert updates == UpdatesOf(raw, times) && Settable(updates) by {
+      reveal UpdatesOf(), Settable(), ChangesAccess(), ChangesModification();
+    }
+    var job := Job(raw.noCreate, raw.noDereference, updates);
+    ghost var diagnostics;
+    report, diagnostics := TouchFiles(job, raw.files, io, calls);
+  }
+
+  method Prepare(raw: TouchCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide *;
+    reveal PreparedSpec();
+    ghost var started := io.now();
+    var start := io.Now();
+    reveal C.NowSpec();
+    ghost var calls := Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(),
+                             io.trustedTimeParses(), started, io.now(), io.env());
+    var refused, asksAccess, asksModification, stamp, time := ScanChecks(raw.checks, start, io, calls);
+    if refused < |raw.checks| {
+      return Rejected(RefusalText(raw.checks[refused]), 1);
+    }
+    match raw.ending {
+      case Help => return Printed(HelpText(), 0);
+      case Version => return Printed(VersionText(), 0);
+      case BadCommandLine(error) => return Rejected(CliText.ParseErrorText("touch", error), 1);
+      case Complete =>
+    }
+    var changesAccess := raw.access || asksAccess || !(raw.modification || asksModification);
+    var changesModification := raw.modification || asksModification || !(raw.access || asksAccess);
+    assert changesAccess == ChangesAccess(raw) && changesModification == ChangesModification(raw) by {
+      reveal ChangesAccess(), ChangesModification();
+    }
+    var source := FindSource(raw, changesAccess, changesModification, stamp, time, start, io, calls);
+    report := RunSource(raw, source, io, calls);
+    // The FILEs were handled at the time that the one clock read left.
+    assert calls.clock == io.now();
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
+    }
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(
+        old(io.stderr()), io.trustedStreams(), io.stderr(),
+        ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+        errCommitted, errErr);
+  }
+
+  method RunCore(raw: TouchCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion, io.stdoutRegion,
+             io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+  {
+    var prepared := Prepare(raw, io);
+    report := prepared;
+    exit := Print(prepared, io);
   }
 }

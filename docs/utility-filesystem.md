@@ -299,27 +299,21 @@ to the externally visible output and exit, accounting for stream failures too.
 
 ### Implementation
 
-[TouchCore.Prepare](../bench/utils/touch/Impl/TouchCore.dfy#L567) resolves which times
-to change and whether their source is now, an explicit timestamp/date, or a
-reference file. Date interpretation is delegated to the trusted parser.
-[RunOne](../bench/utils/touch/Impl/TouchCore.dfy#L955) treats `-` as the stdout timestamp
-target; other operands are checked, updated, or created according to the
-no-create and symlink policies. Selecting only one fixed timestamp preserves the
-other timestamp through an observation and a suitable update. Each operand's
-error is accumulated while later operands continue.
+[`ScanChecks`](../bench/utils/touch/Impl/TouchCore.dfy) judges the `-t` texts and `--time` words in order, as
+GNU does while it reads options. `FindSource` then takes the time source: `-t`, the reference file with or
+without `-d`, `-d`, or the clock. `ReadDate` asks the pinned gnulib parser. `RunSource` checks the operands
+and `TouchFiles` handles them in order. `TouchStdout` sets the times of standard output for `-`. `TouchPath`
+opens the file, creating it unless `-c` or `-h` is given, sets the times by name, and names the failure after
+the open if the open explains it and after the time call otherwise. A failure does not stop the run.
 
 ### Proof idea
 
-[TouchSpec.RunStepSpecFields](../bench/utils/touch/Spec/TouchSpec.dfy#L400) distinguishes
-stdout timestamps, existing paths, ignored missing paths, and create-then-update
-outcomes. Creation remains observable even if the later timestamp update fails.
-[RunFilesSpecFields](../bench/utils/touch/Spec/TouchSpec.dfy#L508) requires consecutive
-states containing the filesystem, stdout timestamp target, accumulated errors,
-and failure flag. [TouchProof.ExtendFileStates](../bench/utils/touch/Proof/TouchProof.dfy#L234)
-connects implementation steps to these witnesses, while the requested-source
-relations tie the selected times to reference observations or trusted parse
-results. The final proof combines the resolved batch relation and stream
-publication; it does not prove the native date parser or timestamp syscall.
+[`SourceOf`](../bench/utils/touch/Spec/TouchSpec.dfy) relates the options to the time source, with
+`DateReading` and `StampReading` as the parser's answers. `PathDone` states one file as the open, the time
+call and the diagnostic, `StdoutDone` states the standard output, and `FilesDone` chains the files through
+the file system and the times of standard output.
+[`ExtendChain`](../bench/utils/touch/Proof/TouchProof.dfy) adds one file to that chain as the loop goes on.
+The native date parser and the timestamp calls are trusted observations.
 
 ## truncate
 

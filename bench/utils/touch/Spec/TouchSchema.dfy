@@ -1,362 +1,71 @@
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
-include "../../../core/Utf8.dfy"
 
 module TouchSchema {
-  import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype TouchMode = ModeRun | ModeInvalidTime | ModeAmbiguousTime | ModeHelp | ModeVersion
+  // What GNU judges while it reads the options: the text of one -t or the word of one --time.
+  datatype Check = Stamp(text: string) | TimeWord(text: string)
 
+  // How reading the command line ended. BadCommandLine is an error of the option reader; a refused -t or --time
+  // that stands before it is still reported first.
+  datatype Ending = Complete | Help | Version | BadCommandLine(error: ParseError)
+
+  // `checks` holds the -t texts and --time words in the order in which they were read. `date` and `reference`
+  // belong to the last -d and -r.
   datatype TouchCmdRaw = TouchCmdRaw(
-    seenNoCreate: bool,
-    seenNoDereference: bool,
-    seenAtime: bool,
-    seenMtime: bool,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    hasDate: bool,
-    hasReference: bool,
-    hasTimestamp: bool,
-    dateArg: string,
-    referenceArg: string,
-    timestampArg: string,
-    timeArg: string,
-    timeTokenIndex: int,
-    timeErrorArg: string,
-    timeErrorTokenIndex: int,
-    timeErrorAmbiguous: bool,
-    operands: seq<string>
-  )
-
-  datatype TouchCmd = TouchCmd(
-    mode: TouchMode,
+    ending: Ending,
+    checks: seq<Check>,
     noCreate: bool,
-    followSymlink: bool,
-    touchAtime: bool,
-    touchMtime: bool,
-    hasDate: bool,
-    hasReference: bool,
-    hasTimestamp: bool,
-    dateArg: string,
-    referenceArg: string,
-    timestampArg: string,
-    timeArg: string,
+    noDereference: bool,
+    access: bool,
+    modification: bool,
+    date: OptionalString,
+    reference: OptionalString,
     files: seq<string>
   )
 
-  datatype TimeWord = TimeWordAccess | TimeWordModify | TimeWordInvalid | TimeWordAmbiguous
-  datatype TimeSelection = TimeBoth | TimeAccess | TimeModify
-  datatype TimeSource =
-    | TimeSourceCurrent
-    | TimeSourceFixed(atimeSec: int, atimeNsec: int, mtimeSec: int, mtimeNsec: int)
-
-  function HasPrefix(text: string, prefix: string): bool
+  method Schema() returns (schema: CliSchema)
   {
-    |prefix| <= |text| && text[..|prefix|] == prefix
+    schema := CliSchema([
+                          OptionDecl("touch.time", [], ["time"], ReqArg),
+                          OptionDecl("touch.no-create", ['c'], ["no-create"], NoArg),
+                          OptionDecl("touch.date", ['d'], ["date"], ReqArg),
+                          OptionDecl("touch.reference", ['r'], ["reference"], ReqArg),
+                          OptionDecl("touch.no-dereference", ['h'], ["no-dereference"], NoArg),
+                          OptionDecl("touch.access", ['a'], [], NoArg),
+                          OptionDecl("touch.ignored", ['f'], [], NoArg),
+                          OptionDecl("touch.modification", ['m'], [], NoArg),
+                          OptionDecl("touch.stamp", ['t'], [], ReqArg),
+                          OptionDecl("touch.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("touch.version", [], ["version"], NoArg, Exits)
+                        ]);
   }
 
-  function MatchesAccessTimeWord(value: string): bool
+  // The reader stops at the first --help or --version.
+  method Decode(parsed: ParsedArgs) returns (raw: TouchCmdRaw)
   {
-    value != "" &&
-    (HasPrefix("access", value) || HasPrefix("atime", value) || HasPrefix("use", value))
-  }
-
-  function MatchesModifyTimeWord(value: string): bool
-  {
-    value != "" &&
-    (HasPrefix("modify", value) || HasPrefix("mtime", value))
-  }
-
-  function ClassifyTimeWord(value: string): TimeWord
-  {
-    if MatchesAccessTimeWord(value) && !MatchesModifyTimeWord(value) then
-      TimeWordAccess
-    else if MatchesModifyTimeWord(value) && !MatchesAccessTimeWord(value) then
-      TimeWordModify
-    else if MatchesAccessTimeWord(value) || MatchesModifyTimeWord(value) || value == "" then
-      TimeWordAmbiguous
-    else
-      TimeWordInvalid
-  }
-
-  function RequestedMode(raw: TouchCmdRaw): TouchMode
-  {
-    if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-      ModeHelp
-    else if raw.seenVersion then
-      ModeVersion
-    else
-      ModeRun
-  }
-
-  function RequestedModeTokenIndex(raw: TouchCmdRaw): int
-  {
-    if RequestedMode(raw) == ModeHelp then
-      raw.helpTokenIndex
-    else if RequestedMode(raw) == ModeVersion then
-      raw.versionTokenIndex
-    else
-      -1
-  }
-
-  function TimeErrorTakesPrecedence(raw: TouchCmdRaw): bool
-  {
-    raw.timeErrorTokenIndex >= 0 &&
-    (RequestedModeTokenIndex(raw) == -1 || raw.timeErrorTokenIndex < RequestedModeTokenIndex(raw))
-  }
-
-  function Command(raw: TouchCmdRaw): TouchCmd
-  {
-    var mode :=
-      if TimeErrorTakesPrecedence(raw) then
-        if raw.timeErrorAmbiguous then ModeAmbiguousTime else ModeInvalidTime
-      else
-        RequestedMode(raw);
-    var timeArg :=
-      if TimeErrorTakesPrecedence(raw) then
-        raw.timeErrorArg
-      else
-        raw.timeArg;
-    TouchCmd(
-      mode,
-      raw.seenNoCreate,
-      !raw.seenNoDereference,
-      raw.seenAtime,
-      raw.seenMtime,
-      raw.hasDate,
-      raw.hasReference,
-      raw.hasTimestamp,
-      raw.dateArg,
-      raw.referenceArg,
-      raw.timestampArg,
-      timeArg,
-      raw.operands
-    )
-  }
-
-  method Schema() returns (s: CliTypes.CliSchema)
-  {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("touch.atime", ['a'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.no_create", ['c'], ["no-create"], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.date", ['d'], ["date"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("touch.ignored_f", ['f'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.no_dereference", ['h'], ["no-dereference"], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.mtime", ['m'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.reference", ['r'], ["reference"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("touch.timestamp", ['t'], [], CliTypes.ReqArg),
-        CliTypes.OptionDecl("touch.time", [], ["time"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("touch.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("touch.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
-    );
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: TouchCmdRaw)
-  {
-    var seenNoCreate := false;
-    var seenNoDereference := false;
-    var seenAtime := false;
-    var seenMtime := false;
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-    var hasDate := false;
-    var hasReference := false;
-    var hasTimestamp := false;
-    var dateArg := "";
-    var referenceArg := "";
-    var timestampArg := "";
-    var timeArg := "";
-    var timeTokenIndex := -1;
-    var timeErrorArg := "";
-    var timeErrorTokenIndex := -1;
-    var timeErrorAmbiguous := false;
-
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    raw := TouchCmdRaw(Complete, [], false, false, false, false, None, None, parsed.positionals);
+    for i := 0 to |parsed.options|
     {
-      var occ := p.options[i];
-      if occ.key == "touch.atime" {
-        seenAtime := true;
-      }
-      if occ.key == "touch.no_create" {
-        seenNoCreate := true;
-      }
-      if occ.key == "touch.date" {
-        match occ.value
-        case Some(value) =>
-          hasDate := true;
-          dateArg := value;
-        case None =>
-      }
-      if occ.key == "touch.no_dereference" {
-        seenNoDereference := true;
-      }
-      if occ.key == "touch.mtime" {
-        seenMtime := true;
-      }
-      if occ.key == "touch.reference" {
-        match occ.value
-        case Some(value) =>
-          hasReference := true;
-          referenceArg := value;
-        case None =>
-      }
-      if occ.key == "touch.timestamp" {
-        match occ.value
-        case Some(value) =>
-          hasTimestamp := true;
-          timestampArg := value;
-        case None =>
-      }
-      if occ.key == "touch.time" {
-        match occ.value
-        case Some(value) =>
-          var timeWord := ClassifyTimeWord(value);
-          if timeWord == TimeWordAccess || timeWord == TimeWordModify {
-            seenAtime := seenAtime || timeWord == TimeWordAccess;
-            seenMtime := seenMtime || timeWord == TimeWordModify;
-            if timeTokenIndex == -1 || occ.tokenIndex >= timeTokenIndex {
-              timeArg := value;
-              timeTokenIndex := occ.tokenIndex;
-            }
-          } else if timeErrorTokenIndex == -1 || occ.tokenIndex < timeErrorTokenIndex {
-            timeErrorArg := value;
-            timeErrorTokenIndex := occ.tokenIndex;
-            timeErrorAmbiguous := timeWord == TimeWordAmbiguous;
-          }
-        case None =>
-      }
-      if occ.key == "touch.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
+      var option := parsed.options[i];
+      match option.key
+      case "touch.help" => return raw.(ending := Help);
+      case "touch.version" => return raw.(ending := Version);
+      case "touch.no-create" => raw := raw.(noCreate := true);
+      case "touch.no-dereference" => raw := raw.(noDereference := true);
+      case "touch.access" => raw := raw.(access := true);
+      case "touch.modification" => raw := raw.(modification := true);
+      case "touch.date" => raw := raw.(date := option.value);
+      case "touch.reference" => raw := raw.(reference := option.value);
+      case "touch.stamp" =>
+        if option.value.Some? {
+          raw := raw.(checks := raw.checks + [Stamp(option.value.value)]);
         }
-      }
-      if occ.key == "touch.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
+      case "touch.time" =>
+        if option.value.Some? {
+          raw := raw.(checks := raw.checks + [TimeWord(option.value.value)]);
         }
-      }
-      i := i + 1;
+      case _ => // -f does nothing
     }
-
-    raw := TouchCmdRaw(
-      seenNoCreate,
-      seenNoDereference,
-      seenAtime,
-      seenMtime,
-      seenHelp,
-      seenVersion,
-      helpTokenIndex,
-      versionTokenIndex,
-      hasDate,
-      hasReference,
-      hasTimestamp,
-      dateArg,
-      referenceArg,
-      timestampArg,
-      timeArg,
-      timeTokenIndex,
-      timeErrorArg,
-      timeErrorTokenIndex,
-      timeErrorAmbiguous,
-      p.positionals
-    );
-  }
-
-  function IsMissingShortRequiredArgument(e: CliTypes.ParseError): bool
-  {
-    e.kind == CliTypes.MissingValue &&
-    |e.rawToken| > 1 &&
-    e.rawToken[0] == '-' &&
-    e.rawToken[1] != '-' &&
-    e.rawToken[|e.rawToken| - 1] in {'d', 'r', 't'}
-  }
-
-  function MissingLongRequiredOption(e: CliTypes.ParseError): string
-  {
-    if |e.rawToken| <= 2 then "" else
-    var option := e.rawToken[2..];
-    if HasPrefix("date", option) then
-      "date"
-    else if HasPrefix("reference", option) then
-      "reference"
-    else if HasPrefix("time", option) then
-      "time"
-    else
-      ""
-  }
-
-  function IsMissingLongRequiredArgument(e: CliTypes.ParseError): bool
-  {
-    e.kind == CliTypes.MissingValue &&
-    |e.rawToken| > 2 &&
-    e.rawToken[0] == '-' &&
-    e.rawToken[1] == '-' &&
-    MissingLongRequiredOption(e) != ""
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if IsMissingShortRequiredArgument(e) then
-      "touch: option requires an argument -- '" + [e.rawToken[|e.rawToken| - 1]] + "'\n" +
-      "Try 'touch --help' for more information.\n"
-    else if IsMissingLongRequiredArgument(e) then
-      "touch: option '--" + MissingLongRequiredOption(e) + "' requires an argument\n" +
-      "Try 'touch --help' for more information.\n"
-    else if e.kind == CliTypes.UnknownOption then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "touch: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'touch --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "touch: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'touch --help' for more information.\n"
-      else
-        "touch: invalid option\nTry 'touch --help' for more information.\n"
-    else if e.kind == CliTypes.Ambiguous then
-      "touch: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'touch --help' for more information.\n"
-    else
-      "touch: " +
-      (if e.kind == CliTypes.MissingValue
-       then (if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-'
-             then "missing option value"
-             else "missing short option value")
-       else if e.kind == CliTypes.UnexpectedValue
-         then "option does not take a value"
-         else "parse error") +
-      " at token '" + e.rawToken + "'\n"
-  }
-
-  method FormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-    ensures b == Utf8.Encode(ParseErrorText(e))
-  {
-    b := Utf8.Encode(ParseErrorText(e));
-  }
-
-  method PlanParseFailure(
-    e: CliTypes.ParseError,
-    argv: seq<string>
-  ) returns (plan: CliTypes.CliPlan<TouchCmdRaw>)
-    ensures plan == CliTypes.CliEarlyExit(1, [], Utf8.Encode(ParseErrorText(e)))
-  {
-    var msg := FormatParseError(e);
-    plan := CliTypes.CliEarlyExit(1, [], msg);
   }
 }

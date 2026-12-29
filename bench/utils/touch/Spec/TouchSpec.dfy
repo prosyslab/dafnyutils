@@ -1,966 +1,467 @@
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
 include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/StringEscaping.dfy"
 include "TouchSchema.dfy"
 
 module TouchSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
-  import Utf8 = Utf8Semantics
   import BenchIO
-  import CliTypes
-  import IOContract
-  import BenchWorld
-  import Schema = TouchSchema
-  import SE = StringEscaping
+  import C = IOContract
+  import CliText
+  import Errnos
+  import Quote = StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened CliTypes
+  import opened Emission
+  import opened TouchSchema
 
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
-    "Usage: touch [OPTION]... FILE...\n"
-    + "Update the access and modification times of each FILE to the current time.\n"
-    + "\n"
-    + "A FILE argument that does not exist is created empty, unless -c or -h\n"
-    + "is supplied.\n"
-    + "\n"
-    + "A FILE argument string of - is handled specially and causes touch to\n"
-    + "change the times of the file associated with standard output.\n"
-    + "\n"
-    + "Mandatory arguments to long options are mandatory for short options too.\n"
-    + "  -a\n"
-    + "         change only the access time\n"
-    + "  -c, --no-create\n"
-    + "         do not create any files\n"
-    + "  -d, --date=STRING\n"
-    + "         parse STRING and use it instead of current time\n"
-    + "  -f\n"
-    + "         (ignored)\n"
-    + "  -h, --no-dereference\n"
-    + "         affect each symbolic link instead of any referenced file;\n"
-    + "         useful only on systems that can change the timestamps of a symlink\n"
-    + "  -m\n"
-    + "         change only the modification time\n"
-    + "  -r, --reference=FILE\n"
-    + "         use this file's times instead of current time\n"
-    + "  -t [[CC]YY]MMDDhhmm[.ss]\n"
-    + "         use specified time instead of current time,\n"
-    + "         with a date-time format that differs from -d's\n"
-    + "      --time=WORD\n"
-    + "         specify which time to change:\n"
-    + "         access time (-a): 'access', 'atime', 'use';\n"
-    + "         modification time (-m): 'modify', 'mtime'\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/touch>\n"
-    + "or available locally via: info '(coreutils) touch invocation'\n"
+    @"Usage: touch [OPTION]... FILE...
+Update the access and modification times of each FILE to the current time.
+
+A FILE argument that does not exist is created empty, unless -c or -h
+is supplied.
+
+A FILE argument string of - is handled specially and causes touch to
+change the times of the file associated with standard output.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -a
+         change only the access time
+  -c, --no-create
+         do not create any files
+  -d, --date=STRING
+         parse STRING and use it instead of current time
+  -f
+         (ignored)
+  -h, --no-dereference
+         affect each symbolic link instead of any referenced file;
+         useful only on systems that can change the timestamps of a symlink
+  -m
+         change only the modification time
+  -r, --reference=FILE
+         use this file's times instead of current time
+  -t [[CC]YY]MMDDhhmm[.ss]
+         use specified time instead of current time,
+         with a date-time format that differs from -d's
+      --time=WORD
+         specify which time to change:
+         access time (-a): 'access', 'atime', 'use';
+         modification time (-m): 'modify', 'mtime'
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/touch>
+or available locally via: info '(coreutils) touch invocation'
+"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
-    "touch (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by Paul Rubin, Arnold Robbins, Jim Kingdon,\n"
-    + "David MacKenzie, and Randy Smith.\n"
+    @"touch (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Paul Rubin, Arnold Robbins, Jim Kingdon,
+David MacKenzie, and Randy Smith.
+"
   }
 
-  ghost function ErrnoTextSpec(err: int): string
-  {
-    BenchIO.CLocaleErrnoTextResult(err)
-  }
+  const OnWriteError := OutputFailure("touch: write error", 1, AtExit)
 
-  ghost function QuotedPathSpec(path: BenchWorld.Path): BenchWorld.Bytes
-  {
-    BenchIO.QuoteafPathResult(path)
-  }
+  // What a --time word names.
+  datatype Selection = AccessTime | ModificationTime
 
-  function TouchErrorMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: cannot touch "
-  }
+  // The words of --time, in the order in which GNU lists them.
+  const TimeWords: seq<(string, Selection)> := [
+    ("atime", AccessTime), ("access", AccessTime), ("use", AccessTime),
+    ("mtime", ModificationTime), ("modify", ModificationTime)]
 
-  function TouchErrorMessageSpecPart2(): StreamWorld.Bytes
-  {
-    ": "
-  }
-
-  function TouchErrorMessageSpecPart3(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function PathErrorMessageText(prefix: string, quoted: BenchWorld.Bytes,
-                                reason: string): BenchWorld.Bytes
-  {
-    Utf8.Encode(prefix) + quoted +
-    Utf8.Encode(TouchErrorMessageSpecPart2() + reason + TouchErrorMessageSpecPart3())
-  }
-
-  ghost function TouchErrorMessageSpec(path: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    PathErrorMessageText(TouchErrorMessageSpecPart1(), QuotedPathSpec(path), ErrnoTextSpec(err))
-  }
-
-  function ReferenceErrorMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: failed to get attributes of "
-  }
-
-  ghost function ReferenceErrorMessageSpec(path: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    PathErrorMessageText(ReferenceErrorMessageSpecPart1(), QuotedPathSpec(path), ErrnoTextSpec(err))
-  }
-
-  function SetTimesErrorMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: setting times of "
-  }
-
-  ghost function SetTimesErrorMessageSpec(path: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    PathErrorMessageText(SetTimesErrorMessageSpecPart1(), QuotedPathSpec(path), ErrnoTextSpec(err))
-  }
-
-  opaque ghost function StdoutErrorMessageSpec(err: int): BenchWorld.Bytes
-  {
-    PathErrorMessageText(SetTimesErrorMessageSpecPart1(), QuotedPathSpec("-"), ErrnoTextSpec(err))
-  }
-
-  function CloseErrorMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: failed to close "
-  }
-
-  ghost function CloseErrorMessageSpec(path: BenchWorld.Path, err: int): BenchWorld.Bytes
-  {
-    PathErrorMessageText(CloseErrorMessageSpecPart1(), QuotedPathSpec(path), ErrnoTextSpec(err))
-  }
-
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
-  {
-    "touch: missing file operand\nTry 'touch --help' for more information.\n"
-  }
-
-  function MissingShortRequiredArgumentMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: option requires an argument -- '"
-  }
-
-  function MissingShortRequiredArgumentMessageSpecPart2(): StreamWorld.Bytes
-  {
-    "'\n"
-  }
-
-  function MissingShortRequiredArgumentMessageSpecPart3(): StreamWorld.Bytes
-  {
-    "Try 'touch --help' for more information.\n"
-  }
-
-  function MissingShortRequiredArgumentMessageSpec(option: char): BenchWorld.Bytes
-  {
-    var prefix: string := MissingShortRequiredArgumentMessageSpecPart1();
-    Utf8.Encode(prefix + [option] + MissingShortRequiredArgumentMessageSpecPart2() +
-                MissingShortRequiredArgumentMessageSpecPart3())
-  }
-
-  function MissingLongRequiredArgumentMessageSpecPart1(): StreamWorld.Bytes
-  {
-    "touch: option '--"
-  }
-
-  function MissingLongRequiredArgumentMessageSpecPart2(): StreamWorld.Bytes
-  {
-    "' requires an argument\n"
-  }
-
-  function MissingLongRequiredArgumentMessageSpecPart3(): StreamWorld.Bytes
-  {
-    "Try 'touch --help' for more information.\n"
-  }
-
-  function MissingLongRequiredArgumentMessageSpec(option: string): BenchWorld.Bytes
-  {
-    Utf8.Encode(MissingLongRequiredArgumentMessageSpecPart1() + option + MissingLongRequiredArgumentMessageSpecPart2() +
-                MissingLongRequiredArgumentMessageSpecPart3())
-  }
-
-  function ParseErrorMessageSpec(e: CliTypes.ParseError): BenchWorld.Bytes
-  {
-    if Schema.IsMissingShortRequiredArgument(e) then
-      MissingShortRequiredArgumentMessageSpec(e.rawToken[|e.rawToken| - 1])
-    else if Schema.IsMissingLongRequiredArgument(e) then
-      MissingLongRequiredArgumentMessageSpec(Schema.MissingLongRequiredOption(e))
-    else
-      Utf8.Encode(Schema.ParseErrorText(e))
-  }
-
-  ghost predicate ParseFailureSpec(
-    e: CliTypes.ParseError,
-    plan: CliTypes.CliPlan<Schema.TouchCmdRaw>
+  // What the system answers during the run. -t and -d start from the clock time `start`, which GNU reads once;
+  // `clock` is the time at which the system calls on the FILEs are made.
+  datatype Calls = Calls(
+    files: TrustedFilesystemRequest -> TrustedFilesystemResult,
+    statusTimes: StatusTimeObservations,
+    failures: NativeFailureRequest -> int,
+    parses: map<TimeParseRequest, ParsedTimeResult>,
+    start: int,
+    clock: int,
+    env: map<string, string>
   )
+
+  // The meaning of a -d text: the answer of the native parser to it and to the time that relative texts start
+  // from. Which texts the parser accepts, and what it makes of them, is an observation and not stated here.
+  ghost function DateReading(calls: Calls, text: string, referenceSec: int, referenceNsec: int): ParsedTimeResult
   {
-    plan == CliTypes.CliEarlyExit(1, [], ParseErrorMessageSpec(e))
+    C.TrustedTimeParseResultFields(calls.parses, DateParseRequest(text, referenceSec, referenceNsec))
   }
 
-  function InvalidTimeMessageSpecPart1(): StreamWorld.Bytes
+  // The answer of the native parser to a -t text. The clock matters only for a text without a year.
+  ghost function StampReading(calls: Calls, text: string): ParsedTimeResult
   {
-    "touch: invalid argument "
+    C.TrustedTimeParseResultFields(calls.parses, TimestampParseRequest(text, calls.start, 0))
   }
 
-  function InvalidTimeMessageSpecPart2(): StreamWorld.Bytes
+  ghost predicate Accepted(calls: Calls, check: Check)
   {
-    " for '--time'\n"
+    match check
+    case Stamp(text) => StampReading(calls, text).ok
+    case TimeWord(word) => CliText.MatchWord(word, TimeWords).WordMatched?
   }
 
-  function InvalidTimeMessageSpecPart3(): StreamWorld.Bytes
+  // GNU judges each -t and --time when it reads it, so the first refused one ends the run.
+  ghost predicate FirstRefused(calls: Calls, checks: seq<Check>, i: nat)
   {
-    "Valid arguments are:\n"
+    i < |checks| && !Accepted(calls, checks[i]) && forall j: nat | j < i :: Accepted(calls, checks[j])
   }
 
-  function InvalidTimeMessageSpecPart4(): StreamWorld.Bytes
+  function InvalidDateText(text: string): Bytes
   {
-    "  - 'atime', 'access', 'use'\n"
+    "touch: invalid date format " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(text)) + "\n"
   }
 
-  function InvalidTimeMessageSpecPart5(): StreamWorld.Bytes
+  function RefusalText(check: Check): Bytes
   {
-    "  - 'mtime', 'modify'\n"
+    match check
+    case Stamp(text) => InvalidDateText(text)
+    case TimeWord(word) => CliText.InvalidWordText("touch", "--time", word, TimeWords)
   }
 
-  function InvalidTimeMessageSpecPart6(): StreamWorld.Bytes
+  function UsageText(line: Bytes): Bytes
   {
-    "Try 'touch --help' for more information.\n"
+    "touch: " + line + "\n" + CliText.TryHelpText("touch")
   }
 
-  function InvalidTimeMessageSpec(value: string): BenchWorld.Bytes
+  // Some --time word names `selection`.
+  predicate Named(checks: seq<Check>, selection: Selection)
   {
-    InvalidTimeMessageSpecPart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(value)) +
-    Utf8.Encode(InvalidTimeMessageSpecPart2() +
-                InvalidTimeMessageSpecPart3() +
-                InvalidTimeMessageSpecPart4() +
-                InvalidTimeMessageSpecPart5() +
-                InvalidTimeMessageSpecPart6())
+    exists check | check in checks ::
+      check.TimeWord? && CliText.MatchWord(check.text, TimeWords) == CliText.WordMatched(selection)
   }
 
-  function AmbiguousTimeMessageSpecPart1(): StreamWorld.Bytes
+  // -a, -m and --time select the times to change. Without a selection both are changed.
+  predicate ChangesAccess(raw: TouchCmdRaw)
   {
-    "touch: ambiguous argument "
+    raw.access || Named(raw.checks, AccessTime) || !(raw.modification || Named(raw.checks, ModificationTime))
   }
 
-  function AmbiguousTimeMessageSpecPart2(): StreamWorld.Bytes
+  predicate ChangesModification(raw: TouchCmdRaw)
   {
-    " for '--time'\n"
+    raw.modification || Named(raw.checks, ModificationTime) || !(raw.access || Named(raw.checks, AccessTime))
   }
 
-  function AmbiguousTimeMessageSpecPart3(): StreamWorld.Bytes
+  // The text of the last -t.
+  function LastStamp(checks: seq<Check>): OptionalString
   {
-    "Valid arguments are:\n"
+    if checks == [] then None
+    else if checks[|checks| - 1].Stamp? then Some(checks[|checks| - 1].text)
+    else LastStamp(checks[..|checks| - 1])
   }
 
-  function AmbiguousTimeMessageSpecPart4(): StreamWorld.Bytes
+  function FailureText(action: Bytes, quoted: Bytes, reason: string): Bytes
   {
-    "  - 'atime', 'access', 'use'\n"
+    "touch: " + action + " " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function AmbiguousTimeMessageSpecPart5(): StreamWorld.Bytes
-  {
-    "  - 'mtime', 'modify'\n"
-  }
+  // A time in seconds since the epoch, with nanoseconds.
+  datatype Instant = Instant(sec: int, nsec: int)
 
-  function AmbiguousTimeMessageSpecPart6(): StreamWorld.Bytes
-  {
-    "Try 'touch --help' for more information.\n"
-  }
+  // The times that the FILEs are given: the clock time of each call that sets them, or two fixed instants.
+  datatype Times = CurrentTime | GivenTimes(access: Instant, modification: Instant)
 
-  function AmbiguousTimeMessageSpec(value: string): BenchWorld.Bytes
-  {
-    AmbiguousTimeMessageSpecPart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(value)) +
-    Utf8.Encode(AmbiguousTimeMessageSpecPart2() +
-                AmbiguousTimeMessageSpecPart3() +
-                AmbiguousTimeMessageSpecPart4() +
-                AmbiguousTimeMessageSpecPart5() +
-                AmbiguousTimeMessageSpecPart6())
-  }
+  // The result of the search for the time source.
+  datatype Source = Found(times: Times) | Failed(diagnostic: Bytes)
 
-  function InvalidDateMessageSpecPart1(): StreamWorld.Bytes
+  // With -r the times are those of RFILE, or of the link itself with -h. A -d text is then read relative to
+  // each of the two that is changed.
+  ghost predicate FromReference(raw: TouchCmdRaw, calls: Calls, fs: FileSystem, source: Source)
+    requires raw.reference.Some?
   {
-    "touch: invalid date format "
-  }
-
-  function InvalidDateMessageSpecPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function InvalidDateMessageSpec(value: string): BenchWorld.Bytes
-  {
-    InvalidDateMessageSpecPart1() + SE.SpecLocaleQuoteBytes(Utf8.Encode(value)) + InvalidDateMessageSpecPart2()
-  }
-
-  ghost predicate SetPathTimesSpecFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    fs2: BenchWorld.FileSystem,
-    ok: bool,
-    err: int
-  )
-  {
-    match source
-    case TimeSourceCurrent =>
-      IOContract.TrustedSetFileTimesContractFields(
-        observations, preFs, preNow, path, followSymlink,
-        if selection == Schema.TimeModify then BenchWorld.Keep else BenchWorld.Current,
-        if selection == Schema.TimeAccess then BenchWorld.Keep else BenchWorld.Current,
-        ok, err, fs2
-      )
-    case TimeSourceFixed(sourceAtimeSec, sourceAtimeNsec, sourceMtimeSec, sourceMtimeNsec) =>
-      if selection == Schema.TimeBoth then
-        IOContract.TrustedSetFileTimesContractFields(
-          observations, preFs, preNow, path, followSymlink,
-          BenchWorld.Exact(sourceAtimeSec, sourceAtimeNsec),
-          BenchWorld.Exact(sourceMtimeSec, sourceMtimeNsec),
-          ok, err, fs2
-        )
-      else
-        exists getOk: bool, oldAtimeSec: int, oldAtimeNsec: int, oldMtimeSec: int, oldMtimeNsec: int,
-          isDir: bool, isSymlink: bool, device: int, inode: int, linkCount: int, getErr: int ::
-          IOContract.TrustedFilesystemQueryContractFields(
-            observations, preFs, path, followSymlink, getOk,
-            oldAtimeSec, oldAtimeNsec, oldMtimeSec, oldMtimeNsec,
-            isDir, isSymlink, device, inode, linkCount, getErr
-          ) &&
-          if getOk then
-            IOContract.TrustedSetFileTimesContractFields(
-              observations, preFs, preNow, path, followSymlink,
-              BenchWorld.Exact(
-                if selection == Schema.TimeAccess then sourceAtimeSec else oldAtimeSec,
-                if selection == Schema.TimeAccess then sourceAtimeNsec else oldAtimeNsec
-              ),
-              BenchWorld.Exact(
-                if selection == Schema.TimeAccess then oldMtimeSec else sourceMtimeSec,
-                if selection == Schema.TimeAccess then oldMtimeNsec else sourceMtimeNsec
-              ),
-              ok, err, fs2
-            )
+    var path := raw.reference.value;
+    var follow := !raw.noDereference;
+    exists status: IOResult<FileTimeStatus> ::
+      C.FileTimesResultFields(calls.statusTimes, calls.failures, fs, path, follow, status) &&
+      match status
+      case Err(error) =>
+        source == Failed(FailureText("failed to get attributes of", C.QuoteafPathResult(path), ErrorReason(error)))
+      case Ok(file) =>
+        var access := Instant(file.atimeSec, file.atimeNsec);
+        var modification := Instant(file.mtimeSec, file.mtimeNsec);
+        if raw.date.None? then source == Found(GivenTimes(access, modification))
+        else
+          var accessReading := DateReading(calls, raw.date.value, access.sec, access.nsec);
+          var modificationReading := DateReading(calls, raw.date.value, modification.sec, modification.nsec);
+          if (ChangesAccess(raw) && !accessReading.ok) || (ChangesModification(raw) && !modificationReading.ok) then
+            source == Failed(InvalidDateText(raw.date.value))
           else
-            fs2 == preFs &&
-            ok == false &&
-            err == getErr
+            var newAccess := if ChangesAccess(raw) then Instant(accessReading.sec, accessReading.nsec) else access;
+            var newModification :=
+              if ChangesModification(raw) then Instant(modificationReading.sec, modificationReading.nsec)
+              else modification;
+            source == Found(GivenTimes(newAccess, newModification))
   }
 
-  ghost predicate SetStdoutTimesSpecFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preNow: int,
-    beforeTarget: BenchWorld.StdoutTimestampState,
-    afterTarget: BenchWorld.StdoutTimestampState,
-    ok: bool,
-    err: int
-  )
+  // -d without -r is read relative to the current time, which has no nanoseconds here. When both times change,
+  // "-d now" stands for no -d. Such a text is one that gives back the time it is read from, both at the current
+  // time and one second off it.
+  ghost predicate FromDate(raw: TouchCmdRaw, calls: Calls, source: Source)
+    requires raw.date.Some?
   {
-    match source
-    case TimeSourceCurrent =>
-      IOContract.SetStdoutTimesSpec(
-        preNow, beforeTarget, nativeFailures, afterTarget,
-        if selection == Schema.TimeModify then BenchWorld.Keep else BenchWorld.Current,
-        if selection == Schema.TimeAccess then BenchWorld.Keep else BenchWorld.Current,
-        ok, err
-      )
-    case TimeSourceFixed(atimeSec, atimeNsec, mtimeSec, mtimeNsec) =>
-      IOContract.SetStdoutTimesSpec(
-        preNow, beforeTarget, nativeFailures, afterTarget,
-        if selection == Schema.TimeModify then BenchWorld.Keep else BenchWorld.Exact(atimeSec, atimeNsec),
-        if selection == Schema.TimeAccess then BenchWorld.Keep else BenchWorld.Exact(mtimeSec, mtimeNsec),
-        ok, err
-      )
+    var text := raw.date.value;
+    var reading := DateReading(calls, text, calls.start, 0);
+    var instant := Instant(reading.sec, reading.nsec);
+    var given := Found(GivenTimes(instant, instant));
+    var refused := Failed(InvalidDateText(text));
+    if !reading.ok then source == refused
+    else if !(ChangesAccess(raw) && ChangesModification(raw) && instant == Instant(calls.start, 0)) then source == given
+    else
+      var other := if calls.start % 2 == 0 then calls.start + 1 else calls.start - 1;
+      var second := DateReading(calls, text, other, 0);
+      if !second.ok then source == refused
+      else source == if Instant(second.sec, second.nsec) == Instant(other, 0) then Found(CurrentTime) else given
+  }
+
+  // The time source is -t, or -r with or without -d, or -d, or else the clock. -t excludes the other two.
+  ghost predicate SourceOf(raw: TouchCmdRaw, calls: Calls, fs: FileSystem, source: Source)
+  {
+    var stamp := LastStamp(raw.checks);
+    if stamp.Some? && (raw.reference.Some? || raw.date.Some?) then
+      source == Failed(UsageText("cannot specify times from more than one source"))
+    else if stamp.Some? then
+      var reading := StampReading(calls, stamp.value);
+      var instant := Instant(reading.sec, reading.nsec);
+      source == Found(GivenTimes(instant, instant))
+    else if raw.reference.Some? then FromReference(raw, calls, fs, source)
+    else if raw.date.Some? then FromDate(raw, calls, source)
+    else source == Found(CurrentTime)
+  }
+
+  predicate IsDigits(text: string)
+  {
+    forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
+  }
+
+  function DecimalValue(digits: string): nat
+    requires IsDigits(digits)
+  {
+    if digits == "" then 0
+    else DecimalValue(digits[..|digits| - 1]) * 10 + (digits[|digits| - 1] as int - '0' as int)
+  }
+
+  function SkipSpaces(text: string): string
+  {
+    if text != "" && (text[0] == ' ' || '\t' <= text[0] <= '\r') then SkipSpaces(text[1..]) else text
+  }
+
+  // _POSIX2_VERSION, read as strtol reads it: white space, an optional sign and digits. The obsolete time
+  // operand exists below version 200112.
+  predicate ObsoleteVersion(value: string)
+  {
+    var number := SkipSpaces(value);
+    var negative := number != "" && number[0] == '-';
+    var digits := if negative || (number != "" && number[0] == '+') then number[1..] else number;
+    digits != "" && IsDigits(digits) && (negative || DecimalValue(digits) < 200112)
+  }
+
+  // The value of the two digits of `text` at `at`.
+  function Pair(text: string, at: nat): nat
+    requires IsDigits(text) && at + 2 <= |text|
+  {
+    DecimalValue(text[at..at + 2])
+  }
+
+  // MMDDhhmm or MMDDhhmmYY, with YY from 69 to 99: the shape of the obsolete time operand.
+  predicate ObsoleteTimeShape(text: string)
+  {
+    (|text| == 8 || |text| == 10) && IsDigits(text) &&
+    1 <= Pair(text, 0) <= 12 && 1 <= Pair(text, 2) <= 31 && Pair(text, 4) <= 23 && Pair(text, 6) <= 59 &&
+    (|text| == 10 ==> 69 <= Pair(text, 8))
+  }
+
+  // Without a time source and with a second operand, GNU may take the first one as the time. The benchmark
+  // leaves that form out.
+  predicate ObsoleteOperand(env: map<string, string>, files: seq<string>)
+  {
+    |files| >= 2 && "_POSIX2_VERSION" in env && ObsoleteVersion(env["_POSIX2_VERSION"]) &&
+    ObsoleteTimeShape(files[0])
+  }
+
+  function ObsoleteOperandText(operand: string): Bytes
+    requires operand != ""
+  {
+    CliText.NotSupportedText("touch", "the obsolete time operand " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(operand)))
+  }
+
+  // The two updates that every FILE receives. A time that does not change is kept.
+  datatype Updates = Updates(access: TimestampUpdate, modification: TimestampUpdate)
+
+  function UpdatesOf(raw: TouchCmdRaw, times: Times): Updates
+  {
+    Updates(
+      if !ChangesAccess(raw) then Keep
+      else if times.CurrentTime? then Current
+      else Exact(times.access.sec, times.access.nsec),
+      if !ChangesModification(raw) then Keep
+      else if times.CurrentTime? then Current
+      else Exact(times.modification.sec, times.modification.nsec))
+  }
+
+  datatype Job = Job(noCreate: bool, noDereference: bool, updates: Updates)
+
+  // FILE is first opened for writing and created if it is not there, except with -c or -h. `openErr` is 0 if
+  // nothing was tried or the open succeeded.
+  ghost predicate Opened(job: Job, path: string, calls: Calls, before: FileSystem, after: FileSystem, openErr: int)
+  {
+    if job.noCreate || job.noDereference then after == before && openErr == 0
+    else exists ok: bool :: C.CreateFileSpec(before, calls.clock, calls.files, after, path, ok, openErr)
+  }
+
+  ghost predicate TimesCall(
+    calls: Calls, before: FileSystem, after: FileSystem, path: string, follow: bool,
+    access: TimestampUpdate, modification: TimestampUpdate, ok: bool, err: int)
+  {
+    C.TrustedSetFileTimesContractFields(
+      calls.files, before, calls.clock, path, follow, access, modification, ok, err, after)
+  }
+
+  // The times of `path`, or with -h of the link, are set. A given time that changes alone is set by writing the
+  // other one back with its current value, and a failure to read that value is the failure of the step.
+  ghost predicate PathTimesSet(
+    job: Job, path: string, calls: Calls, before: FileSystem, after: FileSystem, ok: bool, err: int)
+  {
+    var access := job.updates.access;
+    var modification := job.updates.modification;
+    var follow := !job.noDereference;
+    if (access.Exact? && modification.Keep?) || (access.Keep? && modification.Exact?) then
+      exists status: IOResult<FileTimeStatus> ::
+        C.FileTimesResultFields(calls.statusTimes, calls.failures, before, path, follow, status) &&
+        match status
+        case Err(error) => after == before && !ok && err == C.IOErrorErrno(error)
+        case Ok(file) =>
+          TimesCall(calls, before, after, path, follow,
+                    if access.Keep? then Exact(file.atimeSec, file.atimeNsec) else access,
+                    if modification.Keep? then Exact(file.mtimeSec, file.mtimeNsec) else modification, ok, err)
+    else TimesCall(calls, before, after, path, follow, access, modification, ok, err)
+  }
+
+  // A failed open names the diagnostic of a failure to set the times, unless FILE is a directory.
+  ghost predicate OpenExplains(calls: Calls, fs: FileSystem, path: string, openErr: int, explains: bool)
+  {
+    if openErr == Errnos.EINVAL || openErr == Errnos.EEXIST then
+      exists ok: bool, isDir: bool, err: int ::
+        C.IsDirectorySpec(fs, calls.failures, path, true, ok, isDir, err) && explains == !(ok && isDir)
+    else explains == (openErr != 0 && openErr != Errnos.EISDIR)
   }
 
 
-  ghost predicate RunStepSpecFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
+  // One FILE that is a path. With -c a missing file is not reported. `diagnostic` is empty if nothing is.
+  ghost predicate PathDone(
+    job: Job, path: string, calls: Calls, before: FileSystem, after: FileSystem, diagnostic: Bytes)
+  {
+    exists afterOpen: FileSystem, openErr: int, ok: bool, err: int ::
+      Opened(job, path, calls, before, afterOpen, openErr) &&
+      PathTimesSet(job, path, calls, afterOpen, after, ok, err) &&
+      var quoted := C.QuoteafPathResult(path);
+      if ok then diagnostic == []
+      else
+        exists explains: bool ::
+          OpenExplains(calls, after, path, openErr, explains) &&
+          diagnostic ==
+          if explains then FailureText("cannot touch", quoted, C.CLocaleErrnoTextResult(openErr))
+          else if job.noCreate && err == Errnos.ENOENT then []
+          else FailureText("setting times of", quoted, C.CLocaleErrnoTextResult(err))
+  }
+
+  // The FILE "-" is the file of standard output. With -c a closed standard output is not reported.
+  ghost predicate StdoutDone(
+    job: Job, calls: Calls, before: StdoutTimestampState, after: StdoutTimestampState, diagnostic: Bytes)
+  {
+    exists ok: bool, err: int ::
+      C.SetStdoutTimesSpec(
+        calls.clock, before, calls.failures, after, job.updates.access, job.updates.modification, ok, err) &&
+      diagnostic ==
+      if ok || (job.noCreate && (err == Errnos.EBADF || err == Errnos.ENOENT)) then []
+      else FailureText("setting times of", C.QuoteafPathResult("-"), C.CLocaleErrnoTextResult(err))
+  }
+
+  // What touch can change: the file system and the times of the standard output file.
+  datatype State = State(fs: FileSystem, stdoutTimes: StdoutTimestampState)
+
+  ghost predicate FileDone(job: Job, path: string, calls: Calls, before: State, after: State, diagnostic: Bytes)
   {
     if path == "-" then
-      fs2 == preFs &&
-      stdout2 == preStdout &&
-      exists okStdout: bool, stdoutErr: int ::
-        SetStdoutTimesSpecFields(nativeFailures,
-                                 selection, source, preNow, preStdoutTarget, stdoutTarget2,
-                                 okStdout, stdoutErr
-        ) &&
-        hadError == !okStdout &&
-        errOut == (if okStdout then [] else StdoutErrorMessageSpec(stdoutErr))
+      after.fs == before.fs && StdoutDone(job, calls, before.stdoutTimes, after.stdoutTimes, diagnostic)
     else
-      stdout2 == preStdout &&
-      stdoutTarget2 == preStdoutTarget &&
-      exists found: bool, existsErr: int ::
-        IOContract.TrustedPathExistsContractFields(
-          observations, preFs, path, followSymlink, found, existsErr
-        ) &&
-        if found then
-          exists okSet: bool, setErr: int ::
-            SetPathTimesSpecFields(
-              observations, path, followSymlink, selection, source,
-              preFs, preNow, fs2, okSet, setErr
-            ) &&
-            hadError == !okSet &&
-            errOut == (if okSet then [] else TouchErrorMessageSpec(path, setErr))
-        else if noCreate then
-          fs2 == preFs &&
-          hadError == (existsErr != Errno.ENOENT) &&
-          errOut == (if existsErr == Errno.ENOENT then [] else TouchErrorMessageSpec(path, existsErr))
-        else if !followSymlink then
-          fs2 == preFs &&
-          hadError == true &&
-          errOut == SetTimesErrorMessageSpec(path, existsErr)
-        else
-          exists okCreate: bool, createErr: int, createFs: BenchWorld.FileSystem ::
-            IOContract.TrustedCreateFileContractFields(
-              observations, preFs, preNow, path,
-              okCreate, createErr, createFs
-            ) &&
-            if okCreate then
-              if source == Schema.TimeSourceCurrent && selection == Schema.TimeBoth then
-                fs2 == createFs &&
-                hadError == false &&
-                errOut == []
-              else
-                exists okSet: bool, setErr: int ::
-                  SetPathTimesSpecFields(
-                    observations, path, followSymlink, selection, source,
-                    createFs, preNow, fs2, okSet, setErr
-                  ) &&
-                  hadError == !okSet &&
-                  errOut == (if okSet then [] else TouchErrorMessageSpec(path, setErr))
-            else
-              fs2 == createFs &&
-              hadError == true &&
-              errOut == TouchErrorMessageSpec(path, createErr)
+      after.stdoutTimes == before.stdoutTimes && PathDone(job, path, calls, before.fs, after.fs, diagnostic)
   }
 
-  datatype FileState = FileState(
-    fs: BenchWorld.FileSystem,
-    stdout: BenchWorld.Bytes,
-    stdoutTarget: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
-
-  opaque ghost predicate FileTransitionRelation(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preNow: int,
-    before: FileState,
-    after: FileState
-  )
+  // The FILEs are handled in the order of the command line. A failure does not stop the run.
+  ghost predicate FilesDone(
+    job: Job, files: seq<string>, calls: Calls, before: State, after: State, diagnostics: seq<Bytes>)
   {
-    exists stepError: bool, stepOut: BenchWorld.Bytes ::
-      RunStepSpecFields(nativeFailures,
-                        observations, path, noCreate, followSymlink, selection, source,
-                        before.fs, preNow, before.stdout, before.stdoutTarget,
-                        after.fs, after.stdout, after.stdoutTarget, stepError, stepOut
-      ) &&
-      after.hadError == (before.hadError || stepError) &&
-      after.errOut == before.errOut + stepOut
+    |diagnostics| == |files| &&
+    exists states: seq<State> ::
+      |states| == |files| + 1 && states[0] == before && states[|files|] == after &&
+      forall i: nat | i < |files| :: FileDone(job, files[i], calls, states[i], states[i + 1], diagnostics[i])
   }
 
-  opaque ghost predicate RunFilesSpecFields(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    files: seq<BenchWorld.Path>,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
+  ghost function FilesReport(diagnostics: seq<Bytes>): Report
   {
-    exists states: seq<FileState> ::
-      |states| == |files| + 1 &&
-      states[0] == FileState(preFs, preStdout, preStdoutTarget, false, []) &&
-      states[|files|] == FileState(fs2, stdout2, stdoutTarget2, hadError, errOut) &&
-      forall i {:trigger FileTransitionRelation(nativeFailures, observations, files[i], noCreate, followSymlink, selection, source, preNow, states[i], states[i + 1])} ::
-        0 <= i < |files| ==>
-          FileTransitionRelation(nativeFailures,
-                                 observations, files[i], noCreate, followSymlink, selection, source,
-                                 preNow, states[i], states[i + 1]
-          )
+    Report(seq(|diagnostics|, i requires 0 <= i < |diagnostics| => Diag(diagnostics[i])),
+           if forall i | 0 <= i < |diagnostics| :: diagnostics[i] == [] then 0 else 1)
   }
 
-  lemma RunStepSpecFieldsImpliesSingletonRun(
-    nativeFailures: (BenchWorld.NativeFailureRequest) -> int,
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    path: BenchWorld.Path,
-    noCreate: bool,
-    followSymlink: bool,
-    selection: Schema.TimeSelection,
-    source: Schema.TimeSource,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    preStdout: BenchWorld.Bytes,
-    preStdoutTarget: BenchWorld.StdoutTimestampState,
-    fs2: BenchWorld.FileSystem,
-    stdout2: BenchWorld.Bytes,
-    stdoutTarget2: BenchWorld.StdoutTimestampState,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  )
-    requires RunStepSpecFields(nativeFailures,
-                               observations, path, noCreate, followSymlink, selection, source,
-                               preFs, preNow, preStdout, preStdoutTarget,
-                               fs2, stdout2, stdoutTarget2, hadError, errOut
-             )
-    ensures RunFilesSpecFields(nativeFailures,
-                               observations, [path], noCreate, followSymlink, selection, source,
-                               preFs, preNow, preStdout, preStdoutTarget,
-                               fs2, stdout2, stdoutTarget2, hadError, errOut
-            )
+  // What follows the search for the time source: the check of the operands, then the FILEs.
+  ghost predicate RunWith(
+    raw: TouchCmdRaw, calls: Calls, source: Source, before: State, after: State, report: Report)
   {
-    var before := FileState(preFs, preStdout, preStdoutTarget, false, []);
-    var after := FileState(fs2, stdout2, stdoutTarget2, hadError, errOut);
-    assert FileTransitionRelation(nativeFailures,
-                                  observations, path, noCreate, followSymlink, selection, source,
-                                  preNow, before, after
-      ) by {
-      reveal FileTransitionRelation();
-      var stepError := hadError;
-      var stepOut := errOut;
-    }
-    assert RunFilesSpecFields(nativeFailures,
-                              observations, [path], noCreate, followSymlink, selection, source,
-                              preFs, preNow, preStdout, preStdoutTarget,
-                              fs2, stdout2, stdoutTarget2, hadError, errOut
-      ) by {
-      reveal RunFilesSpecFields();
-      var states := [before, after];
-    }
-  }
-
-  function RequestedSelectionValue(cmd: Schema.TouchCmd): Schema.TimeSelection
-  {
-    if cmd.touchAtime && !cmd.touchMtime then
-      Schema.TimeAccess
-    else if cmd.touchMtime && !cmd.touchAtime then
-      Schema.TimeModify
-    else
-      Schema.TimeBoth
-  }
-
-  ghost predicate RequestedSelection(cmd: Schema.TouchCmd, selection: Schema.TimeSelection)
-  {
-    selection == RequestedSelectionValue(cmd)
-  }
-
-  opaque ghost predicate SuccessfulReferenceSourceFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    preFs: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    followSymlink: bool,
-    source: Schema.TimeSource
-  )
-  {
-    var observed := observations(
-                      BenchWorld.FilesystemQuery(preFs, path, followSymlink)
-                    );
-    observed.postFs == preFs && observed.ok &&
-    source == Schema.TimeSourceFixed(
-      observed.atimeSec, observed.atimeNsec,
-      observed.mtimeSec, observed.mtimeNsec
-    )
-  }
-
-  ghost predicate DateReferenceFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    cmd: Schema.TouchCmd,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    referenceSec: int,
-    referenceNsec: int
-  )
-  {
-    if !cmd.hasReference then
-      referenceSec == preNow && referenceNsec == 0
-    else
-      var observed := observations(
-                        BenchWorld.FilesystemQuery(preFs, cmd.referenceArg, cmd.followSymlink)
-                      );
-      observed.postFs == preFs && observed.ok &&
-      referenceSec == observed.mtimeSec && referenceNsec == observed.mtimeNsec
-  }
-
-  function SourceConflict(cmd: Schema.TouchCmd): bool
-  {
-    cmd.hasTimestamp && (cmd.hasDate || cmd.hasReference)
-  }
-
-  function SourceConflictMessageSpec(): BenchWorld.Bytes
-  {
-    "touch: cannot specify times from more than one source\n"
-    + "Try 'touch --help' for more information.\n"
-  }
-
-  ghost predicate DateAccessReferenceFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    cmd: Schema.TouchCmd, preFs: BenchWorld.FileSystem, preNow: int,
-    referenceSec: int, referenceNsec: int
-  )
-  {
-    if !cmd.hasReference then
-      referenceSec == preNow && referenceNsec == 0
-    else
-      var observed := observations(
-                        BenchWorld.FilesystemQuery(preFs, cmd.referenceArg, cmd.followSymlink)
-                      );
-      observed.postFs == preFs && observed.ok &&
-      referenceSec == observed.atimeSec && referenceNsec == observed.atimeNsec
-  }
-
-  ghost predicate DateParseFailureFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    cmd: Schema.TouchCmd, preFs: BenchWorld.FileSystem, preNow: int,
-    parses: map<BenchWorld.TimeParseRequest, BenchWorld.ParsedTimeResult>
-  )
-  {
-    exists aSec: int, aNsec: int, mSec: int, mNsec: int ::
-      DateAccessReferenceFields(observations, cmd, preFs, preNow, aSec, aNsec) &&
-      DateReferenceFields(observations, cmd, preFs, preNow, mSec, mNsec) &&
-      ((RequestedSelectionValue(cmd) != Schema.TimeModify &&
-        !IOContract.TrustedTimeParseResultFields(
-          parses, BenchWorld.DateParseRequest(cmd.dateArg, aSec, aNsec)).ok) ||
-       (RequestedSelectionValue(cmd) != Schema.TimeAccess &&
-        !IOContract.TrustedTimeParseResultFields(
-          parses, BenchWorld.DateParseRequest(cmd.dateArg, mSec, mNsec)).ok))
-  }
-
-  ghost predicate RequestedSourceFields(
-    observations: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    cmd: Schema.TouchCmd,
-    preFs: BenchWorld.FileSystem,
-    preNow: int,
-    parses: map<BenchWorld.TimeParseRequest, BenchWorld.ParsedTimeResult>,
-    source: Schema.TimeSource
-  )
-  {
-    !SourceConflict(cmd) &&
-    if cmd.hasTimestamp then
-      var parsed := IOContract.TrustedTimeParseResultFields(
-                      parses, BenchWorld.TimestampParseRequest(cmd.timestampArg, preNow, 0)
-                    );
-      parsed.ok &&
-      source == Schema.TimeSourceFixed(
-        parsed.sec, parsed.nsec, parsed.sec, parsed.nsec
-      )
-    else if cmd.hasDate then
-      exists aSec: int, aNsec: int, mSec: int, mNsec: int ::
-        DateAccessReferenceFields(observations, cmd, preFs, preNow, aSec, aNsec) &&
-        DateReferenceFields(observations, cmd, preFs, preNow, mSec, mNsec) &&
-        var parsedA := IOContract.TrustedTimeParseResultFields(
-                         parses, BenchWorld.DateParseRequest(cmd.dateArg, aSec, aNsec));
-        var parsedM := IOContract.TrustedTimeParseResultFields(
-                         parses, BenchWorld.DateParseRequest(cmd.dateArg, mSec, mNsec));
-        var selection := RequestedSelectionValue(cmd);
-        (selection != Schema.TimeModify ==> parsedA.ok) &&
-        (selection != Schema.TimeAccess ==> parsedM.ok) &&
-        source == Schema.TimeSourceFixed(
-          if selection == Schema.TimeModify then aSec else parsedA.sec,
-          if selection == Schema.TimeModify then aNsec else parsedA.nsec,
-          if selection == Schema.TimeAccess then mSec else parsedM.sec,
-          if selection == Schema.TimeAccess then mNsec else parsedM.nsec)
-    else if cmd.hasReference then
-      SuccessfulReferenceSourceFields(
-        observations, preFs, cmd.referenceArg, cmd.followSymlink, source
-      )
-    else
-      source == Schema.TimeSourceCurrent
-  }
-
-  twostate predicate ResolvedRunSpecFields(
-    cmd: Schema.TouchCmd,
-    io: BenchIO.IO,
-    exit: int
-  , plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.stdoutTimestampRegion
-  {
-    var selection := RequestedSelectionValue(cmd);
-    exists source: Schema.TimeSource ::
-      RequestedSourceFields(
-        old(io.trustedFilesystem()), cmd, old(io.fs()), old(io.now()),
-        old(io.trustedTimeParses()), source
-      ) &&
-      if |cmd.files| == 0 then
-        io.fs() == old(io.fs()) &&
-        plannedStdout == old(io.stdout()) &&
-        plannedStderr == old(io.stderr()) + MissingOperandMessageSpec() &&
-        exit == 1
+    match source
+    case Failed(diagnostic) => after == before && report == Rejected(diagnostic, 1)
+    case Found(times) =>
+      if times.CurrentTime? && ObsoleteOperand(calls.env, raw.files) then
+        after == before && report == Rejected(ObsoleteOperandText(raw.files[0]), 1)
+      else if raw.files == [] then after == before && report == Rejected(UsageText("missing file operand"), 1)
       else
-        (exists hadError: bool, errOut: BenchWorld.Bytes
-           {:trigger RunFilesSpecFields(old(io.trustedNativeFailures()), old(io.trustedFilesystem()), cmd.files, cmd.noCreate, cmd.followSymlink, selection, source, old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()), io.fs(), plannedStdout, io.stdoutTimestamp(), hadError, errOut)} ::
-           exit == (if hadError then 1 else 0) &&
-           RunFilesSpecFields(old(io.trustedNativeFailures()),
-                              old(io.trustedFilesystem()), cmd.files, cmd.noCreate,
-                              cmd.followSymlink, selection, source,
-                              old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                              io.fs(), plannedStdout, io.stdoutTimestamp(), hadError, errOut
-           ) &&
-           plannedStderr == old(io.stderr()) + errOut)
+        var job := Job(raw.noCreate, raw.noDereference, UpdatesOf(raw, times));
+        exists diagnostics: seq<Bytes> ::
+          FilesDone(job, raw.files, calls, before, after, diagnostics) && report == FilesReport(diagnostics)
   }
 
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
+  // A refused -t or --time decides first, then --help, --version or an error of the option reader. The time
+  // source comes next. Nothing changes unless a FILE is reached.
+  twostate predicate PreparedSpec(raw: TouchCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion
   {
-    "touch: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  opaque twostate predicate PreparedSpec(raw: Schema.TouchCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.fsRegion, io.stdoutTimestampRegion
-  {
-    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeInvalidTime then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + InvalidTimeMessageSpec(cmd.timeArg)
-    else if cmd.mode == Schema.ModeAmbiguousTime then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + AmbiguousTimeMessageSpec(cmd.timeArg)
-    else if cmd.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr())
-    else if cmd.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr())
-    else if cmd.timeArg != "" && Schema.ClassifyTimeWord(cmd.timeArg) == Schema.TimeWordAmbiguous then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + AmbiguousTimeMessageSpec(cmd.timeArg)
-    else if cmd.timeArg != "" && Schema.ClassifyTimeWord(cmd.timeArg) == Schema.TimeWordInvalid then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + InvalidTimeMessageSpec(cmd.timeArg)
-    else if cmd.hasTimestamp then
-      var parsed := IOContract.TrustedTimeParseResultFields(
-                      old(io.trustedTimeParses()),
-                      BenchWorld.TimestampParseRequest(cmd.timestampArg, old(io.now()), 0)
-                    );
-      if !parsed.ok then
-        io.fs() == old(io.fs()) &&
-        plannedStdout == old(io.stdout()) &&
-        plannedStderr == old(io.stderr()) + InvalidDateMessageSpec(cmd.timestampArg) &&
-        exit == 1
-      else if SourceConflict(cmd) then
-        io.fs() == old(io.fs()) &&
-        plannedStdout == old(io.stdout()) &&
-        plannedStderr == old(io.stderr()) + SourceConflictMessageSpec() &&
-        exit == 1
-      else
-        ResolvedRunSpecFields(cmd, io, exit, plannedStdout, plannedStderr)
-    else if cmd.hasDate then
-      ResolvedRunSpecFields(cmd, io, exit, plannedStdout, plannedStderr) ||
-      (DateParseFailureFields(
-         old(io.trustedFilesystem()), cmd, old(io.fs()), old(io.now()),
-         old(io.trustedTimeParses())) &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) + InvalidDateMessageSpec(cmd.dateArg) &&
-       exit == 1) ||
-      (cmd.hasReference &&
-       var observed := old(io.trustedFilesystem())(
-                         BenchWorld.FilesystemQuery(
-                           old(io.fs()), cmd.referenceArg, cmd.followSymlink
-                         )
-                       );
-       observed.postFs == old(io.fs()) && !observed.ok &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) +
-       ReferenceErrorMessageSpec(cmd.referenceArg, observed.err) &&
-       exit == 1)
-    else if cmd.hasReference then
-      ResolvedRunSpecFields(cmd, io, exit, plannedStdout, plannedStderr) ||
-      (var observed := old(io.trustedFilesystem())(
-                         BenchWorld.FilesystemQuery(
-                           old(io.fs()), cmd.referenceArg, cmd.followSymlink
-                         )
-                       );
-       observed.postFs == old(io.fs()) && !observed.ok &&
-       io.fs() == old(io.fs()) &&
-       plannedStdout == old(io.stdout()) &&
-       plannedStderr == old(io.stderr()) +
-       ReferenceErrorMessageSpec(cmd.referenceArg, observed.err) &&
-       exit == 1)
+    var calls := Calls(old(io.trustedFilesystem()), io.statusObservations(), old(io.trustedNativeFailures()),
+                       old(io.trustedTimeParses()), old(io.now()), io.now(), old(io.env()));
+    var before := State(old(io.fs()), old(io.stdoutTimestamp()));
+    var after := State(io.fs(), io.stdoutTimestamp());
+    if exists i: nat :: FirstRefused(calls, raw.checks, i) then
+      after == before &&
+      exists i: nat :: FirstRefused(calls, raw.checks, i) && report == Rejected(RefusalText(raw.checks[i]), 1)
     else
-      ResolvedRunSpecFields(cmd, io, exit, plannedStdout, plannedStderr)
+      match raw.ending
+      case Help => after == before && report == Printed(HelpText(), 0)
+      case Version => after == before && report == Printed(VersionText(), 0)
+      case BadCommandLine(error) => after == before && report == Rejected(CliText.ParseErrorText("touch", error), 1)
+      case Complete =>
+        exists source: Source ::
+          SourceOf(raw, calls, before.fs, source) && RunWith(raw, calls, source, before, after, report)
   }
 
-  twostate predicate Spec(raw: Schema.TouchCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  twostate predicate Spec(raw: TouchCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion, io.stdoutRegion,
+          io.stderrRegion
   {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, old(io.stdout()) + output, old(io.stderr()) + diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
-  }
-
-
-  twostate lemma ResolvedSingletonRunImpliesSpec(
-    raw: Schema.TouchCmdRaw,
-    io: BenchIO.IO,
-    exit: int,
-    source: Schema.TimeSource,
-    hadError: bool,
-    errOut: BenchWorld.Bytes
-  , plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    requires plannedStdout == io.stdout()
-    requires plannedStderr == io.stderr()
-    requires Schema.Command(raw).mode == Schema.ModeRun
-    requires !(Schema.Command(raw).timeArg != "" &&
-               Schema.ClassifyTimeWord(Schema.Command(raw).timeArg) == Schema.TimeWordAmbiguous)
-    requires !(Schema.Command(raw).timeArg != "" &&
-               Schema.ClassifyTimeWord(Schema.Command(raw).timeArg) == Schema.TimeWordInvalid)
-    requires |Schema.Command(raw).files| == 1
-    requires RequestedSourceFields(
-               old(io.trustedFilesystem()), Schema.Command(raw),
-               old(io.fs()), old(io.now()),
-               old(io.trustedTimeParses()), source
-             )
-    requires exit == (if hadError then 1 else 0)
-    requires RunStepSpecFields(old(io.trustedNativeFailures()),
-                               old(io.trustedFilesystem()), Schema.Command(raw).files[0],
-                               Schema.Command(raw).noCreate,
-                               Schema.Command(raw).followSymlink,
-                               RequestedSelectionValue(Schema.Command(raw)),
-                               source,
-                               old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                               io.fs(), io.stdout(), io.stdoutTimestamp(), hadError, errOut
-             )
-    requires io.stderr() == old(io.stderr()) + errOut
-    ensures PreparedSpec(raw, io, exit, plannedStdout, plannedStderr)
-  {
-    reveal PreparedSpec();
-    var cmd := Schema.Command(raw);
-    RunStepSpecFieldsImpliesSingletonRun(old(io.trustedNativeFailures()),
-                                         old(io.trustedFilesystem()), cmd.files[0], cmd.noCreate, cmd.followSymlink,
-                                         RequestedSelectionValue(cmd), source,
-                                         old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                                         io.fs(), plannedStdout, io.stdoutTimestamp(), hadError, errOut
-    );
-    assert exists source0: Schema.TimeSource ::
-        RequestedSourceFields(
-          old(io.trustedFilesystem()), cmd, old(io.fs()), old(io.now()),
-          old(io.trustedTimeParses()), source0
-        ) &&
-        exists hadError0: bool, errOut0: BenchWorld.Bytes ::
-          exit == (if hadError0 then 1 else 0) &&
-          RunFilesSpecFields(old(io.trustedNativeFailures()),
-                             old(io.trustedFilesystem()), cmd.files, cmd.noCreate, cmd.followSymlink,
-                             RequestedSelectionValue(cmd), source0,
-                             old(io.fs()), old(io.now()), old(io.stdout()), old(io.stdoutTimestamp()),
-                             io.fs(), plannedStdout, io.stdoutTimestamp(), hadError0, errOut0
-          ) &&
-          plannedStderr == old(io.stderr()) + errOut0 by {
-      var source0 := source;
-      var hadError0 := hadError;
-      var errOut0 := errOut;
-      assert cmd.files == [cmd.files[0]];
-    }
-    assert ResolvedRunSpecFields(cmd, io, exit, plannedStdout, plannedStderr);
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

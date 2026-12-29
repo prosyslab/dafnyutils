@@ -26,9 +26,10 @@ obligation:
   path: bench/utils/touch/Impl/Touch.dfy
   symbol: Touch.TouchBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: TouchSchema.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.stdoutTimestampRegion
-          ensures TS.Spec(raw, io, exit)
+    method RunCore(raw: S.TouchCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion, io.stdoutRegion,
+                   io.stderrRegion
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/touch/Impl/TouchCore.dfy

@@ -133,3 +133,28 @@ For example, use `touch ./12312359 main.c` or touch -t
 12312359 main.c rather than the ambiguous `touch 12312359 main.c`.
 
 ### Exit Status
+
+## Benchmark scope
+
+Implemented: `-a`, `-c`/`--no-create`, `-d`/`--date`, `-f`, `-h`/`--no-dereference`, `-m`,
+`-r`/`--reference`, `-t`, `--time`, `--help`, `--version`, long-option abbreviations, option permutation and
+`--`. A FILE of `-` is the file of standard output. The environment is GNU/Linux with the C locale and
+`TZ=UTC0`. No GNU option is left out.
+
+What a `-d` or `-t` text means is the answer of the pinned gnulib parsers, which the specification takes as
+given: it does not say which texts are accepted or what time they name.
+
+Not implemented:
+
+- The obsolete time operand `MMDDhhmm[YY]`. It is refused as unsupported where GNU may take it: no `-r`, `-t`
+  or `-d` other than one that means "now", at least two operands, `_POSIX2_VERSION` below 200112, and a first
+  operand of 8 digits, or of 10 with a year from 69 to 99, with a month from 01 to 12, a day from 01 to 31, an
+  hour up to 23 and a minute up to 59. GNU treats a day that the month does not have as a file name; it is
+  refused too.
+- The clock is read in whole seconds. A `-d` text that is relative to the current time gives a time without
+  nanoseconds, and `-d "now"` is recognized with the current second.
+- Consequences of setting times by name instead of through the descriptor that GNU opens: a file that is
+  replaced between the open and the call is changed under its new identity, and a failed close of the opened
+  file is taken as a failed open instead of being reported.
+- When one of `-a` and `-m` gives a time that is not the current time, the other time of a FILE is read and
+  written back instead of being left alone.

@@ -1381,6 +1381,168 @@ def test_deferred_touch_regressions_placeholder() -> None:
     pytest.skip("requires privilege-aware or timing-aware filesystem fixtures")
 
 
+def touch_both(args: list[str], tmp_path: Path) -> tuple[bytes, bytes, int]:
+    """Run GNU and the candidate on equal directories and compare streams, status and entries."""
+    outcomes = []
+    for side, run in [("ref", run_system_touch), ("bench", run_bench_touch)]:
+        cwd = tmp_path / side
+        cwd.mkdir()
+        _ = write_timestamped_file(cwd, "file")
+        (cwd / "readonly-dir").mkdir(mode=0o555)
+        result = run(args, cwd)
+        entries = sorted(entry.name for entry in cwd.iterdir())
+        outcomes.append((result, entries, (cwd / "file").stat().st_mtime_ns))
+    (ref, ref_entries, ref_mtime), (bench, bench_entries, bench_mtime) = outcomes
+    assert_same_result(ref, bench)
+    assert ref_entries == bench_entries
+    assert abs(ref_mtime - bench_mtime) <= 5 * FILESYSTEM_CURRENT_TIME_TOLERANCE_NS
+    return bench
+
+
+# The times are set after the open: only a failed open explains the failure as "cannot touch".
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["/etc/passwd"],
+        ["-c", "/etc/passwd"],
+        ["-h", "/etc/passwd"],
+        ["-a", "/etc/passwd"],
+        ["/"],
+        ["-c", "/"],
+        ["missing/"],
+        ["-c", "missing/"],
+        ["-h", "missing/"],
+        ["-h", "missing"],
+        ["file/"],
+        ["-h", ""],
+        ["readonly-dir/new"],
+        ["-c", "readonly-dir/new"],
+        ["-a", "-d", "@1", "readonly-dir/new"],
+    ],
+)
+def test_set_times_and_open_failures_match_coreutils(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/touch/read-only.sh
+    _ = touch_both(args, tmp_path)
+
+
+# GNU judges each -t and --time while it reads the options, so the first refused one ends the run.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-t", "bad1", "-t", "202001010000", "new"],
+        ["-t", "202001010000", "-t", "bad2", "new"],
+        ["-t", "bad", "--help"],
+        ["-t", "bad", "--bogus"],
+        ["-t", "bad", "--time=x", "new"],
+        ["--time=x", "-t", "bad", "new"],
+        ["--time=x", "--bogus"],
+        ["-t", "202001010000", "--bogus", "new"],
+        ["--help", "-t", "bad"],
+        ["--help", "-Z"],
+        ["-cZ", "new"],
+        ["--no-create=x", "new"],
+        ["--n", "new"],
+        ["-t", "202001010000", "-d", "bad", "file"],
+        ["-t", "202001010000", "-r", "missing", "file"],
+        ["-d", "bad"],
+    ],
+)
+def test_option_order_matches_coreutils(args: list[str], tmp_path: Path) -> None:
+    # upstream: none - repository-local GNU parity regression
+    _ = touch_both(args, tmp_path)
+
+
+# "-d now" with both times selected stands for no date, which needs only write access.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-d", "now", "/dev/null"],
+        ["-a", "-m", "-d", "now", "/dev/null"],
+        ["-d", "+0 sec", "/dev/null"],
+        ["-a", "-d", "now", "/dev/null"],
+        ["-d", "@0", "/dev/null"],
+    ],
+)
+def test_date_now_matches_coreutils(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/touch/now-owned-by-other.sh
+    _ = touch_both(args, tmp_path)
+
+
+# With -c a closed standard output is not reported, and other write failures of it are.
+@pytest.mark.parametrize(
+    "args,redirect",
+    [
+        (["-c", "-"], ">&-"),
+        (["-c", "-a", "-"], ">&-"),
+        (["-", "-", "file"], ">&-"),
+        (["-r", "file", "-a", "-"], ">&-"),
+        (["-a", "-"], ">/dev/full"),
+        (["-"], ">/dev/full"),
+        (["--help"], ">/dev/full"),
+        (["--version"], ">&-"),
+        (["-t", "bad"], ">&-"),
+    ],
+)
+def test_standard_output_target_matches_coreutils(
+    args: list[str], redirect: str, tmp_path: Path
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    results = []
+    for command in [[str(COREUTILS_TOUCH)], ["dotnet", str(BENCH_TOUCH_DLL)]]:
+        cwd = tmp_path / str(len(results))
+        cwd.mkdir()
+        _ = write_timestamped_file(cwd, "file")
+        completed = subprocess.run(
+            ["bash", "-c", f'exec "$0" "$@" {redirect}', *command, *args],
+            cwd=cwd,
+            env=parity_env(),
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        )
+        results.append((completed.stdout, completed.stderr, completed.returncode))
+    assert_same_result(results[0], results[1])
+
+
+# The obsolete time operand is left out: the benchmark refuses it instead of touching a file of that name.
+@pytest.mark.parametrize("version", ["199209", " -5", "+200111"])
+def test_obsolete_time_operand_is_refused(
+    version: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # upstream: coreutils/tests/touch/obsolescent.sh
+    monkeypatch.setenv("_POSIX2_VERSION", version)
+    stdout, stderr, returncode = run_bench_touch(["01010000", "new"], tmp_path)
+
+    assert (stdout, returncode) == (b"", 1)
+    assert stderr == (
+        b"touch: the obsolete time operand '01010000' is not supported by this benchmark\n"
+    )
+    assert list(tmp_path.iterdir()) == []
+
+
+# Without the obsolete form such operands are file names, as under GNU.
+@pytest.mark.parametrize(
+    "version,args",
+    [
+        ("200809", ["01010000", "new"]),
+        ("200112", ["01010000", "new"]),
+        ("199209x", ["01010000", "new"]),
+        ("", ["01010000", "new"]),
+        ("199209", ["01010000"]),
+        ("199209", ["13010000", "new"]),
+        ("199209", ["0101000020", "new"]),
+        ("199209", ["-d", "@0", "01010000", "new"]),
+    ],
+)
+def test_time_like_operands_stay_files_like_coreutils(
+    version: str, args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # upstream: coreutils/tests/touch/obsolescent.sh
+    monkeypatch.setenv("_POSIX2_VERSION", version)
+    _ = touch_both(args, tmp_path)
+
+
 @pytest.mark.dafny_verify
 @pytest.mark.parametrize("target", TOUCH_VERIFY_TARGETS, ids=lambda path: path.name)
 def test_touch_verify_targets(target: Path) -> None:
