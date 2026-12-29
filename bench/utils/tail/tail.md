@@ -254,6 +254,8 @@ Not implemented:
   once and stops; tail reads all operands and says `tail: write error` at the end.
 - A directory on another file system than ext4 and overlayfs: there GNU may continue after `tail -c 1 DIR FILE`,
   and tail ends the run.
+- `-c +NUM` with `NUM` from 9223372036854767617 to 9223372036854775806 on a directory: GNU says
+  `error reading 'DIR': Invalid argument`, tail `Is a directory`.
 - `-c NUM` from the end on an input that opens but cannot be read: GNU ends the run if it is a file of more than
   one block or a device that it can seek in, as for a standard input that is open only for writing on such a file or
   on `/dev/null`; tail reports the failed read and goes on.
