@@ -162,6 +162,14 @@ module CatCore {
     }
   }
 
+  // InputsOf(operands)[i], without building the whole list, which would cost quadratic time over many diagnostics.
+  method InputAt(operands: seq<string>, i: nat) returns (input: Input)
+    requires i < |InputsOf(operands)|
+    ensures input == InputsOf(operands)[i]
+  {
+    input := if operands == [] || operands[i] == "-" then Input.Stdin else Input.File(operands[i]);
+  }
+
   // `start` and `count` are the position of input `i` in `data` and the number of lines that have a number before it.
   method RenderInput(
     cmd: CatCmdRaw, outcomes: seq<Outcome>, ghost texts: seq<Bytes>, data: Bytes, i: nat, start: nat, count: nat,
@@ -184,11 +192,13 @@ module CatCore {
     diagnostic := [];
     match outcomes[i] {
       case Refused =>
-        diagnostic := RefusedText(InputsOf(cmd.operands)[i]);
+        var input := InputAt(cmd.operands, i);
+        diagnostic := RefusedText(input);
       case Taken(result) =>
         if result.Err? {
           var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result.e));
-          diagnostic := InputErrorText(InputsOf(cmd.operands)[i], reason);
+          var input := InputAt(cmd.operands, i);
+          diagnostic := InputErrorText(input, reason);
         }
     }
   }
