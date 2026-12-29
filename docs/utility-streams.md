@@ -46,26 +46,22 @@ add up to the whole input (`DataAround`).
 
 ### Implementation
 
-[`CommRenderCore`](../bench/utils/comm/Impl/CommRenderCore.dfy) splits both inputs into
-newline- or NUL-delimited records and compares records lexicographically by byte.
-Its merge consumes the smaller leading record, or both equal records, and renders
-the first-only, second-only, or common column. Suppressed columns change the
-prefix delimiters; an optional totals row counts all three categories.
-[`Prepare`](../bench/utils/comm/Impl/CommCore.dfy) reads the operands in order, rejects
-unsorted successful inputs with no comparison output, and has a separate plan for
-read failures that can preserve output from complete records before the failure.
+[`Run`](../bench/utils/comm/Impl/CommCore.dfy) reads FILE1, splits it into lines, and reads FILE2 only
+if FILE1 gave a line or no error. [`Walk`](../bench/utils/comm/Impl/CommCore.dfy) merges the two lists:
+each step takes the lower of the two next lines, or both, writes the row, and compares the lines that GNU
+compares at this step, which gives the places of the two warnings.
+[`Merge`](../bench/utils/comm/Impl/CommCore.dfy) joins the rows between these places into single writes,
+so a long input gives a report of a few parts.
 
 ### Proof idea
 
-[`RecordPartition`, `BytesLess`, and `OutputRelation`](../bench/utils/comm/Spec/CommRenderSpec.dfy)
-specify record boundaries, the first differing byte or proper-prefix ordering,
-and the resulting merge fragments. A merge witness accounts for every consumed
-record and its category count.
-[`MergeWitnessForCore` and `OutputRelationForCore`](../bench/utils/comm/Proof/CommProof.dfy)
-build those witnesses from the recursive merge and connect the comparison result
-to byte ordering. Sortedness and failed-read lemmas establish the alternatives in
-[`SpecCmd`](../bench/utils/comm/Spec/CommSpec.dfy), including its early-abort and partial
-output cases.
+[`CommSpec.Merged`](../bench/utils/comm/Spec/CommSpec.dfy) says that there is one column choice for each
+row, and that each choice takes the lines that are next after the rows before it
+([`Takes`](../bench/utils/comm/Spec/CommSpec.dfy)). [`Warning1At`](../bench/utils/comm/Spec/CommSpec.dfy)
+names the first row after which the check of a file fails.
+[`Compared`](../bench/utils/comm/Spec/CommSpec.dfy) builds the report from the rows, these two places and
+the reads. `Walk` keeps these three predicates for the rows so far; `AddRow`, `AddWarning1` and
+`AddWarning2` extend them by one row.
 
 ## csplit
 

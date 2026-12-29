@@ -1,19 +1,15 @@
-include "../../../core/World.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/CommSchema.dfy"
-include "CommCore.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/CommSpec.dfy"
+include "CommCore.dfy"
 include "../Proof/CommProof.dfy"
 
 module Comm {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
+  import CliTypes
   import S = CommSchema
-  import Core = CommCore
   import CS = CommSpec
+  import Core = CommCore
   import Proof = CommProof
 
   class {:termination false} CommBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.CommCmdRaw> {
@@ -31,32 +27,23 @@ module Comm {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.CommCmdRaw)
     {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    method EndsEarly(raw: S.CommCmdRaw) returns (ends: bool)
     {
-      msg := S.CommFormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.CommCmdRaw>)
-    {
-      plan := S.PlanParseFailure(err, argv);
+      ends := raw.mode.ModeConflict?;
     }
 
     method RunCore(raw: S.CommCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
       ensures CS.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

@@ -1,51 +1,27 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "CommSchema.dfy"
-include "CommRenderSpec.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
+// GNU comm in the C locale. It merges the lines of two files: each row of output takes the lower of the two next
+// lines, or both if they are equal. Input that is not sorted is merged in the same way.
 module CommSpec {
-
-  const FileErrorMessageSpecText0: BenchWorld.Bytes := "comm: "
-
-  const FileErrorMessageSpecText1: BenchWorld.Bytes := ": "
-
-  const FileErrorMessageSpecText2: BenchWorld.Bytes := "\n"
-
-  const InputErrorMessageSpecText0: BenchWorld.Bytes := "comm: -: "
-
-  const InputErrorMessageSpecText1: BenchWorld.Bytes := "\n"
-
-  const MissingOperandAfterMessageSpecText0: BenchWorld.Bytes := "comm: missing operand after "
-
-  const MissingOperandAfterMessageSpecText1: BenchWorld.Bytes := "\n"
-
-  const MissingOperandAfterMessageSpecText2: BenchWorld.Bytes := "Try 'comm --help' for more information.\n"
-
-  const ExtraOperandMessageSpecText0: BenchWorld.Bytes := "comm: extra operand "
-
-  const ExtraOperandMessageSpecText1: BenchWorld.Bytes := "\n"
-
-  const ExtraOperandMessageSpecText2: BenchWorld.Bytes := "Try 'comm --help' for more information.\n"
-
-  const StreamWriteErrorMessageText0: BenchWorld.Bytes := "comm: write error: "
-
-  const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Decimal
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import Schema = CommSchema
-  import Render = CommRenderSpec
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened CommSchema
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): BenchWorld.Bytes
   {
     "Usage: comm [OPTION]... FILE1 FILE2\n"
     + "Compare sorted files FILE1 and FILE2 line by line.\n"
@@ -88,7 +64,7 @@ module CommSpec {
     + "or available locally via: info '(coreutils) comm invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): BenchWorld.Bytes
   {
     "comm (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -99,370 +75,254 @@ module CommSpec {
     + "Written by Richard M. Stallman and David MacKenzie.\n"
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  const OnWriteError := OutputFailure("comm: write error", 1, AtNextOutput)
+
+  function MissingOperandText(operands: seq<string>): Bytes
+    requires |operands| < 2
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    (if operands == [] then "comm: missing operand\n"
+     else "comm: missing operand after " + StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(operands[0])) + "\n") +
+    CliText.TryHelpText("comm")
   }
 
-  function ContainsDiagnosticBlank(path: string): bool
-    decreases |path|
+  function ExtraOperandText(operand: string): Bytes
   {
-    if |path| == 0 then
-      false
-    else
-      path[0] == ' ' || path[0] == '\t' || ContainsDiagnosticBlank(path[1..])
+    "comm: extra operand " + StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" +
+    CliText.TryHelpText("comm")
   }
 
-  function FileErrorMessageSpec(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  function ReadErrorText(operand: string, reason: string): Bytes
   {
-    FileErrorMessageSpecText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) + FileErrorMessageSpecText1 + Utf8.Encode(ErrnoText(err)) + FileErrorMessageSpecText2
+    "comm: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(operand)) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function InputErrorMessageSpec(input: Schema.CommInput, err: BenchWorld.IOError): BenchWorld.Bytes
+  // The byte that ends a line of the inputs and of the output.
+  function LineEnd(raw: CommCmdRaw): RawByte
   {
-    match input
-    case Stdin => InputErrorMessageSpecText0 + Utf8.Encode(ErrnoText(err)) + InputErrorMessageSpecText1
-    case File(path) => FileErrorMessageSpec(path, err)
+    if raw.zeroTerminated then 0 as char else '\n'
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  // The text between two columns: a TAB, or the value of --output-delimiter. An empty value gives a NUL byte.
+  function Separator(raw: CommCmdRaw): Bytes
   {
-    "comm: missing operand\nTry 'comm --help' for more information.\n"
+    match raw.delimiter
+    case None => "\t"
+    case Some(value) => if value == "" then "\0" else Utf8.Encode(value)
   }
 
-  function MissingOperandAfterMessageSpec(operand: string): BenchWorld.Bytes
+  function Terminated(lines: seq<Bytes>, end: RawByte): Bytes
   {
-    MissingOperandAfterMessageSpecText0 + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + MissingOperandAfterMessageSpecText1 +
-    MissingOperandAfterMessageSpecText2
+    Concat<RawByte>(seq(|lines|, i requires 0 <= i < |lines| => lines[i] + [end]))
   }
 
-  function ExtraOperandMessageSpec(operand: string): BenchWorld.Bytes
+  // The lines of the data that was read. `end` ends a line, and text after the last one is a line too, unless the
+  // read failed there.
+  ghost predicate LinesRead(data: Bytes, end: RawByte, failed: bool, lines: seq<Bytes>)
   {
-    ExtraOperandMessageSpecText0 + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + ExtraOperandMessageSpecText1 +
-    ExtraOperandMessageSpecText2
+    exists ended: seq<Bytes>, rest: Bytes ::
+      (forall line | line in ended :: end !in line) && end !in rest &&
+      data == Terminated(ended, end) + rest &&
+      lines == ended + (if rest == [] || failed then [] else [rest])
   }
 
-  function MultipleOutputDelimitersMessageSpec(): BenchWorld.Bytes
+  // The order of byte strings.
+  predicate Before(x: Bytes, y: Bytes)
   {
-    "comm: multiple output delimiters specified\n"
+    y != [] && (x == [] || x[0] < y[0] || (x[0] == y[0] && Before(x[1..], y[1..])))
   }
 
-  function UnsortedInputMessageSpec(): BenchWorld.Bytes
+  // What a row takes: a line of FILE1 only, a line of FILE2 only, or one line of each that are equal.
+  datatype Column = First | Second | Both
+
+  // The number of lines of each file that the rows `columns` took.
+  function Used1(columns: seq<Column>): int
   {
-    "comm: input is not sorted in the benchmark-supported byte order\n"
+    |columns| - multiset(columns)[Second]
   }
 
-  function RepeatedStdinOperandMessageSpec(): BenchWorld.Bytes
+  function Used2(columns: seq<Column>): int
   {
-    "comm: repeated standard input operands are not supported by this benchmark slice\n" +
-    "Try 'comm --help' for more information.\n"
+    |columns| - multiset(columns)[First]
   }
 
-  function FirstOperand(operands: seq<string>): string
+  // With `i` lines of FILE1 and `j` lines of FILE2 taken, the next row takes the lower of the two next lines,
+  // or both if they are equal.
+  predicate Takes(left: seq<Bytes>, right: seq<Bytes>, i: int, j: int, column: Column)
   {
-    if |operands| > 0 then operands[0] else ""
+    0 <= i && 0 <= j &&
+    match column
+    case First => i < |left| && (j >= |right| || Before(left[i], right[j]))
+    case Second => j < |right| && (i >= |left| || Before(right[j], left[i]))
+    case Both => i < |left| && j < |right| && left[i] == right[j]
   }
 
-  function SecondOperand(operands: seq<string>): string
+  // The text of a row. A column that is not suppressed puts a separator before each column after it.
+  function RowText(raw: CommCmdRaw, column: Column, line: Bytes): Bytes
   {
-    if |operands| > 1 then operands[1] else ""
+    var before1 := if raw.hide1 then [] else Separator(raw);
+    var before2 := if raw.hide2 then [] else Separator(raw);
+    match column
+    case First => if raw.hide1 then [] else line + [LineEnd(raw)]
+    case Second => if raw.hide2 then [] else before1 + line + [LineEnd(raw)]
+    case Both => if raw.hide3 then [] else before1 + before2 + line + [LineEnd(raw)]
   }
 
-  function InputFromOperand(operand: string): Schema.CommInput
-  {
-    if operand == "-" then Schema.Stdin else Schema.File(operand)
-  }
-
-  function CommandRelation(raw: Schema.CommCmdRaw): Schema.CommCmd
-  {
-    var first := FirstOperand(raw.operands);
-    var second := SecondOperand(raw.operands);
-    var mode :=
-      if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-        Schema.ModeHelp
-      else if raw.seenVersion then
-        Schema.ModeVersion
-      else if Render.HasConflictingOutputDelimitersRelation(raw.outputDelimiters) then
-        Schema.ModeMultipleOutputDelimiters
-      else if |raw.operands| == 0 then
-        Schema.ModeMissingOperand
-      else if |raw.operands| == 1 then
-        Schema.ModeMissingOperandAfter(raw.operands[0])
-      else if |raw.operands| > 2 then
-        Schema.ModeExtraOperand(raw.operands[2])
-      else if first == "-" && second == "-" then
-        Schema.ModeRepeatedStdinOperand
-      else
-        Schema.ModeRun;
-    Schema.CommCmd(
-      mode,
-      raw.suppress1,
-      raw.suppress2,
-      raw.suppress3,
-      raw.total,
-      raw.zeroTerminated,
-      Render.OutputDelimiterFromValues(raw.outputDelimiters),
-      InputFromOperand(first),
-      InputFromOperand(second)
-    )
-  }
-
-  ghost function InputResult(
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes,
-    input: Schema.CommInput
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
-  {
-    match input
-    case Stdin => IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-    case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
-  }
-
-  ghost function AfterInputRead(preStdin: BenchWorld.Bytes, input: Schema.CommInput, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-  {
-    match input
-    case Stdin => IOContract.ObservedReadStdinRemainingFields(preStdin, preStreams)
-    case File(_) => preStdin
-  }
-
-  ghost function ReadFirstResult(
-    cmd: Schema.CommCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
-  {
-    if cmd.mode == Schema.ModeRun then
-      InputResult(preFs, preStreams, preStdin, cmd.input1)
-    else
-      Result.Ok([])
-  }
-
-  ghost function AfterFirstRead(cmd: Schema.CommCmd, preStdin: BenchWorld.Bytes, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-  {
-    if cmd.mode == Schema.ModeRun then AfterInputRead(preStdin, cmd.input1, preStreams) else preStdin
-  }
-
-  ghost function ReadSecondResult(
-    cmd: Schema.CommCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
-  {
-    if cmd.mode == Schema.ModeRun then
-      InputResult(preFs, preStreams, AfterFirstRead(cmd, preStdin, preStreams), cmd.input2)
-    else
-      Result.Ok([])
-  }
-
-  ghost function AfterSecondRead(cmd: Schema.CommCmd, preStdin: BenchWorld.Bytes, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-  {
-    if cmd.mode == Schema.ModeRun then AfterInputRead(AfterFirstRead(cmd, preStdin, preStreams), cmd.input2, preStreams) else preStdin
-  }
-
-  // Formal specification gap: this relation intentionally preserves the
-  // benchmark's simple byte-order sortedness diagnostic and excludes locale
-  // collation, --check-order/--nocheck-order partial-output behavior, and
-  // repeated-stdin file-descriptor diagnostics.
-  twostate predicate SpecCmd(cmd: Schema.CommCmd, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    match cmd.mode
-    case ModeHelp =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + HelpTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    case ModeVersion =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) + VersionTextSpec() &&
-      plannedStderr == old(io.stderr()) &&
-      exit == 0
-    case ModeMissingOperand =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + MissingOperandMessageSpec() &&
-      exit == 1
-    case ModeMissingOperandAfter(operand) =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + MissingOperandAfterMessageSpec(operand) &&
-      exit == 1
-    case ModeExtraOperand(operand) =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + ExtraOperandMessageSpec(operand) &&
-      exit == 1
-    case ModeMultipleOutputDelimiters =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + MultipleOutputDelimitersMessageSpec() &&
-      exit == 1
-    case ModeRepeatedStdinOperand =>
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == old(io.stdout()) &&
-      plannedStderr == old(io.stderr()) + RepeatedStdinOperandMessageSpec() &&
-      exit == 1
-    case ModeRun =>
-      var first := ReadFirstResult(cmd, old(io.fs()), old(io.trustedStreams()), old(io.stdin()));
-      if FirstReadAborts(cmd, first) then
-        io.stdin() == AfterFirstRead(cmd, old(io.stdin()), old(io.trustedStreams())) &&
-        plannedStdout == old(io.stdout()) &&
-        plannedStderr == old(io.stderr()) + InputErrorMessageSpec(cmd.input1, first.e) && exit == 1
-      else
-        var second := ReadSecondResult(cmd, old(io.fs()), old(io.trustedStreams()), old(io.stdin()));
-        io.stdin() == AfterSecondRead(cmd, old(io.stdin()), old(io.trustedStreams())) &&
-        (if first.Err? || second.Err? then
-           exists output: BenchWorld.Bytes, leftFault: bool ::
-             FailedReadOutputRelation(cmd, first, second, output, leftFault) &&
-             plannedStdout == old(io.stdout()) + output &&
-             plannedStderr == old(io.stderr()) + FailedReadMessage(cmd, first, second, leftFault) && exit == 1
-         else
-           var leftData := first.v;
-           var rightData := second.v;
-           ((Render.DataSortedRelation(leftData, cmd.zeroTerminated) &&
-             Render.DataSortedRelation(rightData, cmd.zeroTerminated) &&
-             (exists stdoutPart: BenchWorld.Bytes ::
-                Render.OutputRelation(cmd, leftData, rightData, stdoutPart) &&
-                plannedStdout == old(io.stdout()) + stdoutPart) &&
-             plannedStderr == old(io.stderr()) &&
-             exit == 0) ||
-            ((Render.DataUnsorted(leftData, cmd.zeroTerminated) ||
-              Render.DataUnsorted(rightData, cmd.zeroTerminated)) &&
-             plannedStdout == old(io.stdout()) &&
-             plannedStderr == old(io.stderr()) + UnsortedInputMessageSpec() &&
-             exit == 1)))
-  }
-
-  twostate predicate PreparedSpec(raw: Schema.CommCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    SpecCmd(CommandRelation(raw), io, exit, plannedStdout, plannedStderr)
-  }
-
-  function Emits(raw: Schema.CommCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessageText0 + message + StreamWriteErrorMessageText1)
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
+  // The rows take the lines of both files up to the last ones. If a read failed, the run ends where all lines of
+  // that file are taken.
+  ghost predicate Merged(
+    raw: CommCmdRaw, left: seq<Bytes>, right: seq<Bytes>, failed1: bool, failed2: bool,
+    columns: seq<Column>, rows: seq<Bytes>
   )
   {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
+    |rows| == |columns| &&
+    (forall t: nat | t < |columns| ::
+       var i, j := Used1(columns[..t]), Used2(columns[..t]);
+       (failed1 ==> i < |left|) && (failed2 ==> j < |right|) && Takes(left, right, i, j, columns[t]) &&
+       rows[t] == RowText(raw, columns[t], if columns[t] == First then left[i] else right[j])) &&
+    var i, j := Used1(columns), Used2(columns);
+    (failed1 && i == |left|) || (failed2 && j == |right|) || (i == |left| && j == |right|)
   }
 
-  twostate predicate Emission(raw: Schema.CommCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
+  // GNU compares line `k` of a file, once it is taken, with the line after it, or, if it is the last line,
+  // with the line before it.
+  predicate Descending(lines: seq<Bytes>, k: int)
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
+    0 <= k < |lines| &&
+    if k + 1 < |lines| then Before(lines[k + 1], lines[k]) else 0 < k && Before(lines[k], lines[k - 1])
   }
 
-  twostate predicate Spec(raw: Schema.CommCmdRaw, io: BenchIO.IO, exit: int)
+  // GNU checks the order only after it has met a line that is not common to both files. After the last row of
+  // `done` it checks the files that the row took a line of, FILE1 first. A failed read of FILE1 ends the run before
+  // FILE2 is checked.
+  predicate Unsorted1(left: seq<Bytes>, done: seq<Column>)
+    requires done != []
+  {
+    (exists column | column in done :: column != Both) &&
+    done[|done| - 1] != Second && Descending(left, Used1(done) - 1)
+  }
+
+  predicate Unsorted2(left: seq<Bytes>, right: seq<Bytes>, failed1: bool, done: seq<Column>)
+    requires done != []
+  {
+    (exists column | column in done :: column != Both) &&
+    done[|done| - 1] != First && !(failed1 && Used1(done) == |left|) && Descending(right, Used2(done) - 1)
+  }
+
+  // GNU warns once for each file, after the row that shows the disorder. `at` is the number of rows before the
+  // warning, or 0 without a warning.
+  ghost predicate Warning1At(left: seq<Bytes>, columns: seq<Column>, at: nat)
+  {
+    at <= |columns| && (at > 0 ==> Unsorted1(left, columns[..at])) &&
+    forall t: nat | 0 < t <= |columns| && (at == 0 || t < at) :: !Unsorted1(left, columns[..t])
+  }
+
+  ghost predicate Warning2At(left: seq<Bytes>, right: seq<Bytes>, failed1: bool, columns: seq<Column>, at: nat)
+  {
+    at <= |columns| && (at > 0 ==> Unsorted2(left, right, failed1, columns[..at])) &&
+    forall t: nat | 0 < t <= |columns| && (at == 0 || t < at) :: !Unsorted2(left, right, failed1, columns[..t])
+  }
+
+  // --total counts the rows of each column, also of a suppressed one.
+  function TotalText(raw: CommCmdRaw, columns: seq<Column>): Bytes
+  {
+    if !raw.total then []
+    else
+      Utf8.Encode(Decimal.NatText(multiset(columns)[First])) + Separator(raw) +
+      Utf8.Encode(Decimal.NatText(multiset(columns)[Second])) + Separator(raw) +
+      Utf8.Encode(Decimal.NatText(multiset(columns)[Both])) + Separator(raw) + "total" + [LineEnd(raw)]
+  }
+
+  // GNU prints the total line without checking for a failed write. So the line belongs to the last of the three
+  // texts that has output, or to the first one if none has.
+  function WithTotal(texts: seq<Bytes>, total: Bytes): seq<Bytes>
+    requires |texts| == 3
+  {
+    if texts[2] != [] then [texts[0], texts[1], texts[2] + total]
+    else if texts[1] != [] then [texts[0], texts[1] + total, texts[2]]
+    else [texts[0] + total, texts[1], texts[2]]
+  }
+
+  // The report of the merge of `left` and `right`: the rows, the two warnings in their places, the total line,
+  // and last the error of the file whose read failed, or the message about unsorted input.
+  ghost predicate Compared(
+    raw: CommCmdRaw, left: seq<Bytes>, right: seq<Bytes>, result1: IOResult<Bytes>, result2: IOResult<Bytes>,
+    report: Report
+  )
+    requires |raw.operands| == 2
+  {
+    exists columns: seq<Column>, rows: seq<Bytes>, at1: nat, at2: nat ::
+      Merged(raw, left, right, result1.Err?, result2.Err?, columns, rows) &&
+      Warning1At(left, columns, at1) && Warning2At(left, right, result1.Err?, columns, at2) &&
+      var warning1 := if at1 == 0 then [] else "comm: file 1 is not in sorted order\n";
+      var warning2 := if at2 == 0 then [] else "comm: file 2 is not in sorted order\n";
+      var early, late := if at1 <= at2 then at1 else at2, if at1 <= at2 then at2 else at1;
+      var broken1 := result1.Err? && Used1(columns) == |left|;
+      var broken2 := result2.Err? && Used2(columns) == |right|;
+      var texts := [Concat(rows[..early]), Concat(rows[early..late]), Concat(rows[late..])];
+      var written := if broken1 || broken2 then texts else WithTotal(texts, TotalText(raw, columns));
+      var last :=
+        if broken1 then ReadErrorText(raw.operands[0], ErrorReason(result1.e))
+        else if broken2 then ReadErrorText(raw.operands[1], ErrorReason(result2.e))
+        else if at1 == 0 && at2 == 0 then []
+        else "comm: input is not in sorted order\n";
+      report == Report([Out(written[0]), Diag(if at1 <= at2 then warning1 else warning2),
+                        Out(written[1]), Diag(if at1 <= at2 then warning2 else warning1),
+                        Out(written[2]), Diag(last)],
+                       if broken1 || broken2 || at1 > 0 || at2 > 0 then 1 else 0)
+  }
+
+  // What follows when FILE1 has given `result1` with the lines `left` and has left standard input as `between`.
+  // If it gave no line and an error, FILE2 is not opened. `after` is what is left of standard input.
+  ghost predicate SecondRead(
+    raw: CommCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
+    between: InputState, result1: IOResult<Bytes>, left: seq<Bytes>, after: InputState, report: Report
+  )
+    requires |raw.operands| == 2
+  {
+    if result1.Err? && left == [] then
+      after == between && report == Rejected(ReadErrorText(raw.operands[0], ErrorReason(result1.e)), 1)
+    else
+      exists result2: IOResult<Bytes>, right: seq<Bytes> ::
+        InputRead(InputsOf(raw.operands)[1], fs, streams, between, after, result2) &&
+        LinesRead(C.ReadResultData(result2), LineEnd(raw), result2.Err?, right) &&
+        Compared(raw, left, right, result1, result2, report)
+  }
+
+  // FILE1 is read first, then FILE2.
+  twostate predicate RunSpec(raw: CommCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
+    requires |raw.operands| == 2
+  {
+    exists result1: IOResult<Bytes>, between: InputState, left: seq<Bytes>, after: InputState ::
+      InputRead(InputsOf(raw.operands)[0], old(io.fs()), old(io.trustedStreams()), old(io.stdin()), between, result1) &&
+      LinesRead(C.ReadResultData(result1), LineEnd(raw), result1.Err?, left) &&
+      SecondRead(raw, old(io.fs()), old(io.trustedStreams()), between, result1, left, after, report) &&
+      io.stdin().bytes == after.bytes
+  }
+
+  // The report of a run that reads no file.
+  function Unread(raw: CommCmdRaw): Report
+  {
+    match raw.mode
+    case ModeHelp => Printed(HelpText(), 0)
+    case ModeVersion => Printed(VersionText(), 0)
+    case ModeConflict => Rejected("comm: multiple output delimiters specified\n", 1)
+    case ModeRun =>
+      if |raw.operands| < 2 then Rejected(MissingOperandText(raw.operands), 1)
+      else if |raw.operands| > 2 then Rejected(ExtraOperandText(raw.operands[2]), 1)
+      else Rejected(CliText.NotSupportedText("comm", "reading standard input twice"), 1)
+  }
+
+  twostate predicate PreparedSpec(raw: CommCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
+  {
+    if raw.mode.ModeRun? && |raw.operands| == 2 && raw.operands != ["-", "-"] then RunSpec(raw, io, report)
+    else io.stdin().bytes == old(io.stdin()).bytes && report == Unread(raw)
+  }
+
+  twostate predicate Spec(raw: CommCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
-  }
-  ghost predicate CompleteInputPrefixRelation(data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte, complete: BenchWorld.Bytes)
-  {
-    |complete| <= |data| && complete == data[..|complete|] &&
-    (complete == [] || complete[|complete| - 1] == delimiter) &&
-    forall i: nat | |complete| <= i < |data| :: data[i] != delimiter
-  }
-
-  predicate FirstReadAborts(cmd: Schema.CommCmd, first: BenchWorld.IOResult<BenchWorld.Bytes>)
-    ensures FirstReadAborts(cmd, first) ==> first.Err?
-  {
-    first.Err? && Render.RecordDelimiter(cmd.zeroTerminated) !in IOContract.ReadResultData(first)
-  }
-
-  function FailedReadMessage(cmd: Schema.CommCmd, first: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                                                             second: BenchWorld.IOResult<BenchWorld.Bytes>, leftFault: bool): BenchWorld.Bytes
-  {
-    var result := if leftFault then first else second;
-    match result
-    case Err(error) => InputErrorMessageSpec(if leftFault then cmd.input1 else cmd.input2, error)
-    case Ok(_) => []
-  }
-
-  ghost predicate ReadRecordsRelation(result: BenchWorld.IOResult<BenchWorld.Bytes>, delimiter: BenchWorld.RawByte,
-                                                                  records: seq<BenchWorld.Bytes>)
-  {
-    exists data: BenchWorld.Bytes ::
-      (if result.Ok? then data == result.v else CompleteInputPrefixRelation(IOContract.ReadResultData(result), delimiter, data)) &&
-      Render.RecordPartition(data, delimiter, records)
-  }
-
-  ghost predicate FailedMergeWitness(cmd: Schema.CommCmd, left: seq<BenchWorld.Bytes>, right: seq<BenchWorld.Bytes>,
-                                     leftFailed: bool, rightFailed: bool, output: BenchWorld.Bytes, leftFault: bool,
-                                     kinds: seq<Render.MergeKind>, leftStates: seq<seq<BenchWorld.Bytes>>, rightStates: seq<seq<BenchWorld.Bytes>>,
-                                     fragments: seq<BenchWorld.Bytes>, cuts: seq<nat>)
-  {
-    (leftFailed || rightFailed) &&
-    |leftStates| == |rightStates| == |kinds| + 1 && |fragments| == |kinds| &&
-    leftStates[0] == left && rightStates[0] == right &&
-    leftFault == (leftFailed && leftStates[|kinds|] == []) &&
-    (leftFault || (rightFailed && rightStates[|kinds|] == [])) &&
-    (forall i: nat | i < |kinds| ::
-       (!leftFailed || leftStates[i] != []) && (!rightFailed || rightStates[i] != []) &&
-       Render.MergeStepRelation(cmd, kinds[i], leftStates[i], leftStates[i + 1],
-                                rightStates[i], rightStates[i + 1], fragments[i])) &&
-    Render.FragmentsConcatenate(fragments, output, cuts)
-  }
-
-  // Partial read failures extend the existing byte-order model. GNU's per-file
-  // disorder-warning timing remains part of the documented sortedness gap above.
-  ghost predicate FailedReadOutputRelation(cmd: Schema.CommCmd,
-                                           first: BenchWorld.IOResult<BenchWorld.Bytes>, second: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                                                                                                     output: BenchWorld.Bytes, leftFault: bool)
-  {
-    exists left: seq<BenchWorld.Bytes>, right: seq<BenchWorld.Bytes>, kinds: seq<Render.MergeKind>,
-      leftStates: seq<seq<BenchWorld.Bytes>>, rightStates: seq<seq<BenchWorld.Bytes>>,
-      fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      ReadRecordsRelation(first, Render.RecordDelimiter(cmd.zeroTerminated), left) &&
-      ReadRecordsRelation(second, Render.RecordDelimiter(cmd.zeroTerminated), right) &&
-      FailedMergeWitness(cmd, left, right, first.Err?, second.Err?, output, leftFault,
-                         kinds, leftStates, rightStates, fragments, cuts)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

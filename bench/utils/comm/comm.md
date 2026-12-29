@@ -92,20 +92,23 @@ comm
 
 ## Benchmark scope
 
-Implemented: the sorted byte-record subset in the C locale: two operands with at most one
-`-`, `-1`, `-2`, `-3`, `-z`/`--zero-terminated`, `--output-delimiter`, `--total`, `--help`
-and `--version`.
+Implemented: two operands, of which one may be `-`; `-1`, `-2`, `-3`, `-z`/`--zero-terminated`,
+`--output-delimiter`, `--total`, `--help` and `--version`, with abbreviated long names and options
+after operands. The inputs are compared as byte strings, as in the C locale. Input that is not
+sorted is merged as it stands, with GNU's default check: a warning for each file that shows a
+disorder after a line was met that only one file has, and `comm: input is not in sorted order`
+with status 1 at the end.
 
 Not implemented:
 
-- Repeated standard input operands (`comm - -`) are rejected with a benchmark diagnostic. GNU
-  reads standard input twice and can report a file-descriptor error after partial output; the
-  `World` model represents standard input as a consumable byte stream, not as a reusable
-  descriptor.
-- GNU's sortedness diagnostics: default disorder detection, `--check-order` and
-  `--nocheck-order`. Unsorted input is rejected without GNU's partial output and file-specific
-  diagnostics. Upstream cases are `ooo`, `ooo2`, `ooo3`, `ooo4`, `ooo5`, `ooo5b`, `ooo5c`,
-  `ooo6`, `ooo7` and `ooo-prefix` in `coreutils/tests/misc/comm.pl`.
-- Locale-sensitive collation and multibyte behavior: lines are ordered by bytes.
-- Host write failures and low-level IO faults: output goes through the shared `World` stdout and
-  stderr transitions.
+- `--check-order` and `--nocheck-order`: they are reported as not supported.
+- Standard input as both operands (`comm - -`): reported as `reading standard input twice`.
+- Locale collation and multibyte behavior: lines are ordered by their bytes.
+
+Differences from GNU:
+
+- FILE1 is read to its end before FILE2 is opened. GNU reads only the first line of FILE1 by then,
+  so when FILE2 cannot be opened or read, GNU has taken less of a standard input that is FILE1.
+- A FILE that names a descriptor which the program was not given, such as `/dev/fd/9`, or
+  `/dev/fd/0` with a closed standard input, can reach a file that the runtime of the program holds
+  open there, where GNU reports that there is no such file.

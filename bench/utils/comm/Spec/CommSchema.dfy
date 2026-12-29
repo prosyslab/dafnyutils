@@ -1,174 +1,64 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module CommSchema {
-  import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype CommMode =
-    | ModeRun
-    | ModeHelp
-    | ModeVersion
-    | ModeMissingOperand
-    | ModeMissingOperandAfter(operand: string)
-    | ModeExtraOperand(operand: string)
-    | ModeMultipleOutputDelimiters
-    | ModeRepeatedStdinOperand
+  // ModeConflict: a second --output-delimiter has another value.
+  datatype CommMode = ModeRun | ModeHelp | ModeVersion | ModeConflict
 
-  datatype CommInput = Stdin | File(path: BenchWorld.Path)
-
+  // `hide1`, `hide2` and `hide3` are -1, -2 and -3. `delimiter` is the value of --output-delimiter.
   datatype CommCmdRaw = CommCmdRaw(
-    suppress1: bool,
-    suppress2: bool,
-    suppress3: bool,
+    mode: CommMode,
+    hide1: bool,
+    hide2: bool,
+    hide3: bool,
     total: bool,
     zeroTerminated: bool,
-    outputDelimiters: seq<string>,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
+    delimiter: OptionalString,
     operands: seq<string>
   )
 
-  datatype CommCmd = CommCmd(
-    mode: CommMode,
-    suppress1: bool,
-    suppress2: bool,
-    suppress3: bool,
-    total: bool,
-    zeroTerminated: bool,
-    outputDelimiter: BenchWorld.Bytes,
-    input1: CommInput,
-    input2: CommInput
-  )
-
-  method Schema() returns (s: CliTypes.CliSchema)
+  // The long options in the order of GNU's `longopts`.
+  method Schema() returns (schema: CliSchema)
   {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("comm.suppress1", ['1'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.suppress2", ['2'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.suppress3", ['3'], [], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.total", [], ["total"], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.zero_terminated", ['z'], ["zero-terminated"], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.output_delimiter", [], ["output-delimiter"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("comm.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("comm.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
-    );
+    schema := CliSchema([
+                          OptionDecl("comm.suppress1", ['1'], [], NoArg),
+                          OptionDecl("comm.suppress2", ['2'], [], NoArg),
+                          OptionDecl("comm.suppress3", ['3'], [], NoArg),
+                          UnsupportedOption([], ["check-order"], NoArg),
+                          UnsupportedOption([], ["nocheck-order"], NoArg),
+                          OptionDecl("comm.output_delimiter", [], ["output-delimiter"], ReqArg),
+                          OptionDecl("comm.total", [], ["total"], NoArg),
+                          OptionDecl("comm.zero_terminated", ['z'], ["zero-terminated"], NoArg),
+                          OptionDecl("comm.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("comm.version", [], ["version"], NoArg, Exits)
+                        ]);
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
+  // The reader stops at the first --help or --version. GNU stops at the first --output-delimiter whose value differs
+  // from an earlier one, before it reads any option that follows.
+  method Decode(parsed: ParsedArgs) returns (raw: CommCmdRaw)
   {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: CommCmdRaw)
-  {
-    var suppress1 := false;
-    var suppress2 := false;
-    var suppress3 := false;
-    var total := false;
-    var zeroTerminated := false;
-    var outputDelimiters: seq<string> := [];
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    raw := CommCmdRaw(ModeRun, false, false, false, false, false, None, parsed.positionals);
+    for i := 0 to |parsed.options|
     {
-      var occ := p.options[i];
-      if occ.key == "comm.suppress1" {
-        suppress1 := true;
-      }
-      if occ.key == "comm.suppress2" {
-        suppress2 := true;
-      }
-      if occ.key == "comm.suppress3" {
-        suppress3 := true;
-      }
-      if occ.key == "comm.total" {
-        total := true;
-      }
-      if occ.key == "comm.zero_terminated" {
-        zeroTerminated := true;
-      }
-      if occ.key == "comm.output_delimiter" {
-        match occ.value
-        case Some(value) =>
-          outputDelimiters := outputDelimiters + [value];
-        case None =>
-          outputDelimiters := outputDelimiters + [""];
-      }
-      if occ.key == "comm.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
+      var value := parsed.options[i].value;
+      match parsed.options[i].key
+      case "comm.help" => return raw.(mode := ModeHelp);
+      case "comm.version" => return raw.(mode := ModeVersion);
+      case "comm.suppress1" => raw := raw.(hide1 := true);
+      case "comm.suppress2" => raw := raw.(hide2 := true);
+      case "comm.suppress3" => raw := raw.(hide3 := true);
+      case "comm.total" => raw := raw.(total := true);
+      case "comm.zero_terminated" => raw := raw.(zeroTerminated := true);
+      case "comm.output_delimiter" =>
+        if value.Some? {
+          if raw.delimiter.Some? && raw.delimiter.value != value.value {
+            return raw.(mode := ModeConflict);
+          }
+          raw := raw.(delimiter := value);
         }
-      }
-      if occ.key == "comm.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
-        }
-      }
-      i := i + 1;
+      case _ =>
     }
-
-    raw := CommCmdRaw(
-      suppress1,
-      suppress2,
-      suppress3,
-      total,
-      zeroTerminated,
-      outputDelimiters,
-      seenHelp,
-      seenVersion,
-      helpTokenIndex,
-      versionTokenIndex,
-      p.positionals
-    );
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "comm: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'comm --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "comm: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'comm --help' for more information.\n"
-      else
-        "comm: invalid option\nTry 'comm --help' for more information.\n"
-    else if e.kind == CliTypes.MissingValue then
-      "comm: option '" + e.rawToken + "' requires an argument\n" +
-      "Try 'comm --help' for more information.\n"
-    else if e.kind == CliTypes.Ambiguous then
-      "comm: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'comm --help' for more information.\n"
-    else
-      "comm: parse error at token '" + e.rawToken + "'\n"
-  }
-
-  method CommFormatParseError(e: CliTypes.ParseError) returns (b: BenchWorld.Bytes)
-  {
-    b := Utf8.Encode(ParseErrorText(e));
-  }
-
-  method PlanParseFailure(
-    e: CliTypes.ParseError,
-    argv: seq<string>
-  ) returns (plan: CliTypes.CliPlan<CommCmdRaw>)
-  {
-    var msg := CommFormatParseError(e);
-    plan := CliTypes.CliEarlyExit(1, [], msg);
   }
 }

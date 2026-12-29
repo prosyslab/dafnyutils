@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -291,55 +293,119 @@ def test_invalid_short_option_matches_coreutils() -> None:
         assert_comm_parity(["-9", "a", "b"], cwd, check_stderr=True)
 
 
-def test_repeated_stdin_operand_reports_benchmark_diagnostic() -> None:
-    # Repeated stdin remains outside the model because GNU observes a second descriptor read error.
-    # upstream: none - Documents this benchmark slice rejecting repeated stdin operands instead.
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        cwd = Path(tmp_dir)
-        write_comm_inputs(cwd)
-
-        stdout, stderr, exit_code = run_bench_comm(["-", "-"], cwd, input_data=b"a\n")
-
-    assert stdout == b""
-    assert stderr == (
-        b"comm: repeated standard input operands are not supported by this benchmark slice\n"
-        b"Try 'comm --help' for more information.\n"
-    )
-    assert exit_code == 1
+def assert_exact_parity(args: list[str], cwd: Path, *, input_data: bytes = b"") -> None:
+    reference = run_system_comm(args, cwd, input_data=input_data)
+    bench = run_bench_comm(args, cwd, input_data=input_data)
+    assert_result_matches_reference(reference, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-def test_unsorted_inputs_report_benchmark_diagnostic() -> None:
-    # upstream: none - Documents this benchmark slice rejecting unsorted inputs instead of modeling
-    # upstream-reason: GNU's partial-output order diagnostics.
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        cwd = Path(tmp_dir)
-        _ = (cwd / "left").write_bytes(b"b\na\n")
-        _ = (cwd / "right").write_bytes(b"a\nb\n")
-
-        stdout, stderr, exit_code = run_bench_comm(["left", "right"], cwd)
-
-    assert stdout == b""
-    assert stderr == b"comm: input is not sorted in the benchmark-supported byte order\n"
-    assert exit_code == 1
-
-
-def test_help_and_version_exit_successfully() -> None:
-    # upstream: coreutils/tests/help/help-version.sh
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        cwd = Path(tmp_dir)
-        for args in (["--help"], ["--version"]):
-            ref = run_system_comm(args, cwd)
-            bench = run_bench_comm(args, cwd)
-            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
-
-
-def test_deferred_comm_regressions_inventory() -> None:
-    # Not ported yet: GNU's precise partial-output sortedness diagnostics plus
-    # `--check-order` and `--nocheck-order` are deferred.
-    # Not ported yet: repeated stdin operands cannot reproduce GNU's second-read
-    # file-descriptor diagnostic in the current World model.
+# Unsorted input is merged as it stands; GNU warns once for each file after it has met a line that
+# only one file has, and fails at the end.
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (b"1\n3", b"3\n2"),
+        (b"3\n1\n0", b"3\n2\n0"),
+        (b"3\n1", b"3\n2"),
+        (b"0\n3\n1", b"2\n3"),
+        (b"0\n3", b"2\n3\n1"),
+        (b"2\n1\n0", b"2\n1\n0"),
+        (b"Xa\nX\n", b""),
+        (b"b\na\n", b"a\nb\n"),
+        (b"b\nb\na\nz\n", b"b\n"),
+    ],
+)
+@pytest.mark.parametrize("options", [[], ["--total"], ["-12", "--total"], ["-3"]])
+def test_unsorted_inputs_match_coreutils(
+    tmp_path: Path, first: bytes, second: bytes, options: list[str]
+) -> None:
     # upstream: coreutils/tests/misc/comm.pl
-    pytest.skip("requires deferred comm options or sortedness diagnostics")
+    (tmp_path / "a").write_bytes(first)
+    (tmp_path / "b").write_bytes(second)
+    assert_exact_parity([*options, "a", "b"], tmp_path)
+
+
+# A warning that cannot flush standard output ends the run at the next line of output.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a", "b"],
+        ["--total", "a", "b"],
+        ["--total", "-1", "a", "b"],
+        ["--total", "-2", "a", "b"],
+        ["--total", "-23", "b", "a"],
+        ["--total", "-123", "a", "b"],
+        ["b", "a"],
+        ["a", "a"],
+        ["a", "missing"],
+        ["--help"],
+    ],
+)
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"1\n3\n2\n4\n")
+    (tmp_path / "b").write_bytes(b"2\n3\n1\n")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_COMM, BENCH_COMM_DLL, "comm", args, tmp_path, failure
+    )
+
+
+# FILE1 is read before FILE2 is opened, and a FILE that cannot be read ends the run.
+@pytest.mark.parametrize(
+    "args",
+    [["d", "missing"], ["missing", "d"], ["a", "d"], ["d", "a"], ["e", "d"], ["", "a"]],
+)
+def test_unreadable_operands_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    (tmp_path / "a").write_bytes(b"1\n")
+    (tmp_path / "e").write_bytes(b"")
+    (tmp_path / "d").mkdir()
+    assert_exact_parity(args, tmp_path)
+
+
+# The command line as GNU reads it: the conflict of two delimiters comes before all that follows.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--output-delimiter=a", "--output-delimiter=b", "--help"],
+        ["--output-delimiter=a", "--output-delimiter=b", "--bad"],
+        ["--output-delimiter=", "--output-delimiter=,", "--check-order"],
+        ["--help", "--output-delimiter=a", "--output-delimiter=b"],
+        ["--output-delimiter=a", "--help", "--bad"],
+        ["--help", "--bad"],
+        ["--total=3", "a", "b"],
+        ["-1x", "a", "b"],
+        ["--output-delimiter"],
+        ["--o", "x", "--t", "--z", "a", "b"],
+        ["a", "-12", "--", "b"],
+        ["a", "--"],
+        ["--version"],
+    ],
+)
+def test_command_line_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/comm.pl
+    write_comm_inputs(tmp_path)
+    assert_exact_parity(args, tmp_path)
+
+
+# What the benchmark leaves out is named as not supported, never as invalid.
+@pytest.mark.parametrize(
+    ("args", "feature"),
+    [
+        (["--check-order", "a", "b"], "option '--check-order'"),
+        (["--nocheck-order", "a", "b"], "option '--nocheck-order'"),
+        (["--c", "a", "b"], "option '--check-order'"),
+        (["-", "-"], "reading standard input twice"),
+    ],
+)
+def test_left_out_input_is_not_supported(tmp_path: Path, args: list[str], feature: str) -> None:
+    # upstream: none - the diagnostic of this benchmark
+    write_comm_inputs(tmp_path)
+    bench = run_bench_comm(args, tmp_path, input_data=b"a\n")
+    assert bench == (b"", f"comm: {feature} is not supported by this benchmark\n".encode(), 1)
 
 
 @pytest.mark.dafny_verify
