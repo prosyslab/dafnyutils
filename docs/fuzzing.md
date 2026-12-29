@@ -529,16 +529,21 @@ comparison does not exclude their effects on output bytes; investigate such
 differences without weakening the comparator.
 
 Generated option pools are restricted to the current benchmark scope, even
-when informational output matches GNU's complete help text. The declared
-scopes for `fold`, `seq`, `ls`, `stat`, `tee`, `tr` and `wc` apply to both
-discovered options and an explicit `--opts` list. For example, character mode
-(`fold -c`, `--characters`), custom numeric formats (`seq -f`, `--format`),
-pipe/output-error policies (`tee -p`, `--output-error`), complement/truncation
-(`tr -c`, `-C`, `-t`, `--complement`, `--truncate-set1`) and file-list input
+when informational output matches GNU's complete help text. A utility that
+leaves options out declares its scope in
+[capabilities.rs](../tools/coreutils_fuzzer/src/utils/capabilities.rs), and the
+scope applies to both discovered options and an explicit `--opts` list. For
+example, character mode (`fold -c`, `--characters`), field selection (`cut -f`),
+custom numeric formats (`seq -f`, `--format`), replacing a destination
+(`ln -f`), follow mode (`tail -f`), pipe/output-error policies (`tee -p`,
+`--output-error`), complement/truncation (`tr -c`, `-C`, `-t`, `--complement`,
+`--truncate-set1`), NUL records (`uniq -z`) and file-list input
 (`wc --files0-from`) are outside these scopes. Supported options and malformed
 uses of them remain eligible. Metrics record `generated_option_scope`,
 `excluded_options` and the effective option pool; excluded options also appear
-in the campaign log.
+in the campaign log. Without `-p` or `--portability`, `pathchk` gets only names
+within the portable length limits, since a longer missing name needs limits of
+the file system that the model lacks.
 
 `stat` run cases retain an explicit `-c`/`--format` option during generation,
 corpus mutation and shrinking. Help/version requests and missing format-value
@@ -564,7 +569,8 @@ All of a utility's input grammar and scenarios live in one module. Start from
    [generators/mod.rs](../tools/coreutils_fuzzer/src/fuzz/input/generators/mod.rs).
 3. **Register the capability** in
    [capabilities.rs](../tools/coreutils_fuzzer/src/utils/capabilities.rs), using
-   the new generator and the required input/runtime policies.
+   the new generator, the required input/runtime policies and, for a utility that
+   leaves options out, its `generated_options`.
 4. **Try it.** Check that valid and error forms are reachable, run a real
    GNU/Dafny scenario through the wrapper, and confirm the new ID and duration
    fields appear in fresh metrics.

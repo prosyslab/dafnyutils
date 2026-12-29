@@ -21,6 +21,7 @@ const OPTION: Atom = Atom::Value(ValueSource::Values(&[
     "--ver",
 ]));
 const NAME: Atom = Atom::Value(ValueSource::Generated(name));
+const SHORT_NAME: Atom = Atom::Value(ValueSource::Generated(short_name));
 const INVALID: Atom = Atom::Value(ValueSource::Values(&[
     "-x",
     "-pPx",
@@ -43,6 +44,11 @@ static ARGV_PATTERN: ArgvPattern = ArgvPattern::new(&[
         Element::once(Atom::Literal("--")),
         Element::repeated(1, 4, NAME),
     ]),
+    Alternative::new(&[Element::repeated(0, 4, SHORT_NAME)]),
+    Alternative::new(&[
+        Element::once(Atom::Literal("-P")),
+        Element::repeated(0, 4, SHORT_NAME),
+    ]),
     Alternative::new(&[Element::once(INVALID)]),
     Alternative::new(&[
         Element::once(Atom::Literal("--help")),
@@ -50,14 +56,19 @@ static ARGV_PATTERN: ArgvPattern = ArgvPattern::new(&[
     ]),
 ]);
 
+// Without -p the benchmark needs the file system limits for a missing name of 256 bytes or more or
+// with a component longer than 14 bytes, so those names are generated only for -p and --portability.
 fn in_scope(argv: &[String]) -> bool {
     let mut basic = false;
+    let mut operands: &[String] = &[];
     for (index, token) in argv.iter().enumerate() {
         if token == "--" {
-            return basic || index + 1 == argv.len();
+            operands = &argv[index + 1..];
+            break;
         }
         if token == "-" || !token.starts_with('-') {
-            return basic;
+            operands = &argv[index..];
+            break;
         }
         if let Some(name) = token.strip_prefix("--") {
             if !"portability".starts_with(name) {
@@ -70,16 +81,45 @@ fn in_scope(argv: &[String]) -> bool {
             basic |= token.contains('p');
         }
     }
-    true
+    basic || operands.iter().all(|name| within_portable_limits(name))
 }
 
-fn name(_context: &ValueContext<'_>, rng: &mut StdRng) -> String {
-    let mut chars: Vec<_> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/"
+fn within_portable_limits(name: &str) -> bool {
+    name.len() < 256 && name.split('/').all(|component| component.len() <= 14)
+}
+
+fn name_characters(rng: &mut StdRng) -> Vec<char> {
+    let mut chars: Vec<_> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
         .chars()
         .collect();
     if rng.random_bool(0.5) {
         chars.extend(" @'\"\\\n\té한😀".chars());
     }
+    chars
+}
+
+// Components of at most 14 bytes, which the check without -p accepts for a missing name.
+fn short_name(_context: &ValueContext<'_>, rng: &mut StdRng) -> String {
+    let chars = name_characters(rng);
+    let components: Vec<String> = (0..rng.random_range(1..=4))
+        .map(|_| {
+            let limit = rng.random_range(0..=14);
+            let mut component = String::new();
+            loop {
+                let next = chars[rng.random_range(0..chars.len())];
+                if component.len() + next.len_utf8() > limit {
+                    return component;
+                }
+                component.push(next);
+            }
+        })
+        .collect();
+    components.join("/")
+}
+
+fn name(_context: &ValueContext<'_>, rng: &mut StdRng) -> String {
+    let mut chars = name_characters(rng);
+    chars.push('/');
     let length = if rng.random_bool(0.5) {
         rng.random_range(0..=32)
     } else {
@@ -131,6 +171,8 @@ pub(super) fn scenario_case(iteration: usize) -> Option<GeneratedCase> {
         26 => support::case(vec!["-p", "a\nb"], fixture, b""),
         27 => support::case(vec!["-p", "a'b"], fixture, b""),
         28 => support::case(vec!["--portability", "--", "-"], fixture, b""),
+        29 => support::case(vec!["foo/bar.txt", ""], fixture, b""),
+        30 => support::case(vec!["-P", "a/-b", "a@b"], fixture, b""),
         _ => return None,
     })
 }
@@ -139,19 +181,25 @@ pub(super) fn scenario_case(iteration: usize) -> Option<GeneratedCase> {
 mod tests {
     use super::in_scope;
 
-    // The portability slice follows GNU's stop-at-first-operand option boundary.
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    // Portability mode takes long names; an option after the first name is one more name.
     #[test]
     fn scope_guard_observes_the_first_operand() {
-        let args = |values: &[&str]| {
-            values
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect::<Vec<_>>()
-        };
-        assert!(in_scope(&args(&["-p", "foo", "--help"])));
-        assert!(in_scope(&args(&["--portability", "foo", "-p"])));
-        assert!(!in_scope(&args(&["foo", "-p"])));
-        assert!(!in_scope(&args(&["-P", "foo", "-p"])));
-        assert!(!in_scope(&args(&["--", "-p"])));
+        assert!(in_scope(&args(&["-p", "abcdefghijklmno", "--help"])));
+        assert!(in_scope(&args(&["--portability", "abcdefghijklmno", "-p"])));
+        assert!(!in_scope(&args(&["abcdefghijklmno", "-p"])));
+        assert!(!in_scope(&args(&["--", "abcdefghijklmno"])));
+    }
+
+    // Without -p only names within the portable limits are in scope.
+    #[test]
+    fn scope_guard_limits_names_of_the_default_check() {
+        assert!(in_scope(&args(&["abcdefghijklmn/abcdefghijklmn"])));
+        assert!(in_scope(&args(&["-P", "foo", "-p"])));
+        assert!(!in_scope(&args(&["-P", "abcdefghijklmno"])));
+        assert!(!in_scope(&args(&[&"a/".repeat(128)])));
     }
 }

@@ -85,6 +85,17 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     UtilityCapability {
         stdin_policy: StdinPolicy::Comm,
         option_value_flags: &["--output-delimiter"],
+        generated_options: Some(&[
+            "-1",
+            "-2",
+            "-3",
+            "--output-delimiter",
+            "--total",
+            "-z",
+            "--zero-terminated",
+            "--help",
+            "--version",
+        ]),
         ..capability!("comm", comm)
     },
     UtilityCapability {
@@ -96,6 +107,19 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     UtilityCapability {
         stdin_policy: StdinPolicy::Stream,
         option_value_flags: &["-b", "--bytes", "-c", "--characters", "--output-delimiter"],
+        generated_options: Some(&[
+            "-b",
+            "--bytes",
+            "-c",
+            "--characters",
+            "-n",
+            "--complement",
+            "--output-delimiter",
+            "-z",
+            "--zero-terminated",
+            "--help",
+            "--version",
+        ]),
         ..capability!("cut", cut)
     },
     UtilityCapability {
@@ -224,7 +248,10 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
         ..capability!("join", join)
     },
     capability!("link", link),
-    capability!("ln", ln),
+    UtilityCapability {
+        generated_options: Some(&["-s", "--symbolic", "--help", "--version"]),
+        ..capability!("ln", ln)
+    },
     capability!("logname", logname),
     UtilityCapability {
         option_value_flags: &["--block-size", "--time", "--time-style"],
@@ -283,6 +310,16 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
             "-s",
             "--number-separator",
         ],
+        generated_options: Some(&[
+            "-b",
+            "--body-numbering",
+            "-n",
+            "--number-format",
+            "-s",
+            "--number-separator",
+            "--help",
+            "--version",
+        ]),
         ..capability!("nl", nl)
     },
     UtilityCapability {
@@ -294,7 +331,23 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     capability!("printenv", printenv),
     capability!("printf", printf),
     capability!("pwd", pwd),
-    capability!("readlink", readlink),
+    UtilityCapability {
+        generated_options: Some(&[
+            "-n",
+            "--no-newline",
+            "-q",
+            "--quiet",
+            "-s",
+            "--silent",
+            "-v",
+            "--verbose",
+            "-z",
+            "--zero",
+            "--help",
+            "--version",
+        ]),
+        ..capability!("readlink", readlink)
+    },
     UtilityCapability {
         option_value_flags: &["--relative-to", "--relative-base"],
         generated_options: Some(&[
@@ -378,6 +431,21 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
         path_operand_policy: PathOperandPolicy::Tail,
         stdin_policy: StdinPolicy::Tail,
         option_value_flags: &["-c", "--bytes", "-n", "--lines"],
+        generated_options: Some(&[
+            "-c",
+            "--bytes",
+            "-n",
+            "--lines",
+            "-q",
+            "--quiet",
+            "--silent",
+            "-v",
+            "--verbose",
+            "-z",
+            "--zero-terminated",
+            "--help",
+            "--version",
+        ]),
         ..capability!("tail", tail)
     },
     UtilityCapability {
@@ -422,6 +490,18 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     UtilityCapability {
         path_operand_policy: PathOperandPolicy::First,
         stdin_policy: StdinPolicy::Uniq,
+        generated_options: Some(&[
+            "-c",
+            "--count",
+            "-d",
+            "--repeated",
+            "-i",
+            "--ignore-case",
+            "-u",
+            "--unique",
+            "--help",
+            "--version",
+        ]),
         ..capability!("uniq", uniq)
     },
     UtilityCapability {
