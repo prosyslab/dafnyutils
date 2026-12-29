@@ -13,134 +13,6 @@ module PathchkCore {
   import opened PathchkSchema
   import opened PathchkSpec
 
-  // The quoting functions below build from the end of the text in loops, so that a name of any length
-  // needs no deep recursion.
-  method Encode(text: string) returns (encoded: Bytes)
-    ensures encoded == Utf8.Encode(text)
-  {
-    var i := |text|;
-    encoded := [];
-    while i > 0
-      invariant 0 <= i <= |text|
-      invariant encoded == Utf8.Encode(text[i..])
-      decreases i
-    {
-      i := i - 1;
-      assert text[i..][1..] == text[i + 1..];
-      encoded := Utf8.EncodeChar(text[i]) + encoded;
-    }
-  }
-
-  method CQuoteBody(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == Quote.SpecCQuoteBytes(bytes)
-  {
-    var i := |bytes|;
-    quoted := [];
-    while i > 0
-      invariant 0 <= i <= |bytes|
-      invariant quoted == Quote.SpecCQuoteBytes(bytes[i..])
-      decreases i
-    {
-      i := i - 1;
-      assert bytes[i..][1..] == bytes[i + 1..];
-      var escaped := if bytes[i] == 0 as char then Quote.SpecNulEscape(bytes[i + 1..])
-      else Quote.SpecCQuoteByte(bytes[i]);
-      quoted := escaped + quoted;
-    }
-  }
-
-  method ShellCompatibleTail(bytes: Bytes) returns (compatible: bool)
-    ensures compatible == Quote.SpecShellCompatibleTail(bytes)
-  {
-    var i := |bytes|;
-    compatible := true;
-    while i > 0
-      invariant 0 <= i <= |bytes|
-      invariant compatible == Quote.SpecShellCompatibleTail(bytes[i..])
-      decreases i
-    {
-      i := i - 1;
-      assert bytes[i..][1..] == bytes[i + 1..];
-      compatible := Quote.SpecShellCompatibleByte(bytes[i], false, false) && compatible;
-    }
-  }
-
-  method ShellEscapeTail(bytes: Bytes) returns (plain: Bytes)
-    ensures plain == Quote.SpecShellEscapeTail(bytes, false)
-  {
-    var i := |bytes|;
-    plain := "'";
-    var active: Bytes := "'";
-    while i > 0
-      invariant 0 <= i <= |bytes|
-      invariant plain == Quote.SpecShellEscapeTail(bytes[i..], false)
-      invariant active == Quote.SpecShellEscapeTail(bytes[i..], true)
-      decreases i
-    {
-      i := i - 1;
-      assert bytes[i..][1..] == bytes[i + 1..];
-      var byte := bytes[i];
-      if byte == '\'' {
-        plain := "'\\''" + plain;
-        active := plain;
-      } else if Quote.SpecNeedsAnsiEscape(byte) {
-        active := Quote.SpecAnsiEscape(byte) + active;
-        plain := "'$'" + active;
-      } else {
-        plain := [byte] + plain;
-        active := "''" + plain;
-      }
-    }
-  }
-
-  method QuoteAf(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == Quote.SpecQuoteAfBytes(bytes)
-  {
-    var compatible := true;
-    if |bytes| > 0 {
-      compatible := ShellCompatibleTail(bytes[1..]);
-      compatible := Quote.SpecShellCompatibleByte(bytes[0], true, |bytes| == 1) && compatible;
-    }
-    if Quote.SpecContainsApostrophe(bytes) && compatible {
-      var body := CQuoteBody(bytes);
-      quoted := "\"" + body + "\"";
-    } else {
-      var body := ShellEscapeTail(bytes);
-      quoted := "'" + body;
-    }
-  }
-
-  method QuoteTriggerTail(bytes: Bytes) returns (found: bool)
-    ensures found == Quote.SpecHasShellQuoteTriggerTail(bytes)
-  {
-    var i := |bytes|;
-    found := false;
-    while i > 0
-      invariant 0 <= i <= |bytes|
-      invariant found == Quote.SpecHasShellQuoteTriggerTail(bytes[i..])
-      decreases i
-    {
-      i := i - 1;
-      assert bytes[i..][1..] == bytes[i + 1..];
-      found := Quote.SpecShellQuoteTriggerByte(bytes[i], false, false) || found;
-    }
-  }
-
-  method QuoteF(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == Quote.SpecQuoteFBytes(bytes)
-  {
-    var trigger := false;
-    if |bytes| > 0 {
-      trigger := QuoteTriggerTail(bytes[1..]);
-      trigger := Quote.SpecShellQuoteTriggerByte(bytes[0], true, |bytes| == 1) || trigger;
-    }
-    if |bytes| == 0 || trigger {
-      quoted := QuoteAf(bytes);
-    } else {
-      quoted := bytes;
-    }
-  }
-
   method ScanLeadingHyphen(data: Bytes) returns (found: bool)
     ensures found == LeadingHyphen(data)
   {
@@ -233,11 +105,11 @@ module PathchkCore {
   {
     var index := ScanPortable(data);
     if index < |data| {
-      var quoted := QuoteAf(data);
+      var quoted := Quote.SpecQuoteAfBytes(data);
       return NonPortableText(data[index], quoted);
     }
     if |data| >= PathMinimum {
-      var quoted := QuoteAf(data);
+      var quoted := Quote.SpecQuoteAfBytes(data);
       return LengthText(PathMinimum - 1, |data|, PathSubject(quoted));
     }
     var found, start, end := FindLongComponent(data);
@@ -265,13 +137,13 @@ module PathchkCore {
     if err == 0 {
       line := [];
     } else if err != Errno.ENOENT || data == [] {
-      var name := QuoteF(data);
+      var name := Quote.SpecQuoteFBytes(data);
       var reason := io.GetCLocaleErrnoText(err);
       line := FileErrorText(name, reason);
     } else {
       var found, start, end := FindLongComponent(data);
       if |data| >= PathMinimum || found {
-        var quoted := QuoteAf(data);
+        var quoted := Quote.SpecQuoteAfBytes(data);
         line := UnsupportedNameText(quoted);
       } else {
         line := [];
@@ -286,11 +158,11 @@ module PathchkCore {
     ensures NameLine(raw, path, io.fs(), io.statusObservations(), io.trustedNativeFailures(),
                      old(io.statusCursor()), io.statusCursor(), line)
   {
-    var data := Encode(path);
+    var data := Utf8.Encode(path);
     if raw.extra {
       var found := ScanLeadingHyphen(data);
       if found {
-        var quoted := QuoteAf(data);
+        var quoted := Quote.SpecQuoteAfBytes(data);
         return LeadingHyphenText(quoted);
       }
     }

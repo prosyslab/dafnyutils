@@ -94,7 +94,7 @@ module JoinCore {
       var pieces := SplitList(raw.last);
       named := pieces[0];
     }
-    var quoted := QuoteText(named);
+    var quoted := Quote(named);
     text := "join: missing operand after " + quoted + "\n" + CliText.TryHelpText("join");
   }
 

@@ -17,108 +17,6 @@ module CutCore {
   import opened InputFiles
   import opened Sequences
 
-  // StringEscaping.SpecLocaleQuoteBytes, without recursion.
-  method LocaleQuote(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == StringEscaping.SpecLocaleQuoteBytes(bytes)
-  {
-    var body: Bytes := [];
-    for i := |bytes| downto 0
-      invariant body == StringEscaping.SpecLocaleQuoteBody(bytes[i..])
-    {
-      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
-      var piece := if bytes[i] == 0 as char then StringEscaping.SpecNulEscape(bytes[i + 1..])
-      else StringEscaping.SpecLocaleQuoteByte(bytes[i]);
-      body := piece + body;
-    }
-    assert bytes[0..] == bytes;
-    quoted := "'" + body + "'";
-  }
-
-  method QuoteText(text: string) returns (quoted: Bytes)
-    ensures quoted == Quote(text)
-  {
-    var bytes := Utf8.Encode(text);
-    quoted := LocaleQuote(bytes);
-  }
-
-  // StringEscaping.SpecCQuoteBytes, without recursion.
-  method CBody(bytes: Bytes) returns (body: Bytes)
-    ensures body == StringEscaping.SpecCQuoteBytes(bytes)
-  {
-    body := [];
-    for i := |bytes| downto 0
-      invariant body == StringEscaping.SpecCQuoteBytes(bytes[i..])
-    {
-      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
-      var piece := if bytes[i] == 0 as char then StringEscaping.SpecNulEscape(bytes[i + 1..])
-      else StringEscaping.SpecCQuoteByte(bytes[i]);
-      body := piece + body;
-    }
-    assert bytes[0..] == bytes;
-  }
-
-  // StringEscaping.SpecShellEscapeTail from the start, without recursion.
-  method ShellEscape(bytes: Bytes) returns (escaped: Bytes)
-    ensures escaped == StringEscaping.SpecShellEscapeTail(bytes, false)
-  {
-    escaped := [];
-    var ansi := false;
-    assert bytes[0..] == bytes;
-    for i := 0 to |bytes|
-      invariant StringEscaping.SpecShellEscapeTail(bytes, false) ==
-                escaped + StringEscaping.SpecShellEscapeTail(bytes[i..], ansi)
-    {
-      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
-      var byte := bytes[i];
-      var piece: Bytes;
-      var next := false;
-      if byte == '\'' {
-        piece := "'\\''";
-      } else if StringEscaping.SpecNeedsAnsiEscape(byte) {
-        piece := (if ansi then [] else "'$'") + StringEscaping.SpecAnsiEscape(byte);
-        next := true;
-      } else {
-        piece := (if ansi then "''" else []) + [byte];
-      }
-      assert StringEscaping.SpecShellEscapeTail(bytes[i..], ansi) ==
-             piece + StringEscaping.SpecShellEscapeTail(bytes[i + 1..], next);
-      escaped, ansi := escaped + piece, next;
-    }
-    assert bytes[|bytes|..] == [];
-    escaped := escaped + "'";
-  }
-
-  // StringEscaping.SpecQuoteFBytes, without recursion: an operand can be longer than the stack allows.
-  method QuoteName(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == StringEscaping.SpecQuoteFBytes(bytes)
-  {
-    var trigger := false;
-    var compatible := true;
-    if |bytes| != 0 {
-      for i := |bytes| downto 1
-        invariant trigger == StringEscaping.SpecHasShellQuoteTriggerTail(bytes[i..])
-        invariant compatible == StringEscaping.SpecShellCompatibleTail(bytes[i..])
-      {
-        assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
-        trigger := StringEscaping.SpecShellQuoteTriggerByte(bytes[i], false, false) || trigger;
-        compatible := StringEscaping.SpecShellCompatibleByte(bytes[i], false, false) && compatible;
-      }
-      trigger := StringEscaping.SpecShellQuoteTriggerByte(bytes[0], true, |bytes| == 1) || trigger;
-      compatible := StringEscaping.SpecShellCompatibleByte(bytes[0], true, |bytes| == 1) && compatible;
-      if !trigger {
-        return bytes;
-      }
-    }
-    assert compatible == StringEscaping.SpecAllShellCompatible(bytes);
-    if StringEscaping.SpecContainsApostrophe(bytes) && compatible {
-      var body := CBody(bytes);
-      quoted := "\"" + body + "\"";
-    } else {
-      var escaped := ShellEscape(bytes);
-      quoted := "'" + escaped;
-    }
-  }
-
   method ErrorMessage(input: Input, reason: string) returns (message: Bytes)
     ensures message == InputErrorText(input, reason)
   {
@@ -126,7 +24,7 @@ module CutCore {
     if input.File? {
       name := Utf8.Encode(input.path);
     }
-    var quoted := QuoteName(name);
+    var quoted := StringEscaping.SpecQuoteFBytes(name);
     var text := Utf8.Encode(reason);
     message := "cut: " + quoted + ": " + text + "\n";
   }
@@ -148,7 +46,7 @@ module CutCore {
     assert end < |list| ==> list[end..][0] == list[end];
     assert LeadingDigits(list[end..]) == "";
     assert LeadingDigits(list[start..]) == list[start..end];
-    var digits := QuoteText(list[start..end]);
+    var digits := Quote(list[start..end]);
     message := UsageText("byte/character offset " + digits + " is too large");
   }
 
@@ -285,7 +183,7 @@ module CutCore {
         fault := TooLarge(list, r.side);
       }
     } else {
-      var rest := QuoteText(list[p..]);
+      var rest := Quote(list[p..]);
       fault := UsageText("invalid byte/character position " + rest);
       assert fault == Fault(list, p) by {
         reveal Fault, IsSeparator, IsDigit;

@@ -13,28 +13,6 @@ module JoinArgsCore {
   import opened Sequences
   import opened JoinArgsProof
 
-  method LocaleQuote(bytes: Bytes) returns (quoted: Bytes)
-    ensures quoted == StringEscaping.SpecLocaleQuoteBytes(bytes)
-  {
-    var body: Bytes := [];
-    for i := |bytes| downto 0
-      invariant body == StringEscaping.SpecLocaleQuoteBody(bytes[i..])
-    {
-      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
-      var piece := if bytes[i] == 0 as char then StringEscaping.SpecNulEscape(bytes[i + 1..])
-      else StringEscaping.SpecLocaleQuoteByte(bytes[i]);
-      body := piece + body;
-    }
-    assert bytes[0..] == bytes;
-    quoted := "'" + body + "'";
-  }
-
-  method QuoteText(text: string) returns (quoted: Bytes)
-    ensures quoted == Quote(text)
-  {
-    quoted := LocaleQuote(Utf8.Encode(text));
-  }
-
   // The number in `text` as strtol reads it. `value` is exact unless it is out of range.
   method ParseNumber(text: string) returns (isNumber: bool, outOfRange: bool, value: int)
     ensures isNumber == IsNumber(text)
@@ -134,11 +112,11 @@ module JoinArgsCore {
     }
     if item == "0" {
     } else if item != "" && item[0] == '0' {
-      var quoted := QuoteText(item);
+      var quoted := Quote(item);
       fault := "join: invalid field specifier: " + quoted + "\n";
     } else if named {
       if |item| < 2 || item[1] != '.' {
-        var quoted := QuoteText(item);
+        var quoted := Quote(item);
         fault := "join: invalid field specifier: " + quoted + "\n";
         if |item| >= 2 {
           var valid, index, _ := FieldNumber(item[2..]);
@@ -149,14 +127,14 @@ module JoinArgsCore {
       } else {
         var valid, index, _ := FieldNumber(item[2..]);
         if !valid {
-          var quoted := QuoteText(item[2..]);
+          var quoted := Quote(item[2..]);
           fault := "join: invalid field number: " + quoted + "\n";
         } else {
           column := Column(if item[0] == '1' then 1 else 2, index);
         }
       }
     } else {
-      var quoted := QuoteText(item);
+      var quoted := Quote(item);
       fault := "join: invalid file number in field spec: " + quoted + "\n";
     }
   }
@@ -258,7 +236,7 @@ module JoinArgsCore {
     FaultOfOperand(args, p, takes, q);
     if takes && q > 0 && args[q - 1].ShortJoin? {
       if !ValidField(args[q].text) {
-        var quoted := QuoteText(args[q].text);
+        var quoted := Quote(args[q].text);
         fault := "join: invalid field number: " + quoted + "\n";
       } else {
         fault := SettersFault(s.setters, setters);
@@ -294,7 +272,7 @@ module JoinArgsCore {
         numbers := [text];
         var isNumber, outOfRange, value := ParseNumber(text);
         if !(isNumber && !outOfRange && (value == 1 || value == 2)) {
-          var quoted := QuoteText(text);
+          var quoted := Quote(text);
           fault := "join: invalid file number: " + quoted + "\n";
         }
       case Filler(text) =>
@@ -308,7 +286,7 @@ module JoinArgsCore {
       case Tab(text) =>
         TabFault(args, p, s.filler, s.tab);
         if MultiByteTab(text) {
-          var quoted := QuoteText(text);
+          var quoted := Quote(text);
           fault := "join: multi-character tab " + quoted + "\n";
         } else if s.tab != [] && TabByte(s.tab[0]) != TabByte(text) {
           fault := "join: incompatible tabs\n";
@@ -320,7 +298,7 @@ module JoinArgsCore {
         numbers := [text];
         var valid, index, _ := FieldNumber(text);
         if !valid {
-          var quoted := QuoteText(text);
+          var quoted := Quote(text);
           fault := "join: invalid field number: " + quoted + "\n";
         } else {
           setters := Settings(side, index);
