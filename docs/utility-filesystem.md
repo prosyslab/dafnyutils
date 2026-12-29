@@ -130,32 +130,28 @@ shared [`Emitted`](../bench/core/Emission.dfy).
 
 ### Implementation
 
-[LsCore.Prepare](../bench/utils/ls/Impl/LsCore.dfy#L3064) resolves formatting parameters
-from options, environment, and the current time, then observes each operand.
-Directory collection filters entries, obtains metadata when the requested display
-or ordering needs it, and renders names or aligned metadata fields. Sorting
-orders the observations before output groups and directory headings are assembled.
-[WalkDirectoryRecursive](../bench/utils/ls/Impl/LsCore.dfy#L2567) lists a directory and
-its eligible descendants, using opened-directory identities to detect ancestor
-cycles. Native calls are wrapped by
-[LsNativeCore](../bench/utils/ls/Impl/LsNativeCore.dfy), retaining their status ordinals
-and directory-capability context.
+[LsCore.Prepare](../bench/utils/ls/Impl/LsCore.dfy) first judges the values of
+`--block-size` and `--time` in command-line order and ends the run at the first one
+that GNU refuses. `ListRun` settles the time style, the field, the sort order and the
+units from the options and the environment. `ListOperands` looks at every operand,
+sorts them and lists those that are not directories; `ListDirectory` then opens a
+directory, reads its names to the end, asks for a status where the display or the
+order needs one, sorts, and renders. With `-R` it lists the subdirectories in the same
+way and keeps the identities of the directories above, so that a cycle is reported
+and the recursion ends.
 
 ### Proof idea
 
-[LsSpec.EntrySortingRelation](../bench/utils/ls/Spec/LsSpec.dfy#L1363) requires both a
-permutation and the requested pairwise ordering; the sorting proof establishes
-both properties. [DirectoryListingRelation](../bench/utils/ls/Spec/LsSpec.dfy#L1618)
-connects the observed entry set, sorted records, rendered fragments, totals, and
-read/close diagnostics. [RunRelation](../bench/utils/ls/Spec/LsSpec.dfy#L2131) joins
-operand observations, status intervals, sorted output groups, diagnostic order,
-and the operand-based exit classification. Recursive witnesses provide the same
-connection for descendants and cycles. Separately,
-[LsNativeSpec.TraceFields](../bench/utils/ls/Spec/LsNativeSpec.dfy#L62) requires every
-native call to satisfy its contract and adjacent context states to connect;
-[LsRunNativeProof.RunWitness](../bench/utils/ls/Proof/LsRunNativeProof.dfy#L9) incorporates
-that trace into the run relation. This proves orchestration and rendering relative
-to observed native results, including incomplete directory reads.
+[LsSpec.Listed](../bench/utils/ls/Spec/LsSpec.dfy) relates a directory name to the
+report of its listing: the names that the reads gave, one status answer for each
+name that needs one, an order of these entries, and one write for each line.
+`Listing` does the same for the operands, and `Child` connects a directory to the
+listings below it. The answers of status calls and reads are those of the IO
+contracts, so the relation does not count calls.
+[LsProof](../bench/utils/ls/Proof/LsProof.dfy) shows that the order of entries is a
+strict order, which makes the merge sort of the Core correct, and that a SIZE has one
+reading. [LsCalendar](../bench/utils/ls/Proof/LsCalendar.dfy) turns seconds into the
+calendar date that [LsTime](../bench/utils/ls/Spec/LsTime.dfy) states.
 
 ## mkdir
 

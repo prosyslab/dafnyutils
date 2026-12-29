@@ -1,140 +1,142 @@
+include "../../../core/Decimal.dfy"
+
+// The times that a long listing shows, in the UTC time zone and the C locale.
 module LsTime {
-  datatype CivilDate = CivilDate(year: int, month: nat, day: nat)
-  datatype UtcParts = UtcParts(date: CivilDate, hour: nat, minute: nat, second: nat)
+  import Decimal
 
-  function FloorDiv(value: int, divisor: nat): int
-    requires divisor > 0
+  // The time styles: the default of the C locale, full-iso, long-iso, iso and "+%s".
+  datatype TimeForm = LocaleForm | FullIsoForm | LongIsoForm | IsoForm | EpochForm
+
+  datatype Civil = Civil(year: int, month: int, day: int, hour: int, minute: int, second: int)
+
+  // Number of Gregorian days before March 1 of a proleptic year, up to a constant.
+  opaque function MarchYearStart(year: int): int
   {
-    if value >= 0 then value / divisor
-    else -((-value + divisor - 1) / divisor)
+    365 * year + year / 4 - year / 100 + year / 400
   }
 
-  function FloorMod(value: int, divisor: nat): nat
-    requires divisor > 0
+  function Leap(year: int): bool
   {
-    (value - FloorDiv(value, divisor) * divisor) as nat
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
   }
 
-  // Howard Hinnant's civil-from-days transformation, with day zero at 1970-01-01.
-  function CivilFromDays(daysSinceEpoch: int): CivilDate
+  function MarchMonthStart(month: int): int
   {
-    var z := daysSinceEpoch + 719468;
-    var era := FloorDiv(z, 146097);
-    var dayOfEra := z - era * 146097;
-    var yearOfEra :=
-      (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
-    var year := yearOfEra + era * 400;
-    var dayOfYear := dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
-    var monthPrime := (5 * dayOfYear + 2) / 153;
-    var day := dayOfYear - (153 * monthPrime + 2) / 5 + 1;
-    var month := monthPrime + (if monthPrime < 10 then 3 else -9);
-    CivilDate(year + (if month <= 2 then 1 else 0), month as nat, day as nat)
+    (153 * month + 2) / 5
   }
 
-  function Digit(d: nat): char
-    requires d < 10
+  function MonthLength(year: int, month: int): int
   {
-    if d == 0 then '0' else if d == 1 then '1' else if d == 2 then '2'
-    else if d == 3 then '3' else if d == 4 then '4' else if d == 5 then '5'
-    else if d == 6 then '6' else if d == 7 then '7' else if d == 8 then '8' else '9'
+    if month == 2 then (if Leap(year) then 29 else 28)
+    else if month in {4, 6, 9, 11} then 30 else 31
   }
 
-  function NatText(value: nat): string
-    decreases value
+  // `civil` is the date and time of day of `seconds` after 1970-01-01 00:00:00.
+  predicate Calendar(seconds: int, civil: Civil)
   {
-    if value < 10 then [Digit(value)]
-    else NatText(value / 10) + [Digit(value % 10)]
+    1 <= civil.month <= 12 && 1 <= civil.day <= MonthLength(civil.year, civil.month) &&
+    0 <= civil.hour < 24 && 0 <= civil.minute < 60 && 0 <= civil.second < 60 &&
+    var marchYear := if civil.month <= 2 then civil.year - 1 else civil.year;
+    var marchMonth := if civil.month <= 2 then civil.month + 9 else civil.month - 3;
+    seconds / 86400 == MarchYearStart(marchYear) + MarchMonthStart(marchMonth) + civil.day - 1 - 719468 &&
+    seconds % 86400 == civil.hour * 3600 + civil.minute * 60 + civil.second
   }
 
-  function Zeroes(count: nat): string
-    decreases count
+  function Spaces(count: int): string
   {
-    if count == 0 then [] else "0" + Zeroes(count - 1)
+    seq(if count < 0 then 0 else count, _ => ' ')
   }
 
-  function PaddedNat(value: nat, width: nat): string
+  // `text` in a column of `width` characters, to the right or to the left.
+  function Right(text: string, width: nat): string
   {
-    var text := NatText(value);
-    if |text| < width then Zeroes(width - |text|) + text else text
+    Spaces(width - |text|) + text
   }
 
+  function Left(text: string, width: nat): string
+  {
+    text + Spaces(width - |text|)
+  }
+
+  // The number with at least `width` digits.
+  function Padded(value: int, width: nat): string
+  {
+    var digits := Decimal.NatText(if value < 0 then 0 else value);
+    seq(if width < |digits| then 0 else width - |digits|, _ => '0') + digits
+  }
+
+  // %Y: at least four characters, the sign included.
   function YearText(year: int): string
   {
-    if 0 <= year < 10000 then PaddedNat(year as nat, 4)
-    else if year < 0 then "-" + NatText((-year) as nat)
-    else NatText(year as nat)
+    if year < 0 then "-" + Padded(-year, 3) else Padded(year, 4)
   }
 
-  function MonthName(month: nat): string
+  function MonthName(month: int): string
   {
-    if month == 1 then "Jan" else if month == 2 then "Feb"
-    else if month == 3 then "Mar" else if month == 4 then "Apr"
-    else if month == 5 then "May" else if month == 6 then "Jun"
-    else if month == 7 then "Jul" else if month == 8 then "Aug"
-    else if month == 9 then "Sep" else if month == 10 then "Oct"
-    else if month == 11 then "Nov" else "Dec"
+    var names := map[1 := "Jan", 2 := "Feb", 3 := "Mar", 4 := "Apr", 5 := "May", 6 := "Jun",
+                     7 := "Jul", 8 := "Aug", 9 := "Sep", 10 := "Oct", 11 := "Nov", 12 := "Dec"];
+    if month in names then names[month] else ""
   }
 
-  function TimeParts(seconds: int): UtcParts
+  // A time of the last six months, which the default and iso styles show with the time of day instead of
+  // the year. The clock is read in whole seconds.
+  predicate Recent(seconds: int, nanoseconds: int, now: int)
   {
-    var dayNumber := FloorDiv(seconds, 86400);
-    var secondOfDay := FloorMod(seconds, 86400);
-    UtcParts(CivilFromDays(dayNumber), secondOfDay / 3600,
-             (secondOfDay % 3600) / 60, secondOfDay % 60)
+    (now - 15778476 < seconds || (now - 15778476 == seconds && 0 < nanoseconds)) && seconds <= now
   }
 
-  function IsRecent(seconds: int, nanoseconds: int, now: int): bool
+  function DateText(civil: Civil): string
   {
-    var normalized := NormalizeNsec(nanoseconds) as int;
-    // Now() observes whole seconds, so every timestamp in the observed second is non-future.
-    (now - 15778476 < seconds ||
-     (now - 15778476 == seconds && 0 < normalized)) &&
-    seconds <= now
+    YearText(civil.year) + "-" + Padded(civil.month, 2) + "-" + Padded(civil.day, 2)
   }
 
-  function FullIso(seconds: int, nanoseconds: int): string
+  function ClockText(civil: Civil): string
   {
-    var parts := TimeParts(seconds);
-    var date := parts.date;
-    YearText(date.year) + "-" + PaddedNat(date.month, 2) + "-" +
-    PaddedNat(date.day, 2) + " " + PaddedNat(parts.hour, 2) + ":" +
-    PaddedNat(parts.minute, 2) + ":" + PaddedNat(parts.second, 2) + "." +
-    PaddedNat(NormalizeNsec(nanoseconds), 9) + " +0000"
+    Padded(civil.hour, 2) + ":" + Padded(civil.minute, 2)
   }
 
-  function NormalizeNsec(nanoseconds: int): nat
+  function CivilText(form: TimeForm, civil: Civil, nanoseconds: int, recent: bool): string
+    requires !form.EpochForm?
   {
-    if 0 <= nanoseconds < 1000000000 then nanoseconds as nat else 0
+    var day := Right(Decimal.NatText(if civil.day < 0 then 0 else civil.day), 2);
+    match form
+    case FullIsoForm =>
+      DateText(civil) + " " + ClockText(civil) + ":" + Padded(civil.second, 2) + "." +
+      Padded(nanoseconds, 9) + " +0000"
+    case LongIsoForm => DateText(civil) + " " + ClockText(civil)
+    case IsoForm =>
+      if recent then Padded(civil.month, 2) + "-" + Padded(civil.day, 2) + " " + ClockText(civil)
+      else DateText(civil) + " "
+    case LocaleForm =>
+      MonthName(civil.month) + " " + day + (if recent then " " + ClockText(civil) else "  " + YearText(civil.year))
   }
 
-  function LongIso(seconds: int): string
+  // The width of the time of 1970-01-01, which GNU gives to a time that it cannot show.
+  function ExpectedWidth(form: TimeForm): nat
   {
-    var parts := TimeParts(seconds);
-    var date := parts.date;
-    YearText(date.year) + "-" + PaddedNat(date.month, 2) + "-" +
-    PaddedNat(date.day, 2) + " " + PaddedNat(parts.hour, 2) + ":" + PaddedNat(parts.minute, 2)
+    match form
+    case LocaleForm => 12
+    case FullIsoForm => 35
+    case LongIsoForm => 16
+    case IsoForm => 11
+    case EpochForm => 1
   }
 
-  function Iso(seconds: int, nanoseconds: int, now: int): string
+  // localtime fails if the year minus 1900 does not fit in 32 bits.
+  predicate Representable(year: int)
   {
-    var parts := TimeParts(seconds);
-    var date := parts.date;
-    if IsRecent(seconds, nanoseconds, now) then
-      PaddedNat(date.month, 2) + "-" + PaddedNat(date.day, 2) + " " +
-      PaddedNat(parts.hour, 2) + ":" + PaddedNat(parts.minute, 2)
+    -2147481748 <= year <= 2147485547
+  }
+
+  // What the time column shows. A date that cannot be represented is shown as its number of seconds.
+  ghost predicate TimeShown(form: TimeForm, seconds: int, nanoseconds: int, now: int, text: string)
+  {
+    if form.EpochForm? then text == Decimal.IntText(seconds)
     else
-      YearText(date.year) + "-" + PaddedNat(date.month, 2) + "-" + PaddedNat(date.day, 2) + " "
-  }
-
-  function DefaultC(seconds: int, nanoseconds: int, now: int): string
-  {
-    var parts := TimeParts(seconds);
-    var date := parts.date;
-    var dayText := if date.day < 10 then " " + NatText(date.day) else NatText(date.day);
-    if IsRecent(seconds, nanoseconds, now) then
-      MonthName(date.month) + " " + dayText + " " +
-      PaddedNat(parts.hour, 2) + ":" + PaddedNat(parts.minute, 2)
-    else
-      MonthName(date.month) + " " + dayText + "  " + YearText(date.year)
+      exists civil: Civil ::
+        Calendar(seconds, civil) &&
+        text ==
+        if Representable(civil.year) then CivilText(form, civil, nanoseconds, Recent(seconds, nanoseconds, now))
+        else Right(Decimal.IntText(seconds), ExpectedWidth(form))
   }
 }

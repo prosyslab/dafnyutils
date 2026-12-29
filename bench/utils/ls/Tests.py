@@ -3,11 +3,13 @@
 import fcntl
 import os
 import socket
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
     assert_result_matches_reference,
     bench_dll_path,
@@ -27,21 +29,10 @@ COREUTILS_LS = coreutils_binary_path(ROOT, ROOT / "_build" / "coreutils" / "src"
 LS_VERIFY_TARGETS = [
     ROOT / "bench" / "utils" / "ls" / "Spec/LsSchema.dfy",
     ROOT / "bench" / "utils" / "ls" / "Spec/LsTime.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Spec/LsNativeSpec.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Impl/LsNativeCore.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsNativeProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsNativeResourceProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Spec/LsNativeObservationSpec.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Impl/LsNativeObservationCore.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsNativeObservationProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Spec/LsNativeDirectorySpec.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsNativeDirectoryProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsDirectoryTraceProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsDirectoryPieceProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Proof/LsRunNativeProof.dfy",
-    ROOT / "bench" / "utils" / "ls" / "Impl/LsCore.dfy",
     ROOT / "bench" / "utils" / "ls" / "Spec/LsSpec.dfy",
+    ROOT / "bench" / "utils" / "ls" / "Proof/LsCalendar.dfy",
     ROOT / "bench" / "utils" / "ls" / "Proof/LsProof.dfy",
+    ROOT / "bench" / "utils" / "ls" / "Impl/LsCore.dfy",
     ROOT / "bench" / "utils" / "ls" / "Impl/Ls.dfy",
 ]
 
@@ -953,3 +944,264 @@ def test_mixed_empty_operand_exact_gnu_bytes(options: list[str], tmp_path: Path)
     assert run_bench_utility(BENCH_LS_DLL, args, tmp_path, env=env) == (
         run_coreutils_utility(COREUTILS_LS, "ls", args, tmp_path, env=env)
     )
+
+
+def assert_ls_identical(args: list[str], cwd: Path, **variables: str) -> None:
+    env = parity_env()
+    for key in ("TIME_STYLE", "LS_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE", "POSIXLY_CORRECT"):
+        env.pop(key, None)
+    env.update(variables)
+    assert run_bench_utility(BENCH_LS_DLL, args, cwd, env=env) == (
+        run_coreutils_utility(COREUTILS_LS, "ls", args, cwd, env=env)
+    )
+
+
+def make_dated_files(cwd: Path) -> None:
+    """Three files whose names, sizes, access, change and modification orders differ."""
+    for name, size, atime, mtime in [
+        ("alpha", 2, 1_300_000_000, 1_500_000_000),
+        ("beta", 70_000, 1_600_000_000, 1_100_000_000),
+        ("gamma", 9, 1_000_000_000, 1_400_000_000),
+    ]:
+        (cwd / name).write_bytes(b"x" * size)
+        os.utime(cwd / name, (atime, mtime))
+    (cwd / "beta").chmod(0o640)
+    (cwd / "alpha").chmod(0o4755)
+
+
+# -u and -c sort a short listing by their time; with -n they only choose the printed time.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-u"],
+        ["-c"],
+        ["--time=atime"],
+        ["--time=ctime"],
+        ["--time=mtime"],
+        ["--time=use", "-r"],
+        ["-u", "-s"],
+        ["-u", "-S"],
+        ["-n", "-u"],
+        ["-n", "-c"],
+        ["-n", "--time=access", "-t"],
+        ["-c", "--time=atime"],
+    ],
+)
+def test_time_choice_sorts_like_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/ls-time.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(args, tmp_path)
+
+
+# Words of --time and --time-style, their abbreviations and their refusals.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--time=a"],
+        ["--time=b", "-S"],
+        ["--time=c"],
+        ["--time="],
+        ["--time=nothing"],
+        ["-n", "--time-style=full"],
+        ["-n", "--time-style=long"],
+        ["-n", "--time-style=l"],
+        ["-n", "--time-style="],
+        ["-n", "--time-style=posix-full-iso"],
+        ["-n", "--time-style=posix-zz"],
+        ["-n", "--time-style=nothing"],
+    ],
+)
+def test_time_words_match_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/time-style-diag.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(args, tmp_path)
+
+
+@pytest.mark.parametrize("style", ["full-iso", "long-iso", "iso", "+%s", "locale", "bad", ""])
+@pytest.mark.parametrize("args", [["-n"], ["-s"]])
+def test_time_style_variable_matches_gnu(args: list[str], style: str, tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/time-style-diag.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(args, tmp_path, TIME_STYLE=style)
+
+
+# Every variable that sets the unit, with accepted and refused values.
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"BLOCK_SIZE": "1"},
+        {"BLOCK_SIZE": "K"},
+        {"BLOCK_SIZE": "bogus"},
+        {"BLOCK_SIZE": "1x"},
+        {"BLOCK_SIZE": "0"},
+        {"BLOCK_SIZE": "99999999999999999999"},
+        {"LS_BLOCK_SIZE": "KB", "BLOCK_SIZE": "1"},
+        {"LS_BLOCK_SIZE": ""},
+        {"BLOCKSIZE": "M"},
+        {"POSIXLY_CORRECT": "1"},
+        {"POSIXLY_CORRECT": "1", "BLOCK_SIZE": "bogus"},
+    ],
+)
+@pytest.mark.parametrize("args", [["-n"], ["-s"]])
+def test_block_size_variables_match_gnu(
+    args: list[str], variables: dict[str, str], tmp_path: Path
+) -> None:
+    # upstream: coreutils/tests/ls/block-size.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(args, tmp_path, **variables)
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        "K",
+        "KB",
+        "KiB",
+        "M",
+        "m",
+        "1K",
+        "'1",
+        " 3",
+        "+3",
+        "0x10",
+        "0b11",
+        "010",
+        "08",
+        "1c",
+        "0",
+        "",
+        "x",
+        "1x",
+        "Z",
+        "16E",
+        "99999999999999999999",
+    ],
+)
+def test_block_size_values_match_gnu(size: str, tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/block-size.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(["-n", "-s", f"--block-size={size}"], tmp_path)
+
+
+# A later --block-size does not rescue an earlier refused one.
+def test_first_refused_block_size_ends_the_run(tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/block-size.sh
+    assert_ls_identical(["--block-size=x", "--block-size=1", "--help"], tmp_path)
+
+
+# Usage errors are serious trouble; a refused word of --time has the status 1 of argmatch.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bogus"],
+        ["-Y"],
+        ["--a"],
+        ["--time"],
+        ["--time-style"],
+        ["--block-size"],
+        ["--all=1"],
+        ["-w"],
+        ["--time=x", "--bogus"],
+        ["--bogus", "--time=x"],
+    ],
+)
+def test_usage_errors_match_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/ls-misc.pl
+    assert_ls_identical(args, tmp_path)
+
+
+# A link whose target cannot be searched is not looked at a second time without following it.
+@pytest.mark.parametrize("args", [["blocked-link"], ["-n", "blocked-link"], ["-H", "blocked-link"]])
+def test_link_with_denied_target_matches_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/ls-misc.pl
+    if os.geteuid() == 0:
+        pytest.skip("permission-denied fixture requires an unprivileged user")
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "target").write_bytes(b"x")
+    (tmp_path / "blocked-link").symlink_to("blocked/target")
+    blocked.chmod(0)
+    try:
+        assert_ls_identical(args, tmp_path)
+    finally:
+        blocked.chmod(0o700)
+
+
+# Times far from the epoch. A file system may clamp them; ext4 ends in 1901 and 2446.
+@pytest.mark.parametrize("style", ["full-iso", "long-iso", "iso", "locale", "+%s"])
+def test_distant_times_match_gnu(style: str, tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/ls-time.sh
+    for name, seconds in [("old", -40_000_000_000), ("far", 300_000_000_000), ("zero", 0)]:
+        (tmp_path / name).write_bytes(b"")
+        os.utime(tmp_path / name, (seconds, seconds))
+    assert_ls_identical(["-n", f"--time-style={style}", "old", "far", "zero"], tmp_path)
+
+
+def test_one_per_line_option_matches_gnu(tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/no-arg.sh
+    make_dated_files(tmp_path)
+    assert_ls_identical(["-1", "-r"], tmp_path)
+
+
+def test_posixly_correct_stops_options_like_gnu(tmp_path: Path) -> None:
+    # upstream: coreutils/tests/ls/ls-misc.pl
+    make_dated_files(tmp_path)
+    assert_ls_identical(["alpha", "-n"], tmp_path, POSIXLY_CORRECT="1")
+
+
+# What the benchmark leaves out is refused by name with the status 2.
+@pytest.mark.parametrize(
+    ("args", "feature"),
+    [
+        (["-l"], "option '-l'"),
+        (["-i"], "option '-i'"),
+        (["--color=auto"], "option '--color'"),
+        (["-n", "--time-style=+%Y"], "time style '+%Y'"),
+        (["--time=birth", "-n"], "birth time"),
+        (["-s", "--block-size=human-readable"], "human-readable sizes"),
+    ],
+)
+def test_left_out_features_are_refused(args: list[str], feature: str, tmp_path: Path) -> None:
+    # upstream: none - the benchmark scope
+    out, err, status = run_bench_utility(BENCH_LS_DLL, args, tmp_path, env=parity_env())
+    assert (out, status) == (b"", 2)
+    assert err == f"ls: {feature} is not supported by this benchmark\n".encode()
+
+
+def test_device_line_is_refused(tmp_path: Path) -> None:
+    # upstream: none - the benchmark scope
+    out, err, status = run_bench_utility(
+        BENCH_LS_DLL, ["-n", "/dev/null"], tmp_path, env=parity_env()
+    )
+    assert (out, status) == (b"", 2)
+    assert err == b"ls: device numbers of '/dev/null' is not supported by this benchmark\n"
+
+
+@pytest.mark.parametrize("args", [[], ["-n"], ["--help"], ["--version"], ["missing", "."]])
+def test_full_standard_output_matches_gnu(args: list[str], tmp_path: Path) -> None:
+    # upstream: coreutils/tests/misc/close-stdout.sh
+    (tmp_path / "file").write_bytes(b"x")
+    with Path("/dev/full").open("wb", buffering=0) as full:
+        expected = subprocess.run(
+            ["ls", *args],
+            executable=str(COREUTILS_LS),
+            cwd=tmp_path,
+            input=b"",
+            stdout=full,
+            stderr=subprocess.PIPE,
+            env=parity_env(),
+            check=False,
+            timeout=60,
+        )
+        actual = run_candidate(
+            BENCH_LS_DLL,
+            args,
+            cwd=tmp_path,
+            input=b"",
+            stdout=full,
+            stderr=subprocess.PIPE,
+            env=parity_env(),
+            check=False,
+            timeout=60,
+        )
+    assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)

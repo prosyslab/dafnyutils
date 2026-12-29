@@ -55,16 +55,33 @@ Also see Common options.
 
 ## Benchmark scope
 
-Implemented: a deterministic, verification-oriented subset over the modeled file system, in the
-UTC time zone and the C locale: `-a`, `-A`, `-d`, `-n`, `-s`, `-S`, `-t`, `-r`, `-u`, `-c`, `-H`,
-`-L`, `-R`, `--block-size`, `--time-style` (`full-iso`, `long-iso`, `iso`, `locale`, `+%s` and the
-`posix-` variants), `--help` and `--version`.
+Implemented: a listing in the C locale and in UTC, written as GNU `ls` writes it to a pipe or a file:
+one name on each line, names unchanged. Supported are `-a`/`--all`, `-A`/`--almost-all`,
+`-d`/`--directory`, `-n`/`--numeric-uid-gid`, `-s`/`--size`, `-S`, `-t`, `-r`/`--reverse`, `-u`, `-c`,
+`-H`/`--dereference-command-line`, `-L`/`--dereference`, `-R`/`--recursive`, `-1`, every WORD of
+`--time`, `--block-size` with every SIZE that GNU accepts or refuses, `--time-style` (`full-iso`,
+`long-iso`, `iso`, `locale`, `+%s` and their `posix-` forms), long-option abbreviations, option
+permutation, `--`, `--help` and `--version`. The variables `TIME_STYLE`, `LS_BLOCK_SIZE`,
+`BLOCK_SIZE`, `BLOCKSIZE` and `POSIXLY_CORRECT` are read. The exit status is 0, 1 or 2 as above.
 
-Not implemented:
+Not implemented. Each of the following ends with a message that names it and the status 2:
 
-- Terminal-width columns, color, quoting styles, ACL and security-context marks,
-  human-readable suffixes, locale collation, owner and group name lookup, indicator suffixes,
-  hyperlinks, tab stops, directory-ignore patterns, device major and minor rendering, and
-  arbitrary date-format strings (a custom `+FORMAT` other than `+%s`).
-- GNU's `?` placeholder and minor exit status for dangling entries that need metadata under a
-  name-only `-L` scan.
+- The options `-l`, `-C`, `-x`, `-m`, `--format`, `-g`, `-o`, `-G`/`--no-group`, `--author`, `--full-time`,
+  `-h`/`--human-readable`, `--si`, `-k`/`--kibibytes`, `-i`/`--inode`, `-U`, `-v`, `-X`, `-f`, `--sort`,
+  `--group-directories-first`, `-F`/`--classify`, `-p`/`--indicator-style`, `--file-type`, `-B`/`--ignore-backups`,
+  `-I`/`--ignore`, `--hide`, `-b`/`--escape`, `-N`/`--literal`, `-Q`/`--quote-name`, `--quoting-style`,
+  `-q`/`--hide-control-chars`, `--show-control-chars`, `-w`/`--width`, `-T`/`--tabsize`, `--color`,
+  `--hyperlink`, `--zero`, `-Z`/`--context`, `-D`/`--dired` and
+  `--dereference-command-line-symlink-to-dir`. Their values are not checked.
+- A custom `+FORMAT` time style other than `+%s`, where times are printed.
+- Birth times (`--time=birth` or `creation`), where they are printed or sort the listing.
+- A human-readable SIZE (`human-readable` or `si`), where sizes are printed.
+- The device numbers of a character or block special file in a `-n` listing. The other names are
+  listed; the line of such a file is replaced by the message.
+
+Also different from GNU:
+
+- Standard output is never treated as a terminal. `QUOTING_STYLE`, `TZ`, `COLUMNS`, `TABSIZE`,
+  `LS_COLORS` and the locale variables are not read.
+- A directory that holds a name that is not valid UTF-8, or a link to such a path, ends with an error
+  (docs/core-api.md). The limits of docs/core-api.md on streams apply.

@@ -1,23 +1,18 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/LsSchema.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/LsSpec.dfy"
 include "LsCore.dfy"
 include "../Proof/LsProof.dfy"
 
 module Ls {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import Sch = LsSchema
+  import CliTypes
+  import S = LsSchema
   import Spec = LsSpec
   import Core = LsCore
   import Proof = LsProof
 
-  class {:termination false} LsBenchmarkItem extends BenchItem.BenchmarkItemTwostate<Sch.LsCmdRaw> {
+  class LsBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.LsCmdRaw> {
     constructor()
     {
     }
@@ -29,38 +24,44 @@ module Ls {
 
     method Schema() returns (schema: CliTypes.CliSchema)
     {
-      schema := Sch.Schema();
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.LsCmdRaw)
     {
-      cfg := Sch.ParserConfig();
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: Sch.LsCmdRaw)
+    // ls ends with the status of serious trouble.
+    method FailureExit() returns (exit: int)
     {
-      raw := Sch.Decode(parsed);
+      exit := 2;
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    // After --help, --version or a refused value nothing later matters.
+    method EndsEarly(raw: S.LsCmdRaw) returns (ends: bool)
     {
-      msg := Sch.FormatParseError(err);
+      var stop, _ := Core.ReadGiven(raw.given);
+      ends := !raw.mode.ModeRun? || stop < |raw.given|;
     }
 
-    method PlanParseFailure(
-      err: CliTypes.ParseError,
-      argv: seq<string>
-    ) returns (plan: CliTypes.CliPlan<Sch.LsCmdRaw>)
+    // GNU stops at the first command-line error, after it has judged the values before it.
+    method PlanParseFailure(result: CliTypes.ParseResult) returns (plan: CliTypes.CliPlan<S.LsCmdRaw>)
+      requires result.errors != []
+      decreases *
     {
-      plan := Sch.PlanParseFailure(err, argv);
+      var raw := S.Decode(result.parsed);
+      var ends := EndsEarly(raw);
+      plan := CliTypes.CliRun(if ends then raw else raw.(mode := S.ModeUsageError(result.errors[0].error)));
     }
 
-    method RunCore(raw: Sch.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
+    method RunCore(raw: S.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.dirHandlesRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

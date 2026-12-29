@@ -26,8 +26,8 @@ obligation:
   path: bench/utils/ls/Impl/Ls.dfy
   symbol: Ls.LsBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: Sch.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.statusObservationsRegion
+    method RunCore(raw: S.LsCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.dirHandlesRegion, io.statusObservationsRegion, io.nowRegion, io.stdoutRegion, io.stderrRegion
           ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
