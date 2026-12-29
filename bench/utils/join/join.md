@@ -56,3 +56,11 @@ Not implemented:
   failure of the second file before any data. The model opens a file again to read it, so the first open takes the
   writer and the run waits for a second one. With `printf 'a x\n' > fifo &` and a file `one` that holds `a`, GNU
   `join one fifo` prints `a x`.
+
+Differences from GNU:
+
+- A file that is read is read to its end, while GNU can stop early and leave a part of a seekable standard input
+  that is an operand. GNU stops at a failed read, such as that of a directory as `FILE2`, and at the first disorder
+  with `--check-order`. When one file has ended, GNU without `-a` or `-v` for the other file reads the rest of that
+  file only to look for disorder: it stops after a warning about that file, and reads none of it with
+  `--nocheck-order` or after a warning about each file.
