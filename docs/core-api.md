@@ -168,17 +168,24 @@ the four cases:
 
 A closed standard output (`EBADF`) always gives a reason and never stops a run of kind `AtNextOutput`.
 
-Limits: standard output is one buffer without a size limit. GNU writes early when its buffer of 4096 bytes is
-full, so a run with more output can end earlier than the model says, and the line about the failed write can then
-lack its reason. `EBADF` is taken as a closed descriptor; a descriptor that is open only for reading gives the
-same error. The model keeps the two streams apart, and a utility that prints a `Report` writes all of standard
-output before standard error. Each stream holds GNU's bytes, but when both are one pipe or file, the lines can
-come in another order, because GNU flushes standard output before each diagnostic.
+`EBADF` is taken as a closed descriptor; a descriptor that is open only for reading gives the same error.
 
-The model keeps standard output and standard error as two streams and states no order between them. A utility
-that prints a `Report` writes all of its standard output first and then its diagnostics. With both in one file
-or pipe (`2>&1`), the diagnostics therefore come last, where GNU mixes them in the order of its work. This
-holds for every utility and is not listed again in their `## Benchmark scope` sections.
+Three differences from GNU belong to this shared design. They hold for every utility and are not listed again
+in the `## Benchmark scope` sections.
+
+- A closed pipe. GNU dies by `SIGPIPE` and prints nothing. A utility reports a failed write, as in
+  `echo: write error: Broken pipe`, and exits with its failure status. With `SIGPIPE` ignored, GNU prints the
+  same, except `tee`, which differs (see `tee.md`).
+- More than 4096 bytes of output that cannot be written. The model has one standard output buffer without a size
+  limit and writes at the end; GNU writes each time its buffer of 4096 bytes is full, so it can notice the failure
+  before the end. `expand`, `fold` and `uniq` check their writes and then stop: they read no further input and
+  print no diagnostic of later work, while the utility prints them all. A program that checks only at exit can
+  have nothing left to write by then, so its last line has no reason: with a long value, `printenv` says
+  `printenv: write error` where the utility adds `: No space left on device`.
+- Both streams in one file or pipe (`2>&1`). The model keeps standard output and standard error as two streams
+  and states no order between them. A utility that prints a `Report` writes all of its standard output first and
+  then its diagnostics. Each stream holds GNU's bytes, but here the diagnostics come last, where GNU flushes
+  standard output before each diagnostic and so mixes the lines in the order of its work.
 
 A standard descriptor that is closed when the program starts stays closed, and every call that reaches it
 fails with `EBADF`, including `SetStdoutTimes` and its variants. A write of no bytes makes no system call, so

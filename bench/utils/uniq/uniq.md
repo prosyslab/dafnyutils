@@ -166,11 +166,9 @@ Not implemented. Upstream paths are under `coreutils/tests`:
 - Locale-sensitive collation, locale blank classification and multibyte character and case
   behavior (`uniq/uniq-collate.sh`, the `schar` case of `uniq/uniq.pl`, and the generated
   `*-mb` and `w1-mb` cases).
-- Injected host IO faults (`misc/io-errors.sh`) and death by `SIGPIPE` on a closed pipe.
+- Injected host IO faults (`misc/io-errors.sh`).
 - `+N` under `_POSIX2_VERSION=200112`: GNU then reads it as a file name. The benchmark always
   takes `+N` as the old skip option. With `POSIXLY_CORRECT` a leading `+N` ends the options like
   any other operand, while GNU reads the options after it.
 - With standard input closed, GNU reports a file operand that does not open as `Bad file
   descriptor`; the benchmark gives the reason why the open failed.
-- When a read fails and at least 4096 bytes of output cannot be written, GNU ends at the failed
-  write and does not report the read; the benchmark reports both.

@@ -103,7 +103,3 @@ Not implemented:
 
 - Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
   (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.
-- A write error without a reason. When 4096 bytes or more of output cannot be written, GNU's stdio can already have
-  tried and dropped its full buffer. `close_stdout` then has nothing left to flush and prints `echo: write error`.
-  The benchmark models one buffer without a size limit, so it adds the reason. Both exit with status 1.
-- Death by `SIGPIPE` on a closed pipe. The benchmark reports `echo: write error: Broken pipe` and exits with status 1.
