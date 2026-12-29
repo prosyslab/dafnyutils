@@ -51,10 +51,8 @@ module BenchWorld {
   )
 
   // What one status call may report differently from the next: the times, the
-  // allocated blocks, and for a directory its link count and size. It also gives
-  // the device number, which no inode record holds.
-  datatype StatusSample = StatusSample(
-    times: FileTimes, allocatedBlocks: nat, linkCount: nat, size: nat, deviceNumber: nat)
+  // allocated blocks, and for a directory its link count and size.
+  datatype StatusSample = StatusSample(times: FileTimes, allocatedBlocks: nat, linkCount: nat, size: nat)
 
   // Every status operation has its own ordinal, including failed operations.
   // The immutable provider contains the sample of that occurrence; equal path
@@ -686,9 +684,7 @@ module BenchWorld {
     storage: StorageInfo,
     times: FileTimes,
     hostKey: HostInodeKey,
-    linkCount: nat,
-    // st_rdev: the device that a device file stands for, as Linux makedev encodes it.
-    deviceNumber: nat
+    linkCount: nat
   )
 
   const DEFAULT_FILE_STATUS: FileStatus := FileStatus(
@@ -698,7 +694,6 @@ module BenchWorld {
                                              StorageInfo(0, 0, DEFAULT_IO_BLOCK_BYTES),
                                              DEFAULT_FILE_TIMES,
                                              HostInodeKey(0, 0),
-                                             0,
                                              0
                                            )
 
@@ -721,8 +716,7 @@ module BenchWorld {
       record.hostKey,
       match record.links
       case LinkCountKnown(count) => count
-      case LinkCountUnknown => 0,
-      0
+      case LinkCountUnknown => 0
     )
   }
 

@@ -2036,18 +2036,7 @@ public static partial class IOExtern {
         new BigInteger(statResult.st_dev),
         new BigInteger(statResult.st_ino)
       ),
-      new BigInteger(statResult.st_nlink),
-      new BigInteger(statResult.st_rdev)
-    );
-  }
-
-  // glibc's dev_t bit layout (sysmacros.h makedev), the one of struct stat.
-  private static BigInteger MakeDev(ulong major, ulong minor) {
-    return new BigInteger(
-      (minor & 0xFFUL) |
-      ((major & 0xFFFUL) << 8) |
-      ((minor & ~0xFFUL) << 12) |
-      ((major & ~0xFFFUL) << 32)
+      new BigInteger(statResult.st_nlink)
     );
   }
 
@@ -2078,8 +2067,18 @@ public static partial class IOExtern {
     var ioBlockBytes = new BigInteger(
       statxResult.stx_blksize > 0 ? statxResult.stx_blksize : 4096u
     );
-    // A HostInodeKey built here compares equal to one built by FileStatusFromStat.
-    var dev = MakeDev(statxResult.stx_dev_major, statxResult.stx_dev_minor);
+    // Re-encode the split major/minor statx fields into the same glibc dev_t
+    // bit layout struct stat's raw st_dev already uses (sysmacros.h makedev),
+    // so a HostInodeKey built here compares equal to one built by
+    // FileStatusFromStat for the same device.
+    var devMajor = (ulong)statxResult.stx_dev_major;
+    var devMinor = (ulong)statxResult.stx_dev_minor;
+    var dev = new BigInteger(
+      (devMinor & 0xFFUL) |
+      ((devMajor & 0xFFFUL) << 8) |
+      ((devMinor & ~0xFFUL) << 12) |
+      ((devMajor & ~0xFFFUL) << 32)
+    );
     return BenchWorld.FileStatus.create_FileStatus(
       kind,
       statxResult.stx_mode & PermissionModeMask,
@@ -2097,8 +2096,7 @@ public static partial class IOExtern {
         new BigInteger(statxResult.stx_ctime.tv_nsec)
       ),
       BenchWorld.HostInodeKey.create_HostInodeKey(dev, new BigInteger(statxResult.stx_ino)),
-      new BigInteger(statxResult.stx_nlink),
-      MakeDev(statxResult.stx_rdev_major, statxResult.stx_rdev_minor)
+      new BigInteger(statxResult.stx_nlink)
     );
   }
 

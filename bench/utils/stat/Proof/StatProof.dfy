@@ -22,7 +22,7 @@ module StatProof {
   {
     (ordinal: nat, fs: BenchWorld.FileSystem,
      path: BenchWorld.Path, followSymlink: bool) =>
-      var unsampled := BenchWorld.StatusSample(BenchWorld.DEFAULT_FILE_TIMES, 0, 0, 0, 0);
+      var unsampled := BenchWorld.StatusSample(BenchWorld.DEFAULT_FILE_TIMES, 0, 0, 0);
       if ordinal < |captured| then
         match captured[ordinal]
         case CapturedStatusOk(_, _, status) => IOContract.StatusSampleFields(status)
