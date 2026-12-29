@@ -809,7 +809,7 @@ module MvCore {
     var simple := settings.backup == BackupExisting && next == 1;
     backup := if simple then trimmed + settings.suffix else PathNames.NumberedBackupPath(trimmed, next);
     var last := BaseOf(backup);
-    long := |Utf8.Encode(last)| > 254;
+    long := !AsLongAsBefore(next) && |Utf8.Encode(last)| > 254;
     if long {
       err := 0;
     } else if simple {

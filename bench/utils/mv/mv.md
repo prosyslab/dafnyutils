@@ -193,9 +193,9 @@ Other differences from GNU:
 - A directory with a name that is not valid UTF-8. The model has no string for it, so a numbered or `existing`
   backup in such a directory can fail with `cannot backup 'D': Invalid or incomplete multibyte or wide
   character`; nothing is moved then.
-- New numbered or existing backup names longer than 254 bytes: GNU shortens them to what the file system
-  allows. `mv` reports `shortening the backup name of 'D' is not supported by this benchmark` and does not move
-  that source.
+- Backup names of more than 254 bytes that GNU shortens to what the file system allows: a numbered one that is
+  longer than every numbered backup there, and the simple one that `existing` takes where there is none. `mv`
+  reports `shortening the backup name of 'D' is not supported by this benchmark` and does not move that source.
 - A numbered backup in a directory that cannot be listed, where `NAME.~1~` exists: GNU keeps trying forever,
   `mv` reports `cannot backup 'D': File exists`.
 - Standard output closed (`>&-`) with a target directory: GNU opens the directory on descriptor 1 and flushes into

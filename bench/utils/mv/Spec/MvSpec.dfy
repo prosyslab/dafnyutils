@@ -717,9 +717,16 @@ module MvSpec {
     forall n: nat | n >= next :: PathNames.NumberedBackupPath(base, n) !in names
   }
 
+  // The number of the next backup has as many digits as the number before it, which exists.
+  predicate AsLongAsBefore(next: nat)
+  {
+    next > 1 && |Decimal.NatText(next)| == |Decimal.NatText(next - 1)|
+  }
+
   // The destination is renamed to the backup name `backup`; a numbered backup never replaces a file. `long`
-  // says that the name of a numbered or existing backup is longer than 254 bytes, so nothing is renamed: GNU
-  // shortens such a name, which this benchmark does not do.
+  // says that a numbered or existing backup has a name that GNU shortens, which this benchmark does not do, so
+  // nothing is renamed: GNU does that to names of more than 254 bytes, but takes a numbered backup that is as
+  // long as the one before it.
   ghost predicate MovedAside(
     context: Context, settings: Settings, before: FileSystem, destination: string, backup: string,
     after: FileSystem, err: int, long: bool)
@@ -742,7 +749,7 @@ module MvSpec {
               backup == (if simple then trimmed + settings.suffix
                          else PathNames.NumberedBackupPath(trimmed, next)) &&
               BaseName(backup, last) &&
-              long == (|Utf8.Encode(last)| > 254) &&
+              long == (!AsLongAsBefore(next) && |Utf8.Encode(last)| > 254) &&
               if long then after == before && err == 0
               else if simple then Renamed(context, before, destination, backup, after, err)
               else exists file: HostInodeKey :: RenamedNew(context, before, destination, backup, after, err, file)

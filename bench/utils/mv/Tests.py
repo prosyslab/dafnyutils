@@ -1386,18 +1386,30 @@ def test_protected_destination_directory_matches_coreutils(options: list[str], m
         assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
 
 
-def test_long_backup_name_is_unsupported(tmp_path: Path) -> None:
-    # A bench-only check: GNU shortens this backup name.
-    name = "y" * 254
-    (tmp_path / "a").write_text("A")
-    (tmp_path / name).write_text("B")
-    stdout, stderr, code = run_bench_mv(["-b", "a", name], cwd=tmp_path)
+@pytest.mark.parametrize(("length", "existing"), [(254, ""), (251, ".~9~")])
+def test_long_backup_name_is_unsupported(tmp_path: Path, length: int, existing: str) -> None:
+    # A bench-only check: GNU shortens this backup name, which is new or longer than the ones there.
+    name = "y" * length
+    make_tree(tmp_path, ["a", name, *([name + existing] if existing else [])])
+    before = snapshot(tmp_path)
+    option = "--backup=numbered" if existing else "-b"
+    stdout, stderr, code = run_bench_mv([option, "a", name], cwd=tmp_path)
     assert (stdout, code) == (b"", 1)
     assert (
         stderr.decode()
         == f"mv: shortening the backup name of '{name}' is not supported by this benchmark\n"
     )
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", name]
+    assert snapshot(tmp_path) == before
+
+
+# GNU takes a numbered backup name of 255 bytes if the one before it is as long.
+@pytest.mark.parametrize(("length", "existing"), [(251, ".~1~"), (250, ".~98~")])
+def test_long_backup_name_beside_one_as_long_matches_coreutils(length: int, existing: str) -> None:
+    # upstream: coreutils/tests/mv/backup-dir.sh
+    name = "y" * length
+    assert_tree_parity(
+        ["a=A", f"{name}=B", f"{name}{existing}=C"], ["--backup=numbered", "a", name]
+    )
 
 
 @pytest.mark.parametrize("length", [253, 250])
