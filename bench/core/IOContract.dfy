@@ -1915,10 +1915,12 @@ module IOContract {
 
   // The fields of a status that are a sample of the call. Write-back allocates
   // and frees the blocks of a file with no call, and copying a directory up in
-  // overlayfs changes its link count and size.
+  // overlayfs changes its link count and size. The inode records hold no device
+  // number, so the call gives it too.
   function StatusSampleFields(status: FileStatus): StatusSample
   {
-    StatusSample(status.times, status.storage.allocatedBlocks, status.linkCount, status.storage.size)
+    StatusSample(status.times, status.storage.allocatedBlocks, status.linkCount, status.storage.size,
+                 status.deviceNumber)
   }
 
   function SampledStatusFields(recorded: FileStatus, sample: StatusSample): FileStatus
@@ -1928,7 +1930,8 @@ module IOContract {
     times := sample.times,
     storage := recorded.storage.(allocatedBlocks := sample.allocatedBlocks,
     size := if directory then sample.size else recorded.storage.size),
-    linkCount := if directory then sample.linkCount else recorded.linkCount)
+    linkCount := if directory then sample.linkCount else recorded.linkCount,
+    deviceNumber := sample.deviceNumber)
   }
 
   ghost function ObservedFileStatusResultFields(

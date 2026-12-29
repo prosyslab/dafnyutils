@@ -253,6 +253,8 @@ live-kernel temporal completeness.
 A status call samples four things that need no call of the command to change:
 the times, the allocated blocks, and for a directory the link count and the size
 (`StatusSample`). Two status calls on one path may report different samples.
+The sample also gives `deviceNumber` (`st_rdev`), which no inode record holds:
+the model claims a value only for the call that reported it.
 `C.DirectoryStatusSameStructure(expected, observed)` says that two statuses
 differ at most there, and `C.SampledStatusFields(status, sample)` builds the
 status of a sample.
@@ -473,8 +475,8 @@ primitives to avoid an unnecessary cwd pathname query.
 | `GetFileTimes` | `IOResult<FileTimeStatus>` | `ObservedFileTimesResultFields` | `statusObservationsRegion` |
 
 - On failure, `Err` holds the errno and message; there is no metadata.
-- `FileStatus`: inode identity, link count, kind, mode, owner, size/storage and
-  times. Identity tells aliases apart.
+- `FileStatus`: inode identity, link count, kind, mode, owner, size/storage,
+  times and device number. Identity tells aliases apart.
 - `GetFileStatus` and `GetFileTimes` consume the next status observation and
   advance the cursor, even on failure. A specification that does not fix the
   ordinal uses `FileTimesResultFields`.
