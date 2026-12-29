@@ -1,35 +1,24 @@
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "StatSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module StatSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
-  import Result = Results
-  import BenchWorld
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Decimal
+  import Quote = StringEscaping
+  import Sequences
   import Utf8 = Utf8Semantics
-  import IOContract
-  import Schema = StatSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened CliTypes
+  import opened Emission
+  import opened StatSchema
 
-  datatype CapturedStatus = CapturedStatusOk(
-                              path: BenchWorld.Path,
-                              followSymlink: bool,
-                              status: BenchWorld.FileStatus
-                            )
-                          | CapturedStatusErr(
-                              path: BenchWorld.Path,
-                              followSymlink: bool,
-                              errno: int
-                            )
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: stat [OPTION]... FILE...\n"
     + "Display file or file system status.\n"
@@ -132,7 +121,7 @@ module StatSpec {
     + "or available locally via: info '(coreutils) stat invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "stat (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -143,499 +132,276 @@ module StatSpec {
     + "Written by Michael Meskes.\n"
   }
 
-  function MissingFormatMessageSpec(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("stat: write error", 1, AtExit)
+
+  function MissingOperandText(): Bytes
   {
-    "stat: a format is required in this benchmark\nTry 'stat --help' for more information.\n"
+    "stat: missing operand\n" + CliText.TryHelpText("stat")
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+  // GNU quotes the file name as the shell needs it (quoteaf).
+  function CannotText(quoted: Bytes, reason: string): Bytes
   {
-    "stat: missing operand\nTry 'stat --help' for more information.\n"
+    "stat: cannot statx " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  ghost function ErrnoTextSpec(errno: int): string
+  function InvalidDirectiveText(directive: Bytes): Bytes
   {
-    IOContract.CLocaleErrnoTextResult(errno)
+    "stat: " + Quote.SpecLocaleQuoteBytes(directive) + ": invalid directive\n"
   }
 
-  function ErrorMessageWithReasonSpecPart1(): StreamWorld.Bytes
+  // ---- FORMAT
+
+  // GNU reads the bytes of FORMAT as a row of pieces. A piece is a byte other than '%', which stands for
+  // itself, or a directive: '%', then printf flags, a field width and a precision, then the conversion.
+  datatype Piece = Piece(prefix: Bytes, conversion: Bytes)
+
+  function Written(piece: Piece): Bytes
   {
-    "stat: cannot statx "
+    piece.prefix + piece.conversion
   }
 
-  function ErrorMessageWithReasonSpecPart2(): StreamWorld.Bytes
+  predicate Digit(byte: RawByte)
   {
-    ": "
+    '0' <= byte <= '9'
   }
 
-  function ErrorMessageWithReasonSpecPart3(): StreamWorld.Bytes
+  // Flags, a width and a precision, each of which may be missing: after '.' only digits follow, and after
+  // a digit from 1 to 9, which starts the width, no further flag does.
+  predicate Modifiers(text: Bytes)
   {
-    "\n"
+    (forall i | 0 <= i < |text| :: text[i] in "'-+ #I." || Digit(text[i])) &&
+    forall i, j | 0 <= i < j < |text| ::
+      (text[i] == '.' ==> Digit(text[j])) && ('1' <= text[i] <= '9' ==> Digit(text[j]) || text[j] == '.')
   }
 
-  function ErrorMessageWithReasonSpec(path: BenchWorld.Path, reason: string): BenchWorld.Bytes
+  // `piece` as GNU reads it when the bytes `rest` follow it.
+  predicate IsPiece(piece: Piece, rest: Bytes)
   {
-    ErrorMessageWithReasonSpecPart1() + SE.SpecQuoteAfBytes(Utf8.Encode(path)) +
-    ErrorMessageWithReasonSpecPart2() + Utf8.Encode(reason) + ErrorMessageWithReasonSpecPart3()
-  }
-
-  ghost function ErrorMessageSpec(path: BenchWorld.Path, errno: int): BenchWorld.Bytes
-  {
-    ErrorMessageWithReasonSpec(path, ErrnoTextSpec(errno))
-  }
-
-  function DigitForBaseSpec(digit: nat): char
-    requires digit < 16
-  {
-    if digit < 10 then
-      (('0' as int) + digit) as char
+    if piece.prefix == [] then |piece.conversion| == 1 && piece.conversion != "%"
     else
-      (('a' as int) + digit - 10) as char
+      piece.prefix[0] == '%' && Modifiers(piece.prefix[1..]) &&
+      if piece.conversion == [] then rest == []
+      else
+        // The modifiers are as long as they can be.
+        !Modifiers(piece.prefix[1..] + [piece.conversion[0]]) &&
+        // 'H' and 'L' take a following 'd' or 'r' with them.
+        if |piece.conversion| == 2 then piece.conversion[0] in "HL" && piece.conversion[1] in "dr"
+        else |piece.conversion| == 1 && (piece.conversion[0] in "HL" ==> rest == [] || rest[0] !in "dr")
   }
 
-  function BaseNatTextSpec(value: nat, base: nat): string
+  // `piece` stands in `format` from `start` to `end`.
+  predicate PieceAt(format: Bytes, piece: Piece, start: nat, end: nat)
+  {
+    start <= end <= |format| && format[start..end] == Written(piece) && IsPiece(piece, format[end..])
+  }
+
+  // `pieces` is `format` cut at the positions `cuts`.
+  ghost predicate CutAt(format: Bytes, pieces: seq<Piece>, cuts: seq<nat>)
+  {
+    |cuts| == |pieces| + 1 && cuts[0] == 0 && cuts[|pieces|] == |format| &&
+    forall i | 0 <= i < |pieces| :: PieceAt(format, pieces[i], cuts[i], cuts[i + 1])
+  }
+
+  // The conversions that GNU knows and the benchmark leaves out: names, types, SELinux, device numbers of
+  // device files, birth time and readable times.
+  const LeftOutConversions: seq<Bytes> :=
+    ["A", "C", "F", "G", "Hd", "Hr", "Ld", "Lr", "m", "n", "N", "r", "R", "t", "T", "U", "w", "W", "x", "y", "z"]
+
+  // The conversions that the benchmark prints, without flags, width and precision.
+  const PrintedConversions: seq<Bytes> := ["a", "b", "B", "d", "D", "f", "g", "h", "i", "o", "s", "u", "X", "Y", "Z"]
+
+  predicate LeftOut(piece: Piece)
+  {
+    piece.prefix != [] &&
+    (piece.conversion in LeftOutConversions || (piece.prefix != "%" && piece.conversion in PrintedConversions))
+  }
+
+  // "%%" is a '%'; anything between the two, or a FORMAT that ends inside a directive, is an error.
+  predicate Refused(piece: Piece)
+  {
+    piece.prefix != [] && piece.prefix != "%" && (piece.conversion == [] || piece.conversion == "%")
+  }
+
+  // `stop` is the first directive that GNU refuses or that the benchmark leaves out, |pieces| if there is none.
+  ghost predicate FirstStop(pieces: seq<Piece>, stop: nat)
+  {
+    stop <= |pieces| &&
+    (forall i | 0 <= i < stop :: !LeftOut(pieces[i]) && !Refused(pieces[i])) &&
+    (stop < |pieces| ==> LeftOut(pieces[stop]) || Refused(pieces[stop]))
+  }
+
+  // ---- What one FILE prints
+
+  function Digits(value: nat, base: nat): string
     requires 2 <= base <= 16
-    decreases value
   {
-    if value < base then
-      [DigitForBaseSpec(value)]
-    else
-      BaseNatTextSpec(value / base, base) + [DigitForBaseSpec(value % base)]
+    if value < base then ["0123456789abcdef"[value]]
+    else Digits(value / base, base) + ["0123456789abcdef"[value % base]]
   }
 
-  function IntTextSpecPart1(): StreamWorld.Bytes
+  function Hex(value: int): string
   {
-    "-"
+    if value < 0 then "-" + Digits(-value, 16) else Digits(value, 16)
   }
 
-  function IntTextSpec(value: int): string
+  // st_mode: the bits of the file type and the permission bits.
+  function RawMode(status: FileStatus): nat
   {
-    if value < 0 then IntTextSpecPart1() + BaseNatTextSpec((-value) as nat, 10)
-    else BaseNatTextSpec(value as nat, 10)
+    var kind :=
+      match status.kind
+      case RegularKind => 32768
+      case DirectoryKind => 16384
+      case SymlinkKind => 40960
+      case BlockDeviceKind => 24576
+      case CharacterDeviceKind => 8192
+      case FifoKind => 4096
+      case SocketKind => 49152;
+    kind + status.mode as int
   }
 
-  function IntHexTextSpecPart1(): StreamWorld.Bytes
+  // What a conversion other than "%%" prints. GNU prints '?' for a conversion that it does not know.
+  function Field(conversion: Bytes, status: FileStatus): string
   {
-    "-"
+    if conversion == "a" then Digits(status.mode as int, 8)
+    else if conversion == "b" then Decimal.NatText(status.storage.allocatedBlocks)
+    else if conversion == "B" then Decimal.NatText(STAT_BLOCK_BYTES)
+    else if conversion == "d" then Decimal.IntText(status.hostKey.device)
+    else if conversion == "D" then Hex(status.hostKey.device)
+    else if conversion == "f" then Digits(RawMode(status), 16)
+    else if conversion == "g" then Decimal.NatText(status.ownership.gid)
+    else if conversion == "h" then Decimal.NatText(status.linkCount)
+    else if conversion == "i" then Decimal.IntText(status.hostKey.inode)
+    else if conversion == "o" then Decimal.NatText(status.storage.preferredIoBlockBytes)
+    else if conversion == "s" then Decimal.NatText(status.storage.size)
+    else if conversion == "u" then Decimal.NatText(status.ownership.uid)
+    else if conversion == "X" then Decimal.IntText(status.times.atimeSec)
+    else if conversion == "Y" then Decimal.IntText(status.times.mtimeSec)
+    else if conversion == "Z" then Decimal.IntText(status.times.ctimeSec)
+    else "?"
   }
 
-  function IntHexTextSpec(value: int): string
+  function PieceText(piece: Piece, status: FileStatus): Bytes
   {
-    if value < 0 then IntHexTextSpecPart1() + BaseNatTextSpec((-value) as nat, 16)
-    else BaseNatTextSpec(value as nat, 16)
+    if piece.prefix == [] then piece.conversion
+    else if piece.conversion == [] || piece.conversion == "%" then "%"
+    else Utf8.Encode(Field(piece.conversion, status))
   }
 
-  function RawModeValueSpec(status: BenchWorld.FileStatus): nat
+  function PieceTexts(pieces: seq<Piece>, status: FileStatus): seq<Bytes>
   {
-    var kindBits :=
-      if status.kind == BenchWorld.RegularKind then 32768
-      else if status.kind == BenchWorld.DirectoryKind then 16384
-      else if status.kind == BenchWorld.SymlinkKind then 40960
-      else if status.kind == BenchWorld.BlockDeviceKind then 24576
-      else if status.kind == BenchWorld.CharacterDeviceKind then 8192
-      else if status.kind == BenchWorld.FifoKind then 4096
-      else 49152;
-    kindBits + (status.mode as int) as nat
+    seq(|pieces|, i requires 0 <= i < |pieces| => PieceText(pieces[i], status))
   }
 
-  function SupportedDirectiveSpec(directive: char): bool
+  // The answer of some status call on `path` in the file system `fs`.
+  ghost predicate StatusOf(
+    observations: StatusTimeObservations, failures: NativeFailureRequest -> int, fs: FileSystem,
+    path: Path, follow: bool, answer: IOResult<FileStatus>)
   {
-    directive == '%' || directive == 'a' || directive == 'b' || directive == 'B' ||
-    directive == 'd' || directive == 'D' || directive == 'f' || directive == 'g' ||
-    directive == 'h' || directive == 'i' || directive == 'o' || directive == 's' ||
-    directive == 'u' || directive == 'X' || directive == 'Y' || directive == 'Z'
+    exists ordinal: nat, next: nat ::
+      C.GetFileStatusSpec(observations, failures, ordinal, next, fs, path, follow,
+                          answer.Ok?, C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer))
   }
 
-  function DirectiveTextSpecPart1(): StreamWorld.Bytes
+  // A FILE without a status gets a diagnostic. Otherwise FORMAT is printed up to its end and a newline
+  // follows, or up to the directive at `stop`, which ends the run.
+  ghost function FileParts(path: Path, pieces: seq<Piece>, stop: nat, answer: IOResult<FileStatus>): seq<Part>
+    requires stop <= |pieces|
   {
-    "%"
-  }
-
-  function DirectiveTextSpecPart2(): StreamWorld.Bytes
-  {
-    "?"
-  }
-
-  function DirectiveTextSpec(
-    directive: char,
-    status: BenchWorld.FileStatus
-  ): BenchWorld.Bytes
-  {
-    Utf8.Encode(if directive == '%' then DirectiveTextSpecPart1()
-                else if directive == 'a' then BaseNatTextSpec((status.mode as int) as nat, 8)
-                else if directive == 'b' then BaseNatTextSpec(status.storage.allocatedBlocks, 10)
-                else if directive == 'B' then BaseNatTextSpec(BenchWorld.STAT_BLOCK_BYTES, 10)
-                else if directive == 'd' then IntTextSpec(status.hostKey.device)
-                else if directive == 'D' then IntHexTextSpec(status.hostKey.device)
-                else if directive == 'f' then BaseNatTextSpec(RawModeValueSpec(status), 16)
-                else if directive == 'g' then BaseNatTextSpec(status.ownership.gid, 10)
-                else if directive == 'h' then BaseNatTextSpec(status.linkCount, 10)
-                else if directive == 'i' then IntTextSpec(status.hostKey.inode)
-                else if directive == 'o' then BaseNatTextSpec(status.storage.preferredIoBlockBytes, 10)
-                else if directive == 's' then BaseNatTextSpec(status.storage.size, 10)
-                else if directive == 'u' then BaseNatTextSpec(status.ownership.uid, 10)
-                else if directive == 'X' then IntTextSpec(status.times.atimeSec)
-                else if directive == 'Y' then IntTextSpec(status.times.mtimeSec)
-                else if directive == 'Z' then IntTextSpec(status.times.ctimeSec)
-                else DirectiveTextSpecPart2())
-  }
-
-  ghost predicate FormatStepRelation(
-    format: string,
-    status: BenchWorld.FileStatus,
-    lo: nat,
-    hi: nat,
-    piece: BenchWorld.Bytes
-  )
-  {
-    lo < |format| &&
-    if format[lo] != '%' then
-      hi == lo + 1 && piece == Utf8.EncodeChar(format[lo])
-    else if lo + 1 == |format| then
-      hi == lo + 1 && piece == "%"
-    else
-      lo + 1 < |format| && hi == lo + 2 &&
-      piece == DirectiveTextSpec(format[lo + 1], status)
-  }
-
-  function ConcatPiecesSpec(pieces: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    decreases |pieces|
-  {
-    if |pieces| == 0 then []
-    else pieces[0] + ConcatPiecesSpec(pieces[1..])
-  }
-
-  ghost predicate PrefixRenderingWitnessRelation(
-    format: string,
-    status: BenchWorld.FileStatus,
-    end: nat,
-    rendered: BenchWorld.Bytes,
-    cuts: seq<nat>,
-    pieces: seq<BenchWorld.Bytes>
-  )
-  {
-    end <= |format| &&
-    |cuts| == |pieces| + 1 &&
-    |cuts| > 0 &&
-    cuts[0] == 0 &&
-    cuts[|pieces|] == end &&
-    (forall i: nat {:trigger cuts[i]} | i < |pieces| ::
-       FormatStepRelation(format, status, cuts[i], cuts[i + 1], pieces[i])) &&
-    rendered == ConcatPiecesSpec(pieces)
-  }
-
-  ghost predicate RenderingWitnessRelation(
-    format: string,
-    status: BenchWorld.FileStatus,
-    rendered: BenchWorld.Bytes,
-    cuts: seq<nat>,
-    pieces: seq<BenchWorld.Bytes>
-  )
-  {
-    PrefixRenderingWitnessRelation(format, status, |format|, rendered, cuts, pieces)
-  }
-
-  ghost predicate FormatRenderingRelation(
-    format: string,
-    status: BenchWorld.FileStatus,
-    rendered: BenchWorld.Bytes
-  )
-  {
-    exists cuts: seq<nat>, pieces: seq<BenchWorld.Bytes> ::
-      RenderingWitnessRelation(format, status, rendered, cuts, pieces)
-  }
-
-  ghost predicate FormatValidSpec(format: string)
-  {
-    exists status: BenchWorld.FileStatus, rendered: BenchWorld.Bytes ::
-      FormatRenderingRelation(format, status, rendered)
-  }
-
-  ghost predicate StatusObservationRelation(
-    fs: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    followSymlink: bool,
-    result: BenchWorld.IOResult<BenchWorld.FileStatus>
-  )
-  {
-    result == IOContract.GetFileStatusResultFields(fs, path, followSymlink)
-  }
-
-  ghost predicate FileFragmentRelation(
-    format: string,
-    path: BenchWorld.Path,
-    result: BenchWorld.IOResult<BenchWorld.FileStatus>,
-                                stdoutFragment: BenchWorld.Bytes,
-                                stderrFragment: BenchWorld.Bytes
-  )
-  {
-    match result
+    match answer
+    case Err(_) =>
+      [Diag(CannotText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(C.ResultErrno(answer))))]
     case Ok(status) =>
-      exists rendered: BenchWorld.Bytes ::
-        FormatRenderingRelation(format, status, rendered) &&
-        stdoutFragment == rendered + "\n" && stderrFragment == ""
-    case Err(error) =>
-      stdoutFragment == "" && stderrFragment == ErrorMessageSpec(path, IOContract.IOErrorErrno(error))
+      var text := Sequences.Concat(PieceTexts(pieces[..stop], status));
+      if stop == |pieces| then [Out(text + "\n")]
+      else [Out(text), Diag(InvalidDirectiveText(Written(pieces[stop])))]
   }
 
-  ghost predicate OutputFragmentCutsRelation(
-    fragments: seq<BenchWorld.Bytes>,
-    output: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  // The FILEs are handled in the order of the command line. `answers` holds the status of every FILE that
+  // the run reaches: all of them, unless a refused directive ends it at the first FILE with a status.
+  ghost predicate Listed(
+    files: seq<Path>, pieces: seq<Piece>, stop: nat, follow: bool,
+    observations: StatusTimeObservations, failures: NativeFailureRequest -> int, fs: FileSystem, report: Report)
+    requires stop <= |pieces|
   {
-    |cuts| == |fragments| + 1 && cuts[0] == 0 && cuts[|fragments|] == |output| &&
-    forall i: nat {:trigger cuts[i]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1] <= |output| &&
-      output[cuts[i]..cuts[i + 1]] == fragments[i]
+    exists answers: seq<IOResult<FileStatus>> ::
+      |answers| <= |files| &&
+      (forall i | 0 <= i < |answers| :: StatusOf(observations, failures, fs, files[i], follow, answers[i])) &&
+      (if stop == |pieces| then |answers| == |files|
+       else
+         (forall i | 0 <= i < |answers| - 1 :: answers[i].Err?) &&
+         (|answers| == |files| || (answers != [] && answers[|answers| - 1].Ok?))) &&
+      report ==
+      Report(
+        Sequences.Concat(
+          seq(|answers|, i requires 0 <= i < |answers| => FileParts(files[i], pieces, stop, answers[i]))),
+        if stop < |pieces| || (exists i | 0 <= i < |answers| :: answers[i].Err?) then 1 else 0)
   }
 
-  ghost function StatusResultSpec(
-    cmd: Schema.StatCmd, fs: BenchWorld.FileSystem, index: nat,
-    path: BenchWorld.Path
-  ): BenchWorld.IOResult<BenchWorld.FileStatus>
+  // ---- QUOTING_STYLE
+
+  // The words that QUOTING_STYLE may hold, or abbreviate without doubt.
+  const QuotingStyles: seq<(string, string)> :=
+    [("literal", "literal"), ("shell", "shell"), ("shell-always", "shell-always"),
+     ("shell-escape", "shell-escape"), ("shell-escape-always", "shell-escape-always"), ("c", "c"),
+     ("c-maybe", "c-maybe"), ("escape", "escape"), ("locale", "locale"), ("clocale", "clocale")]
+
+  predicate HoldsPercentN(format: string)
   {
-    match cmd.statusContext
-    case UnboundStatusObservations => IOContract.GetFileStatusResultFields(fs, path, cmd.followSymlink)
-    case BoundStatusObservations(observations, firstStatus, failures) =>
-      IOContract.ObservedNativeStatusResultFields(observations, failures, firstStatus + index,
-                                                  fs, path, cmd.followSymlink)
+    exists i | 0 <= i < |format| - 1 :: format[i] == '%' && format[i + 1] == 'N'
   }
 
-  ghost predicate RunFilesRelation(
-    cmd: Schema.StatCmd,
-    files: seq<BenchWorld.Path>,
-    fs: BenchWorld.FileSystem,
-    hadError: bool,
-    out: BenchWorld.Bytes,
-    errOut: BenchWorld.Bytes
-  )
+  // GNU reads QUOTING_STYLE for a FORMAT that holds "%N", also inside "%%N", and warns about a value that
+  // it does not know.
+  function QuotingWarning(format: string, env: C.Environment): seq<Part>
   {
-    exists stdoutFragments: seq<BenchWorld.Bytes>,
-      stderrFragments: seq<BenchWorld.Bytes> ::
-      |stdoutFragments| == |files| &&
-      |stderrFragments| == |files| &&
-      (forall i: nat | i < |files| ::
-         FileFragmentRelation(
-           cmd.format,
-           files[i],
-           StatusResultSpec(cmd, fs, i, files[i]),
-           stdoutFragments[i],
-           stderrFragments[i]
-         )) &&
-      hadError == (exists i: nat ::
-                     i < |files| &&
-                     StatusResultSpec(cmd, fs, i, files[i]).Err?) &&
-      out == ConcatPiecesSpec(stdoutFragments) &&
-      errOut == ConcatPiecesSpec(stderrFragments)
+    if HoldsPercentN(format) && "QUOTING_STYLE" in env &&
+       !CliText.MatchWord(env["QUOTING_STYLE"], QuotingStyles).WordMatched?
+    then
+      [Diag("stat: ignoring invalid value of environment variable QUOTING_STYLE: " +
+            Quote.SpecLocaleQuoteBytes(Utf8.Encode(env["QUOTING_STYLE"])) + "\n")]
+    else []
   }
 
-  ghost predicate CapturedStatusesStructureRelation(
-    cmd: Schema.StatCmd,
-    fs: BenchWorld.FileSystem,
-    captured: seq<CapturedStatus>
-  )
+  // ---- The run
+
+  // A run with operands and a FORMAT. A left-out directive or the operand "-", which stands for standard
+  // input, refuses the whole run.
+  ghost predicate Formatted(
+    format: string, raw: StatCmdRaw, env: C.Environment,
+    observations: StatusTimeObservations, failures: NativeFailureRequest -> int, fs: FileSystem, report: Report)
   {
-    CapturedRequestsSpec(cmd, captured) &&
-    forall i: nat | i < |captured| ::
-      match captured[i]
-      case CapturedStatusOk(path, followSymlink, status) =>
-        path == cmd.files[i] && followSymlink == cmd.followSymlink &&
-        IOContract.FileStatusStructureContractFields(
-          fs, path, followSymlink, true, status, 0)
-      case CapturedStatusErr(path, followSymlink, errno) =>
-        path == cmd.files[i] && followSymlink == cmd.followSymlink &&
-        IOContract.FileStatusStructureContractFields(
-          fs, path, followSymlink, false,
-          BenchWorld.DEFAULT_FILE_STATUS, errno)
+    exists pieces: seq<Piece>, cuts: seq<nat>, stop: nat ::
+      CutAt(Utf8.Encode(format), pieces, cuts) && FirstStop(pieces, stop) &&
+      if stop < |pieces| && LeftOut(pieces[stop]) then
+        report == Rejected(
+          CliText.NotSupportedText("stat", "directive '" + Written(pieces[stop]) + "'"), 1)
+      else if "-" in raw.operands then
+        report == Rejected(CliText.NotSupportedText("stat", "operand '-'"), 1)
+      else
+        exists listing: Report ::
+          Listed(raw.operands, pieces, stop, raw.followSymlink, observations, failures, fs, listing) &&
+          report == Report(QuotingWarning(format, env) + listing.parts, listing.exit)
   }
 
-  ghost predicate CapturedRequestsSpec(
-    cmd: Schema.StatCmd,
-    captured: seq<CapturedStatus>
-  )
-  {
-    |captured| == (if cmd.mode == Schema.ModeRun then |cmd.files| else 0) &&
-    forall i: nat | i < |captured| ::
-      captured[i].path == cmd.files[i] &&
-      captured[i].followSymlink == cmd.followSymlink
-  }
-
-  ghost predicate RunCapturedFilesRelation(
-    cmd: Schema.StatCmd,
-    captured: seq<CapturedStatus>,
-    hadError: bool,
-    out: BenchWorld.Bytes,
-    errOut: BenchWorld.Bytes
-  )
-  {
-    |captured| <= |cmd.files| &&
-    exists stdoutFragments: seq<BenchWorld.Bytes>,
-      stderrFragments: seq<BenchWorld.Bytes> ::
-      |stdoutFragments| == |captured| &&
-      |stderrFragments| == |captured| &&
-      (forall i: nat | i < |captured| ::
-         match captured[i]
-         case CapturedStatusOk(_, _, status) =>
-           exists rendered: BenchWorld.Bytes ::
-             FormatRenderingRelation(cmd.format, status, rendered) &&
-             stdoutFragments[i] == rendered + "\n" && stderrFragments[i] == ""
-         case CapturedStatusErr(_, _, errno) =>
-           stdoutFragments[i] == "" &&
-           stderrFragments[i] == ErrorMessageSpec(cmd.files[i], errno)) &&
-      hadError == (exists i: nat :: i < |captured| && captured[i].CapturedStatusErr?) &&
-      out == ConcatPiecesSpec(stdoutFragments) &&
-      errOut == ConcatPiecesSpec(stderrFragments)
-  }
-
-  ghost predicate CapturedOutputSpec(
-    raw: Schema.StatCmdRaw,
-    captured: seq<CapturedStatus>,
-    beforeStdout: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes,
-    beforeStderr: BenchWorld.Bytes,
-    afterStderr: BenchWorld.Bytes,
-    exit: int
-  )
-  {
-    var cmd := Schema.Command(raw);
-    |captured| == (if cmd.mode == Schema.ModeRun then |cmd.files| else 0) &&
-    if cmd.mode == Schema.ModeHelp then
-      afterStdout == beforeStdout + HelpTextSpec() && afterStderr == beforeStderr && exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      afterStdout == beforeStdout + VersionTextSpec() && afterStderr == beforeStderr && exit == 0
-    else if cmd.mode == Schema.ModeMissingFormat then
-      afterStdout == beforeStdout &&
-      afterStderr == beforeStderr + MissingFormatMessageSpec() && exit == 1
-    else if cmd.mode == Schema.ModeMissingOperand then
-      afterStdout == beforeStdout &&
-      afterStderr == beforeStderr + MissingOperandMessageSpec() && exit == 1
-    else
-      FormatValidSpec(cmd.format) &&
-      exists hadError: bool, out: BenchWorld.Bytes, errOut: BenchWorld.Bytes ::
-        RunCapturedFilesRelation(cmd, captured, hadError, out, errOut) &&
-        afterStdout == beforeStdout + out &&
-        afterStderr == beforeStderr + errOut &&
-        exit == (if hadError then 1 else 0)
-  }
-
-  // Executable evaluator checkers establish the finite output relation while
-  // the exact trace projection establishes its structural request relation.
-  // The proof module then constructs the ordered observation provider and
-  // connects both parts back to ObservedSpec.
-  ghost predicate ObservedResultsSpec(
-    raw: Schema.StatCmdRaw,
-    fs: BenchWorld.FileSystem,
-    captured: seq<CapturedStatus>,
-    beforeStdout: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes,
-    beforeStderr: BenchWorld.Bytes,
-    afterStderr: BenchWorld.Bytes,
-    exit: int
-  )
-  {
-    CapturedStatusesStructureRelation(Schema.Command(raw), fs, captured) &&
-    CapturedOutputSpec(
-      raw, captured, beforeStdout, afterStdout,
-      beforeStderr, afterStderr, exit)
-  }
-
-  // The same observable relation is available to exact execution classifiers.
-  ghost predicate ObservedSpec(
-    raw: Schema.StatCmdRaw,
-    fs: BenchWorld.FileSystem,
-    observations: BenchWorld.StatusTimeObservations,
-    failures: (BenchWorld.NativeFailureRequest) -> int,
-    firstStatus: nat,
-    afterStatus: nat,
-    beforeStdout: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes,
-    beforeStderr: BenchWorld.Bytes,
-    afterStderr: BenchWorld.Bytes,
-    exit: int
-  )
-  {
-    var cmd := Schema.WithStatusObservations(Schema.Command(raw), observations, firstStatus, failures);
-    afterStatus == firstStatus + (if cmd.mode == Schema.ModeRun then |cmd.files| else 0) &&
-    if cmd.mode == Schema.ModeHelp then
-      afterStdout == beforeStdout + HelpTextSpec() && afterStderr == beforeStderr && exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      afterStdout == beforeStdout + VersionTextSpec() && afterStderr == beforeStderr && exit == 0
-    else if cmd.mode == Schema.ModeMissingFormat then
-      afterStdout == beforeStdout &&
-      afterStderr == beforeStderr + MissingFormatMessageSpec() && exit == 1
-    else if cmd.mode == Schema.ModeMissingOperand then
-      afterStdout == beforeStdout &&
-      afterStderr == beforeStderr + MissingOperandMessageSpec() && exit == 1
-    else
-      FormatValidSpec(cmd.format) &&
-      exists hadError: bool, out: BenchWorld.Bytes, errOut: BenchWorld.Bytes ::
-        RunFilesRelation(cmd, cmd.files, fs, hadError, out, errOut) &&
-        afterStdout == beforeStdout + out &&
-        afterStderr == beforeStderr + errOut &&
-        exit == (if hadError then 1 else 0)
-  }
-
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
-  {
-    "stat: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: Schema.StatCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
+  twostate predicate PreparedSpec(raw: StatCmdRaw, io: BenchIO.IO, report: Report)
     reads io.statusObservationsRegion
   {
-    ObservedSpec(raw, old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()), old(io.statusCursor()), io.statusCursor(),
-                 [], plannedStdout, [], plannedStderr, exit)
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands == [] then report == Rejected(MissingOperandText(), 1)
+      else if raw.format.None? then
+        report == Rejected(CliText.NotSupportedText("stat", "output without '--format'"), 1)
+      else
+        Formatted(raw.format.value, raw, old(io.env()), io.statusObservations(),
+                  old(io.trustedNativeFailures()), old(io.fs()), report)
   }
 
-  twostate predicate Spec(raw: Schema.StatCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  twostate predicate Spec(raw: StatCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, output, diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

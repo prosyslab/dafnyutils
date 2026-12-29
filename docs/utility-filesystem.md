@@ -275,25 +275,23 @@ ends the chain.
 
 ### Implementation
 
-[StatCore.Prepare](../bench/utils/stat/Impl/StatCore.dfy#L297) scans the requested
-format once to obtain literal/directive boundaries, then requests one status per
-operand with the chosen symlink-following policy. It substitutes the supported
-metadata directives using that template and appends a newline for each successful
-operand. Failed status requests append diagnostics instead. The loop continues
-through all operands before publishing its streams.
+[StatCore.Format](../bench/utils/stat/Impl/StatCore.dfy#L219) cuts the bytes of the format into
+pieces once and looks for the first directive that GNU refuses or that the benchmark leaves out. A
+left-out directive refuses the run. Otherwise
+[ListFiles](../bench/utils/stat/Impl/StatCore.dfy#L152) requests one status per operand with the chosen
+symlink-following policy, prints the pieces with its fields, and collects the parts of one report: a
+newline after each FILE, a diagnostic for a FILE without a status, and at a refused directive the pieces
+before it and GNU's diagnostic, which ends the run.
 
 ### Proof idea
 
-[StatSpec.FormatRenderingRelation](../bench/utils/stat/Spec/StatSpec.dfy#L338) requires
-a partition of the format into literal or directive pieces, with each directive
-related to its status field by `DirectiveTextSpec`.
-[RunFilesRelation](../bench/utils/stat/Spec/StatSpec.dfy#L405) assigns each operand its
-observed status at the corresponding ordinal and concatenates its output/error
-fragment in order. The error flag means that at least one status request failed.
-[StatProof.RunFilesSummaryImpliesRelation](../bench/utils/stat/Proof/StatProof.dfy#L524)
-converts the implementation's accumulated prefix summary to the finite fragment
-relation. The final preparation and emission bridges connect metadata rendering
-to the externally visible output and exit, accounting for stream failures too.
+[StatSpec.CutAt](../bench/utils/stat/Spec/StatSpec.dfy#L200) says that the format is a row of pieces,
+each a literal byte or a directive as long as GNU reads it, and
+[FileParts](../bench/utils/stat/Spec/StatSpec.dfy#L308) says what one FILE adds for the answer of some
+status call on it. [Listed](../bench/utils/stat/Spec/StatSpec.dfy#L322) puts these answers in operand
+order and says how far the run gets. The loops of Core keep these statements for the operands done, so
+[StatProof.ReportImpliesSpec](../bench/utils/stat/Proof/StatProof.dfy) only has to connect the report to
+its emission.
 
 ## touch
 

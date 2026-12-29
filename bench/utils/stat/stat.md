@@ -216,14 +216,24 @@ with `TZ`, libc, The GNU C Library Reference Manual.
 ## Benchmark scope
 
 Implemented: `-c`/`--format`, with the last format winning and one newline after each result;
-`-L`/`--dereference`; several operands in command-line order; `--help` and `--version`. The
-supported format directives are `%a`, `%b`, `%B`, `%d`, `%D`, `%f`, `%g`, `%u`, `%h`, `%i`, `%o`,
-`%s`, `%X`, `%Y`, `%Z` and `%%`. Any other directive prints `?`, and a trailing `%` prints `%`.
+`-L`/`--dereference`; several operands in command-line order; long-option abbreviations, option
+permutation, `--`, `--help` and `--version`. The directives `%a`, `%b`, `%B`, `%d`, `%D`, `%f`, `%g`,
+`%h`, `%i`, `%o`, `%s`, `%u`, `%X`, `%Y`, `%Z` and `%%` are printed. A trailing `%` prints `%`, and a
+conversion that GNU does not know prints `?`, also with flags, width or precision. Anything else between
+two `%`, and a format that ends inside a directive, is GNU's invalid directive. A format that holds `%N`,
+as `%%N` does, makes GNU read `QUOTING_STYLE` and warn about a value that it does not know.
 
 Not implemented:
 
-- The default output format: `-c` is required.
-- The `-` operand (metadata of the standard input descriptor).
-- User and group name lookup.
-- Width, precision and format flags.
-- Human-readable times, birth time, and the real values of filesystem-specific directives.
+- The default output format: without `-c` the run is refused.
+- `-f`/`--file-system`, `-t`/`--terse`, `--printf` and `--cached`. The mode of `--cached` is not checked.
+- The directives `%A`, `%C`, `%F`, `%G`, `%m`, `%n`, `%N`, `%r`, `%R`, `%t`, `%T`, `%U`, `%w`, `%W`, `%x`,
+  `%y`, `%z`, `%Hd`, `%Ld`, `%Hr` and `%Lr`: names, types, the security context, the numbers of a device
+  file, the birth time and readable times.
+- Flags, width and precision on a directive that is printed.
+- A format with such a directive is refused before any FILE is looked at, unless GNU's invalid directive
+  comes first in the format.
+- The `-` operand (metadata of the standard input descriptor). A run with it is refused.
+- A FILE that names a descriptor which the program was not given, such as `/dev/fd/9`, or `/dev/fd/0` with
+  a closed standard input, can show a file that the runtime of the program holds open there, where GNU
+  reports that there is no such file.

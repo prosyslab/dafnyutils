@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -180,3 +182,96 @@ def test_missing_path_diagnostic_escaping_matches_coreutils(path: str) -> None:
         ref = run_coreutils_utility(COREUTILS_STAT, "stat", args, cwd, env=env)
         bench = run_bench_utility(BENCH_STAT_DLL, args, cwd, env=env)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+def assert_exact_parity(args: list[str], cwd: Path, extra: dict[str, str] | None = None) -> None:
+    env = parity_env() | (extra or {})
+    reference = run_coreutils_utility(COREUTILS_STAT, "stat", args, cwd, env=env)
+    bench = run_bench_utility(BENCH_STAT_DLL, args, cwd, env=env)
+    assert_result_matches_reference(reference, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# A missing operand is reported before the missing format matters.
+@pytest.mark.parametrize("args", [[], ["-L"], ["--"], ["-c", "%s"]])
+def test_missing_operand_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/stat/stat-printf.pl
+    assert_exact_parity(args, tmp_path)
+
+
+# GNU refuses anything between the two '%' and a format that ends in a directive, at the first FILE
+# that it can stat.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-c", "[%5%]", "a"],
+        ["-c", "%5", "a", "a"],
+        ["-c", "%s %'%", "missing", "a", "other"],
+        ["-c", "x%.3%", "missing"],
+        ["-c", "%-5%%n", "a"],
+    ],
+)
+def test_invalid_directive_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/stat/stat-printf.pl
+    (tmp_path / "a").write_bytes(b"ab")
+    assert_exact_parity(args, tmp_path)
+
+
+# GNU reads the format as bytes: a conversion that it does not know prints '?' and takes one byte.
+@pytest.mark.parametrize("fmt", ["%é|%k|%5q|%-#0 .3k", "%H|%Hq|%L%Lq|%LH", "%", "%%%", "a\\n%s\n"])
+def test_unknown_conversions_match_coreutils(tmp_path: Path, fmt: str) -> None:
+    # upstream: coreutils/tests/stat/stat-printf.pl
+    (tmp_path / "a").write_bytes(b"ab")
+    assert_exact_parity(["-c", fmt, "a", "a"], tmp_path)
+
+
+@pytest.mark.parametrize("style", ["bogus", "", "sh", "shell-esc", "a'b", "c", "shell", "lit"])
+def test_quoting_style_warning_matches_coreutils(tmp_path: Path, style: str) -> None:
+    # upstream: coreutils/tests/stat/stat-printf.pl
+    (tmp_path / "a").write_bytes(b"ab")
+    for args in (["-c", "%%N", "missing", "a"], ["-c", "%s", "a"]):
+        assert_exact_parity(args, tmp_path, {"QUOTING_STYLE": style})
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-c", "%s", "a"],
+        ["-c", "%s", "a", "missing"],
+        ["-c", "%s", "missing"],
+        ["-c", "ab%5%", "a"],
+        ["--help"],
+    ],
+)
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"ab")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_STAT, BENCH_STAT_DLL, "stat", args, tmp_path, failure
+    )
+
+
+# What the benchmark leaves out is named as not supported, never as invalid.
+@pytest.mark.parametrize(
+    ("args", "feature"),
+    [
+        (["a"], "output without '--format'"),
+        (["-t", "a"], "option '-t'"),
+        (["-t"], "option '-t'"),
+        (["--file-system", "a"], "option '--file-system'"),
+        (["--printf=%s", "a"], "option '--printf'"),
+        (["--cached", "never", "-c", "%s", "a"], "option '--cached'"),
+        (["-c", "%s %n", "a"], "directive '%n'"),
+        (["-c", "%Hd,%Ld", "a"], "directive '%Hd'"),
+        (["-c", "%-5s%5%", "missing"], "directive '%-5s'"),
+        (["-c", "%.3Y", "a"], "directive '%.3Y'"),
+        (["-c", "%s", "a", "-"], "operand '-'"),
+    ],
+)
+def test_left_out_input_is_not_supported(tmp_path: Path, args: list[str], feature: str) -> None:
+    # upstream: none - the diagnostic of this benchmark
+    (tmp_path / "a").write_bytes(b"ab")
+    bench = run_bench_utility(BENCH_STAT_DLL, args, tmp_path, env=parity_env())
+    assert bench == (b"", f"stat: {feature} is not supported by this benchmark\n".encode(), 1)
