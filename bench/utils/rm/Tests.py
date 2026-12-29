@@ -107,6 +107,32 @@ def test_files_and_aliases(executables: tuple[Path, Path], tmp_path: Path) -> No
     parity(executables, ["-fv", "alias", "other"], *roots)
 
 
+# The .NET runtime would read the byte 0xff as U+FFFD and remove the other file. The run ends before any effect.
+# U+FFFD itself is text, and GNU removes the named file.
+def test_operand_that_is_not_utf8_is_refused(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - The shared runner refuses an argument that has no string in the model.
+    native, dll = executables
+    raw = os.fsdecode(b"\xff")
+    roots = pair(tmp_path)
+    for root in roots:
+        (root / raw).write_bytes(b"named")
+        (root / "\ufffd").write_bytes(b"other")
+    parity(executables, ["\ufffd"], *roots)
+    for root in roots:
+        (root / "\ufffd").write_bytes(b"other")
+    before = snapshot(roots[1])
+    assert run_coreutils_utility(native, UTILITY, [raw], roots[0])[2] == 0
+    assert sorted(os.listdir(roots[0])) == ["\ufffd"]
+    assert run_bench_utility(dll, [raw], roots[1]) == (
+        b"",
+        b"rm: an argument that is not valid UTF-8 is not supported by this benchmark\n",
+        1,
+    )
+    assert snapshot(roots[1]) == before
+
+
 # Force ignores both absent names and paths below regular files.
 @pytest.mark.parametrize("operand", ["missing", "file/child", ""])
 def test_force_missing(executables: tuple[Path, Path], tmp_path: Path, operand: str) -> None:

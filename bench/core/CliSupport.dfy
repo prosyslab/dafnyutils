@@ -240,8 +240,14 @@ module BenchItem {
     provides BenchmarkItemTwostate.Name, BenchmarkItemTwostate.Schema
     provides BenchmarkItemTwostate.ParseConfig, BenchmarkItemTwostate.Decode
     provides BenchmarkItemTwostate.FailureExit, BenchmarkItemTwostate.EndsEarly
+    provides BenchmarkItemTwostate.UsesArgumentText, BenchmarkItemTwostate.VariablesReadLate
     provides BenchmarkItemTwostate.PlanParseFailure, BenchmarkItemTwostate.PlanOptions
     provides BenchmarkItemTwostate.PlanArgv, BenchmarkItemTwostate.RunCore, RunMain
+
+  // The start of a run. The result is false if an argument is not valid UTF-8: the .NET runtime has replaced those
+  // bytes, so the argument would name another file. The adapter keeps `name` and `failureExit` for later refusals.
+  method {:extern "IOExtern", "StartProgram"} StartProgram(name: string, failureExit: int)
+    returns (textArguments: bool)
 
   // A utility defines Name, Schema, Decode and RunCore. The other methods have the usual GNU behavior.
   trait {:termination false} BenchmarkItemTwostate<CmdRaw> {
@@ -261,6 +267,19 @@ module BenchItem {
     method FailureExit() returns (exit: int)
     {
       exit := 1;
+    }
+
+    // Whether what the program does can depend on the text of an argument, as it does except for true and false.
+    method UsesArgumentText() returns (uses: bool)
+    {
+      uses := true;
+    }
+
+    // The variables that the program reads only after it may have changed a file. RunMain reads them at its start, so
+    // that the adapter refuses a value that is not UTF-8 before there is any effect.
+    method VariablesReadLate() returns (names: seq<string>)
+    {
+      names := [];
     }
 
     // Whether `raw` already ends the run at an option or operand that GNU checks while it reads options.
@@ -330,6 +349,18 @@ module BenchItem {
     modifies io.Footprint()
     decreases *
   {
+    var name := item.Name();
+    var failureExit := item.FailureExit();
+    var textArguments := StartProgram(name, failureExit);
+    var usesText := item.UsesArgumentText();
+    if !textArguments && usesText {
+      var _ := io.WriteStderr(CliText.NotSupportedText(name, "an argument that is not valid UTF-8"));
+      return failureExit;
+    }
+    var late := item.VariablesReadLate();
+    for i := 0 to |late| {
+      var _ := io.GetEnv(late[i]);
+    }
     var posixlyCorrect := io.GetEnv("POSIXLY_CORRECT");
     var plan := item.PlanArgv(argv, posixlyCorrect.Ok?);
 
@@ -340,14 +371,13 @@ module BenchItem {
         var stdoutResult := io.WriteStdout(stdout);
         var diagnostic := stderr;
         if stdoutResult.Err? {
-          var name := item.Name();
           var reason := io.GetCLocaleErrnoText(C.ResultErrno(stdoutResult));
           diagnostic := diagnostic + Utf8.Encode(name + ": write error: " + reason + "\n");
         }
         var stderrResult := io.WriteStderr(diagnostic);
         exit := code;
         if stdoutResult.Err? || stderrResult.Err? {
-          exit := item.FailureExit();
+          exit := failureExit;
         }
     }
   }

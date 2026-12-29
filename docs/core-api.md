@@ -108,6 +108,12 @@ The other hooks have the usual GNU behavior and are overridden only for an excep
 | `EndsEarly(raw)` | false | values that GNU checks while it reads options |
 | `PlanParseFailure(result)` | the diagnostic of the first error | text between the diagnostic and the "Try" line, several errors |
 | `PlanArgv(argv, posixlyCorrect)` | `PlanOptions` | old syntax before getopt_long, programs without getopt_long |
+| `UsesArgumentText` | true | `true` and `false`, which only compare their arguments with `--help` and `--version` |
+| `VariablesReadLate` | none | a variable that is read after the program may have changed a file (mv) |
+
+Before anything else, `RunMain` asks the adapter whether the arguments are valid UTF-8 (`StartProgram`) and
+reads the variables of `VariablesReadLate`; [assumption 9](#assumptions-about-the-native-system) says what
+is refused.
 
 The reader follows `getopt_long`. It stops at `--help`, `--version` or an error, whichever comes first,
 so an earlier `--help` wins over a later error. `Decode` receives what was read up to that point.
@@ -920,8 +926,17 @@ proof says nothing about a run that breaks one.
    that its link count does not include, so link counts bound the names of a
    directory only. No mount shows or covers a symbolic link. Names are compared byte by byte, so a directory
    that finds one entry under two spellings, as with ext4 case folding or vfat, is outside the model.
-9. Command-line arguments and the environment are valid UTF-8. The .NET runtime
-   replaces invalid bytes before the adapter sees them.
+9. Command-line arguments and the environment variables that a command reads are valid UTF-8. Other bytes
+   have no string, and replacing them would name another file, so such a run is refused. `RunMain` checks
+   the arguments at its start, also with `--help`; the .NET runtime has put U+FFFD for the bytes by then,
+   and the adapter looks at the bytes that the kernel keeps. Only `true` and `false`, which never use the
+   text of an argument, run on. The adapter checks a variable when the program reads it, also where GNU
+   would not look at it: `cp` and `mv` read `VERSION_CONTROL` and `SIMPLE_BACKUP_SUFFIX` also without
+   `--backup`, and `printenv` reads the whole environment, so it refuses an entry that no operand names.
+   Of `POSIXLY_CORRECT` only the presence is read, except by `printenv`. A refused run ends with
+   `NAME: an argument that is not valid UTF-8 is not supported by this benchmark` or `NAME: an environment
+   variable that is not valid UTF-8 is not supported by this benchmark` and the status of a usage error,
+   before it changes a file.
 10. A directory stream returns each entry that keeps its name and object from the
     open to the end exactly once, and no name that the directory never had since
     the open. This was observed on ext4, tmpfs and overlayfs while the directory

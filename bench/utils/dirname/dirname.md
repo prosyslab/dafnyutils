@@ -54,5 +54,6 @@ Implemented: one or more names, `-z`/`--zero`, `--help`, `--version` and failed 
 
 Not implemented:
 
-- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
-  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.
+- Arguments that are not valid UTF-8 (assumption 9 in `docs/core-api.md`): GNU keeps the bytes. Here the run
+  writes nothing on standard output and ends with
+  `dirname: an argument that is not valid UTF-8 is not supported by this benchmark` and status 1.

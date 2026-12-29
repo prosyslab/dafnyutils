@@ -1430,6 +1430,32 @@ public static partial class IOExtern {
 
   }
 
+  // What RunMain states about the program at its start, for a later refusal.
+  private static string programName = "";
+  private static BigInteger programFailureExit = BigInteger.One;
+
+  // The .NET runtime puts U+FFFD for the bytes of an argument that are not valid
+  // UTF-8, so the program would work on another name. The kernel keeps the bytes.
+  public static bool StartProgram(ISequence<Dafny.Rune> name, BigInteger failureExit) {
+    programName = name.ToVerbatimString(false);
+    programFailureExit = failureExit;
+    try {
+      var line = File.ReadAllBytes("/proc/self/cmdline");
+      return TryDecodeName(line, line.Length, out _);
+    } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) {
+      return Array.TrueForAll(Environment.GetCommandLineArgs(), argument => !argument.Contains('\uFFFD'));
+    }
+  }
+
+  // An environment value that is not valid UTF-8 has no string in the model, and
+  // a replaced one would be another value, for example another backup suffix.
+  private static void RefuseEnvironment() {
+    var line = programName
+      + ": an environment variable that is not valid UTF-8 is not supported by this benchmark\n";
+    WriteStderr(Sequence<Dafny.Rune>.UnicodeFromString(line), out _, out _);
+    Exit(programFailureExit);
+  }
+
   public static void GetEnv(ISequence<Dafny.Rune> name, out bool ok, out ISequence<Dafny.Rune> value) {
     ok = false;
     value = Sequence<Dafny.Rune>.Empty;
@@ -1441,8 +1467,12 @@ public static partial class IOExtern {
     if (found == IntPtr.Zero) {
       return;
     }
+    // Of POSIXLY_CORRECT every caller looks only at whether it is set.
+    if (!TryDecodeCString(found, out var text) && nameStr != "POSIXLY_CORRECT") {
+      RefuseEnvironment();
+    }
     ok = true;
-    value = Sequence<Dafny.Rune>.UnicodeFromString(Marshal.PtrToStringUTF8(found));
+    value = Sequence<Dafny.Rune>.UnicodeFromString(text);
   }
 
   // The environment block of the process, in its order. getenv reads the same block.
@@ -1450,7 +1480,9 @@ public static partial class IOExtern {
     var entries = new List<ISequence<Dafny.Rune>>();
     var block = Marshal.ReadIntPtr(NativeLibrary.GetExport(NativeLibrary.GetMainProgramHandle(), "environ"));
     for (var offset = 0; Marshal.ReadIntPtr(block, offset) != IntPtr.Zero; offset += IntPtr.Size) {
-      var entry = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(block, offset));
+      if (!TryDecodeCString(Marshal.ReadIntPtr(block, offset), out var entry)) {
+        RefuseEnvironment();
+      }
       entries.Add(Sequence<Dafny.Rune>.UnicodeFromString(entry));
     }
     return Sequence<ISequence<Dafny.Rune>>.FromArray(entries.ToArray());

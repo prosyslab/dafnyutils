@@ -74,5 +74,6 @@ Not implemented:
   reads every command line on which at most 3500 keywords, parentheses and infix operators with an unfinished right
   side are open at one time. How many parentheses alone it reads depends on what stands before each: about 4200 if
   nothing does, about 940 after `0 | 1 & 1 = 1 + 1 * length`. GNU reads more.
-- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
-  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.
+- Arguments that are not valid UTF-8 (assumption 9 in `docs/core-api.md`): GNU keeps the bytes. Here the run
+  writes nothing on standard output and ends with
+  `expr: an argument that is not valid UTF-8 is not supported by this benchmark` and status 2.

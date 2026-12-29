@@ -31,3 +31,17 @@ Exit status:
 1 if at least one specified variable was not found
 2 if a write error occurred
 ```
+
+## Benchmark scope
+
+Implemented: `-0`/`--null`, any number of operands, `--help` and `--version`, for an environment and arguments
+that are valid UTF-8.
+
+Not implemented (assumption 9 in `docs/core-api.md`):
+
+- An environment with an entry that is not valid UTF-8. GNU prints its bytes. Unless `--help`, `--version` or a
+  usage error ends the run first, `printenv` writes nothing on standard output and ends with
+  `printenv: an environment variable that is not valid UTF-8 is not supported by this benchmark` and status 2,
+  also when no operand names that entry.
+- Arguments that are not valid UTF-8: `printenv: an argument that is not valid UTF-8 is not supported by this
+  benchmark`, status 2.

@@ -137,10 +137,11 @@ paths of 4096 bytes or more work, and with `-L` by their whole path, so that suc
 
 Differences from GNU:
 
-- Names that are not valid UTF-8. The model has no string for them: such an operand arrives with replacement
-  characters and `chmod` reports that it cannot access it. Under `-R`, `chmod` changes the directory that holds
-  such a name and the names listed before it, then reports `Invalid or incomplete multibyte or wide character`
-  for that directory. GNU changes every entry.
+- Names that are not valid UTF-8. The model has no string for them. With such an argument `chmod` changes
+  nothing and ends with `chmod: an argument that is not valid UTF-8 is not supported by this benchmark` and
+  status 1 (assumption 9 in `docs/core-api.md`). Under `-R`, `chmod` changes the directory that holds such a
+  name and the names listed before it, then reports `Invalid or incomplete multibyte or wide character` for
+  that directory. GNU changes every entry.
 - GNU's inode ordering in directories with more than 10,000 entries on some file system types: `fts.c` chooses
   it with `fstatfs`, and the model has no file system type query. Only the order of changes and lines differs.
 - With `-R`, `--preserve-root` and `--dereference`, GNU also skips the entry after a symbolic link to `/` that

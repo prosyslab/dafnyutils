@@ -198,6 +198,9 @@ def test_help_version_and_mixed_arguments_match_coreutils(args: list[str]) -> No
         ["--help=x"],
         [""],
         ["--help", "--help"],
+        # Arguments that are not UTF-8: these two programs never look at their text.
+        pytest.param(["\udcff"], id="not-utf8"),
+        pytest.param(["--help", "\udcff"], id="help-not-utf8"),
     ],
 )
 def test_other_arguments_match_coreutils(tmp_path: Path, args: list[str]) -> None:

@@ -40,6 +40,12 @@ module Mv {
       ends := raw.mode.ModeInvalidUpdate? || raw.mode.ModeSecondTarget?;
     }
 
+    // mv tries the rename before it reads the variables of backups.
+    method VariablesReadLate() returns (names: seq<string>)
+    {
+      names := ["VERSION_CONTROL", "SIMPLE_BACKUP_SUFFIX"];
+    }
+
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)
       modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures MS.Spec(raw, io, exit)

@@ -29,6 +29,12 @@ module True {
       raw := S.Decode(parsed);
     }
 
+    // GNU true only compares its arguments with "--help" and "--version".
+    method UsesArgumentText() returns (uses: bool)
+    {
+      uses := false;
+    }
+
     // GNU true has no options: "--" and "-x" are arguments like any other.
     method PlanArgv(argv: seq<string>, posixlyCorrect: bool) returns (plan: CliTypes.CliPlan<S.TrueCmdRaw>)
     {

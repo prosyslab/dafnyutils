@@ -169,5 +169,6 @@ Not implemented:
   a width, a precision, a length modifier or an argument number. A directive with a `*` width or precision is
   left out too, also where GNU would reject it. The run stops at such a directive: the output before it is
   written, standard error gets `printf: conversion '%5s' is not supported by this benchmark` and the status is 1.
-- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
-  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.
+- Arguments that are not valid UTF-8 (assumption 9 in `docs/core-api.md`): GNU keeps the bytes. Here the run
+  writes nothing on standard output and ends with
+  `printf: an argument that is not valid UTF-8 is not supported by this benchmark` and status 1.

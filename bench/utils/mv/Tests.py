@@ -1251,11 +1251,46 @@ def test_numbered_backup_index_matches_coreutils(options: list[str]) -> None:
         ({"SIMPLE_BACKUP_SUFFIX": "e/nv"}, ["-b", "-v", "a", "b"]),
         ({"SIMPLE_BACKUP_SUFFIX": ".env"}, ["-S", "", "-v", "a", "b"]),
         ({"SIMPLE_BACKUP_SUFFIX": ".env"}, ["-v", "a", "b"]),
+        # Not UTF-8, but only its presence is read, or nothing is read.
+        ({"POSIXLY_CORRECT": "\udcff"}, ["-v", "a", "b"]),
+        ({"UNRELATED": "\udcff"}, ["-b", "-v", "a", "b"]),
     ],
 )
 def test_backup_environment_matches_coreutils(env: dict[str, str], args: list[str]) -> None:
     # upstream: coreutils/tests/mv/backup-dir.sh
     assert_tree_parity(["a", "b"], args, env)
+
+
+# The .NET runtime would read the byte 0xff as U+FFFD, and the backup would take the place of the third file. The
+# run ends before any effect, also where mv renames before it reads the variables. GNU goes on.
+@pytest.mark.parametrize(
+    ("variable", "layout", "args", "backup"),
+    [
+        ("SIMPLE_BACKUP_SUFFIX", ["a", "b", "b\ufffd"], ["-b", "a", "b"], "b\udcff"),
+        ("SIMPLE_BACKUP_SUFFIX", ["a"], ["a", "b"], None),
+        ("VERSION_CONTROL", ["a"], ["a", "b"], None),
+    ],
+)
+def test_backup_variable_that_is_not_utf8_is_refused(
+    variable: str, layout: list[str], args: list[str], backup: str | None
+) -> None:
+    # upstream: none - The adapter refuses an environment value that has no string in the model.
+    env = parity_env()
+    env[variable] = os.fsdecode(b"\xff")
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for cwd in (Path(ref_tmp), Path(bench_tmp)):
+            make_tree(cwd, layout)
+        before = snapshot(Path(bench_tmp))
+        assert run_coreutils_utility(COREUTILS_MV, "mv", args, Path(ref_tmp), env=env)[2] == 0
+        assert (Path(ref_tmp) / "b").read_text() == "a"
+        assert backup is None or (Path(ref_tmp) / backup).read_text() == "b"
+        assert run_bench_utility(BENCH_MV_DLL, args, Path(bench_tmp), env=env) == (
+            b"",
+            b"mv: an environment variable that is not valid UTF-8 is not supported by this"
+            b" benchmark\n",
+            1,
+        )
+        assert snapshot(Path(bench_tmp)) == before
 
 
 # Conflicting options; with two operands GNU has already renamed to a free name.
