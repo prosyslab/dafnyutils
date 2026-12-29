@@ -112,10 +112,12 @@ cut
 
 ## Benchmark scope
 
-Implemented: `-b`/`--bytes`, `-c`/`--characters` (modeled with the byte-position semantics of
-`-b`), `--complement`, `-n` (accepted and ignored), `--output-delimiter`, `-z`/`--zero-terminated`,
-`--help` and `--version`.
+Implemented: `-b`/`--bytes`, `-c`/`--characters` (the same byte positions as `-b`), the whole LIST syntax (items
+`N`, `N-`, `N-M` and `-M` between commas or blanks) and its diagnostics, `--complement`, `-n` (ignored),
+`--output-delimiter`, `-z`/`--zero-terminated`, `--help`, `--version`, FILE operands and standard input.
 
 Not implemented:
 
-- Field selection: `-f`/`--fields`, `-d`/`--delimiter` and `-s`/`--only-delimited`.
+- Field selection: `-f`/`--fields`, `-d`/`--delimiter` and `-s`/`--only-delimited`. A command line with one of
+  them gets the message that the option is not supported by this benchmark, also where GNU refuses it for
+  another reason, as in `cut -b1 -s`. An error of the command line or a second `-b` or `-c` is reported first.

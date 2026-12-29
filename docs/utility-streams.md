@@ -93,26 +93,17 @@ records before the write/cleanup relation is applied.
 
 ### Implementation
 
-[`CutData`](../bench/utils/cut/Impl/CutCore.dfy) divides input into newline- or
-NUL-delimited records. It scans each record's one-based positions, retains those
-in the range union or its complement, and optionally inserts output delimiters at
-the specified selection-group boundaries. Every output record receives a record
-terminator, including an unterminated final input record. The modeled byte and
-character modes share byte semantics; field selection and locale-dependent
-multibyte handling are outside this slice.
+[`ParseList`](../bench/utils/cut/Impl/CutCore.dfy) reads the LIST from left to right, keeps a range for each item and
+stops at the first thing that is wrong. `SplitLines` cuts the data at the line terminator, and `CutLine` copies the
+bytes of a line whose position is in a range, or in none with `--complement`, with the output delimiter between the
+ranges.
 
 ### Proof idea
 
-[`SelectedIndexSequence`](../bench/utils/cut/Spec/CutSpec.dfy) requires strictly
-increasing indices that contain every selected position and no others.
-`RecordSelectionWitnessRelation` relates each retained byte and any preceding
-output delimiter to its fragment. `DataSelectionRelation` combines that relation
-with an input record partition and terminated output fragments. Much of the
-selection argument lives beside the implementation in
-[`SelectRecordSatisfiesRelation` and `DataSelectionSatisfiesRelation`](../bench/utils/cut/Impl/CutCore.dfy).
-[`OutputPieceRefines` and `InputTraceCoreRefines`](../bench/utils/cut/Proof/CutProof.dfy)
-then connect those results to ordered input reads, including partial stdin data
-on a stream failure.
+[`CutSpec`](../bench/utils/cut/Spec/CutSpec.dfy) says for each position of the LIST whether GNU refuses it there, and
+the first such position gives the message. A position is named if some item of the LIST holds it in its range, and a
+line gives for each of its bytes nothing, the byte, or the delimiter and the byte. The reader keeps these facts for
+the part that it has read, and [`Holds`](../bench/utils/cut/Proof/CutProof.dfy) relates its ranges to the items.
 
 ## dd
 

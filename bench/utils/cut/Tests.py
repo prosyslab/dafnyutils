@@ -1,6 +1,7 @@
 """Check cut byte/character selection parity and verify proof surface."""
 
 import fcntl
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -262,6 +264,120 @@ def test_help_and_version_exit_successfully() -> None:
             ref = run_system_cut(args, cwd)
             bench = run_bench_cut(args, cwd)
             assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+# The list is read from left to right: blanks separate items, an item is checked where it ends, and a number
+# must be below the largest position.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1 3",
+        "1\t3",
+        " 1",
+        "1 ",
+        ",",
+        "1,",
+        "1,,2",
+        "0-",
+        "-0",
+        "1-0",
+        "1--2",
+        "1-2-3",
+        "1a,2",
+        "18446744073709551614",
+        "18446744073709551615",
+        "99999999999999999999999,22",
+        "-18446744073709551615",
+        "0" * 100000 + "3",
+        "x" * 100000,
+    ],
+)
+def test_list_reading_matches_coreutils(value: str) -> None:
+    # upstream: coreutils/tests/cut/cut.pl
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_cut_diagnostic_parity(["-b", value], cwd, input_data=b"abcdef\n")
+        assert_cut_diagnostic_parity(
+            ["--complement", "-b", value, "--output-delimiter=:"], cwd, input_data=b"abcdef\n"
+        )
+
+
+# The order of the refusals: a second list ends the reading where GNU reads it.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b1", "-b2", "--help"],
+        ["--help", "-b1", "-b2"],
+        ["-b1", "-b2", "--bad"],
+        ["--bad", "-b1", "-b2"],
+        ["-b", "--help", "--bad"],
+        ["-b", "x", "--help"],
+        ["--help", "--bad"],
+        ["--complement=3"],
+        ["-n1"],
+        ["-b1", "-x"],
+        ["--c"],
+    ],
+)
+def test_refusal_order_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/cut/cut.pl
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        assert_cut_diagnostic_parity(args, Path(tmp_dir), input_data=b"abc\n")
+
+
+@pytest.mark.parametrize("args", [["-f1"], ["-d:", "-b1"], ["-b1", "-s"], ["--fields=2"]])
+def test_field_options_are_reported_as_unsupported(args: list[str]) -> None:
+    # upstream: none - Field mode is outside the benchmark scope.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        stdout, stderr, code = run_bench_cut(args, Path(tmp_dir), input_data=b"abc\n")
+        assert (stdout, code) == (b"", 1)
+        assert b"is not supported by this benchmark" in stderr
+
+
+# Diagnostics, long names, closed descriptors and rejected output.
+@pytest.mark.integration
+@pytest.mark.parametrize("redirect", ["", ">/dev/full", ">&-", "<&-", "<&- >&-", "2>&-"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b1"],
+        ["-b1", "-", "-"],
+        ["-b1", "s", "missing"],
+        ["-b1", "s", "missing", "s", "missing"],
+        ["-b1", "missing", "s"],
+        ["-b1", "empty"],
+        ["-b1", "d", "s"],
+        ["-b1", "x" * 100000],
+        ["-b1", "a b'c" * 20000],
+        ["--version"],
+    ],
+)
+def test_order_and_descriptors(tmp_path: Path, args: list[str], redirect: str) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh and coreutils/tests/misc/read-errors.sh
+    (tmp_path / "s").write_bytes(b"ab\ncd\n")
+    (tmp_path / "empty").write_bytes(b"")
+    (tmp_path / "d").mkdir()
+    expected = subprocess.run(
+        ["bash", "-c", f'exec -a cut "$0" "$@" {redirect}', str(COREUTILS_CUT), *args],
+        cwd=tmp_path,
+        input=b"pq\nr",
+        capture_output=True,
+        env=parity_env(),
+        check=False,
+    )
+    actual = subprocess.run(
+        ["bash", "-c", f'exec dotnet "$0" "$@" {redirect}', str(BENCH_CUT_DLL), *args],
+        cwd=tmp_path,
+        input=b"pq\nr",
+        capture_output=True,
+        env=parity_env(),
+        check=False,
+    )
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        expected.returncode,
+        expected.stdout,
+        expected.stderr,
+    )
 
 
 def test_deferred_cut_regressions_placeholder() -> None:

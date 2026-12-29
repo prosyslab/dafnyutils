@@ -1,222 +1,120 @@
-include "../../../core/World.dfy"
-include "../Spec/CutSchema.dfy"
-include "../Impl/CutCore.dfy"
 include "../Spec/CutSpec.dfy"
 
 module CutProof {
-  import IOContract
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import Schema = CutSchema
-  import Core = CutCore
-  import Spec = CutSpec
+  import opened BenchWorld
+  import opened CutSchema
+  import opened CutSpec
+  import opened Emission
+  import opened Sequences
 
-  lemma InputReadCoreRefines(
-    command: Schema.CutCmdRaw,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    index: nat,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires index < |command.inputs|
-    requires Core.InputReadCore(
-               command, preFs, preStdin, index, result,
-               preStreams
-             )
-    ensures Spec.InputReadRelation(
-              command, preFs, Core.PrefixStdinCore(command, preStdin, index, preStreams), index, result,
-              preStreams
-            )
+  lemma ConcatSnoc<T>(pieces: seq<seq<T>>, piece: seq<T>)
+    ensures Concat(pieces + [piece]) == Concat(pieces) + piece
   {
-    reveal Core.InputReadCore();
-    reveal Spec.InputReadRelation();
+    assert (pieces + [piece])[..|pieces|] == pieces;
   }
 
-  lemma OutputPieceRefines(
-    command: Schema.CutCmdRaw,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>
-  )
-    ensures match result
-            case Ok(data) =>
-              Spec.DataSelectionRelation(
-                command, data, Core.OutputPiece(command, result)
-              )
-            case Err(error) =>
-              if error.StreamFailure? then Spec.DataSelectionRelation(command, error.partial, Core.OutputPiece(command, result))
-              else Core.OutputPiece(command, result) == []
+  lemma NumberSnoc(text: string, ch: char)
+    requires IsDigit(ch)
+    ensures Number(text + [ch]) == Number(text) * 10 + (ch as int - '0' as int)
   {
-    match result
-    case Ok(data) =>
-      Core.DataSelectionSatisfiesRelation(command, data);
-    case Err(error) =>
-      if error.StreamFailure? { Core.DataSelectionSatisfiesRelation(command, error.partial); }
+    assert (text + [ch])[..|text|] == text;
   }
 
-  twostate lemma {:isolate_assertions} InputTraceCoreRefines(
-    command: Schema.CutCmdRaw,
-    io: BenchIO.IO,
-    readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>
-  )
-    requires Core.InputTraceCore(
-               command, old(io.fs()), old(io.stdin()), |command.inputs|,
-               readResults, stdoutFragments, stderrFragments,
-               old(io.trustedStreams())
-             )
-    requires io.stdin() == Core.PrefixStdinCore(command, old(io.stdin()), |command.inputs|, old(io.trustedStreams()))
-    ensures Spec.InputTraceRelation(
-              command,
-              io,
-              readResults,
-              Core.JoinFragments(stdoutFragments),
-              Core.JoinFragments(stderrFragments),
-              exists i: nat | i < |command.inputs| ::
-                readResults[i].Err?
-            )
+  // The first '-' of `text` is at `k`, or `text` has none and `k` is its length.
+  lemma DashAt(text: string, k: nat)
+    requires k <= |text| && '-' !in text[..k] && (k == |text| || text[k] == '-')
+    ensures DashIn(text) == k
   {
-    reveal Core.InputTraceCore();
-    var states := seq(|command.inputs| + 1, i requires 0 <= i <= |command.inputs| => Core.PrefixStdinCore(command, old(io.stdin()), i, old(io.trustedStreams())));
-    forall i: nat | i < |command.inputs|
-      ensures states[i + 1] == (if command.inputs[i].Stdin? then
-                                  IOContract.ObservedReadStdinRemainingFields(states[i], old(io.trustedStreams())) else states[i])
-    {
-      Core.PrefixStdinStep(command, old(io.stdin()), i, old(io.trustedStreams()));
+    if k > 0 {
+      assert text[0] == text[..k][0];
+      assert text[1..][..k - 1] == text[..k][1..];
+      DashAt(text[1..], k - 1);
     }
-    assert Spec.StdinTraceRelation(command, old(io.stdin()), io.stdin(), old(io.trustedStreams()), states);
-    assert forall i: nat :: i < |command.inputs| ==>
-                              Spec.InputReadRelation(
-                                command, old(io.fs()), states[i], i, readResults[i],
-                                old(io.trustedStreams())
-                              ) &&
-                              match command.inputs[i]
-                              case Stdin =>
-                                (match readResults[i]
-                                 case Ok(data) =>
-                                   Spec.DataSelectionRelation(
-                                     command, data, stdoutFragments[i]
-                                   ) &&
-                                   stderrFragments[i] == []
-                                 case Err(error) =>
-                                   (if error.StreamFailure? then Spec.DataSelectionRelation(command, error.partial, stdoutFragments[i]) else stdoutFragments[i] == []) &&
-                                   stderrFragments[i] == Spec.ErrorMessage("-", error))
-                              case File(path) =>
-                                (match readResults[i]
-                                 case Ok(data) =>
-                                   Spec.DataSelectionRelation(
-                                     command, data, stdoutFragments[i]
-                                   ) &&
-                                   stderrFragments[i] == []
-                                 case Err(readError) =>
-                                   stdoutFragments[i] == [] &&
-                                   stderrFragments[i] ==
-                                   Spec.ErrorMessage(path, readError)) by {
-      forall i: nat | i < |command.inputs|
-        ensures
-          Spec.InputReadRelation(
-            command, old(io.fs()), states[i], i, readResults[i],
-            old(io.trustedStreams())
-          ) &&
-          match command.inputs[i]
-          case Stdin =>
-            (match readResults[i]
-             case Ok(data) =>
-               Spec.DataSelectionRelation(
-                 command, data, stdoutFragments[i]
-               ) &&
-               stderrFragments[i] == []
-             case Err(error) =>
-               (if error.StreamFailure? then Spec.DataSelectionRelation(command, error.partial, stdoutFragments[i]) else stdoutFragments[i] == []) &&
-               stderrFragments[i] == Spec.ErrorMessage("-", error))
-          case File(path) =>
-            (match readResults[i]
-             case Ok(data) =>
-               Spec.DataSelectionRelation(
-                 command, data, stdoutFragments[i]
-               ) &&
-               stderrFragments[i] == []
-             case Err(readError) =>
-               stdoutFragments[i] == [] &&
-               stderrFragments[i] ==
-               Spec.ErrorMessage(path, readError))
-      {
-        InputReadCoreRefines(
-          command, old(io.fs()), old(io.stdin()), i, readResults[i],
-          old(io.trustedStreams())
-        );
-        OutputPieceRefines(command, readResults[i]);
-        match command.inputs[i]
-        case Stdin =>
-          reveal Core.InputReadCore();
-        case File(_) =>
+  }
+
+  // A part of a list that the program keeps for one item.
+  datatype Span = Span(first: nat, last: nat)
+
+  ghost function SpanOf(list: string, start: nat, end: nat): Span
+    requires start <= end <= |list|
+  {
+    Span(FirstNamed(list[start..end]), LastNamed(list[start..end]))
+  }
+
+  // `spans` are the ranges of the items that end before position `limit`.
+  ghost predicate Holds(list: string, limit: nat, spans: seq<Span>)
+  {
+    (forall span | span in spans ::
+       exists start: nat, end: nat | IsItem(list, start, end) && end < limit :: span == SpanOf(list, start, end)) &&
+    (forall start: nat, end: nat | IsItem(list, start, end) && end < limit :: SpanOf(list, start, end) in spans)
+  }
+
+  // No item ends at a position that is neither a separator nor the end.
+  lemma HoldsInside(list: string, p: nat, spans: seq<Span>)
+    requires p < |list| && !IsSeparator(list[p]) && Holds(list, p, spans)
+    ensures Holds(list, p + 1, spans)
+  {
+    forall start: nat, end: nat | IsItem(list, start, end) && end < p + 1
+      ensures SpanOf(list, start, end) in spans
+    {
+      assert end != p;
+    }
+  }
+
+  lemma HoldsEnd(list: string, p: nat, start: nat, spans: seq<Span>)
+    requires p <= |list| && (p == |list| || IsSeparator(list[p]))
+    requires start == ItemStart(list, p) && Holds(list, p, spans)
+    ensures Holds(list, p + 1, spans + [SpanOf(list, start, p)])
+  {
+    var more := spans + [SpanOf(list, start, p)];
+    assert IsItem(list, start, p);
+    forall s: nat, e: nat | IsItem(list, s, e) && e < p + 1
+      ensures SpanOf(list, s, e) in more
+    {
+      if e == p {
+        assert s == start;
       }
     }
-
-    Core.FragmentCutsSatisfyRelation(stdoutFragments);
-    Core.FragmentCutsSatisfyRelation(stderrFragments);
-    assert |readResults| == |command.inputs|;
-    assert |stdoutFragments| == |command.inputs|;
-    assert |stderrFragments| == |command.inputs|;
-    assert Spec.FragmentsConcatenate(stdoutFragments, Core.JoinFragments(stdoutFragments), Core.FragmentCuts(stdoutFragments));
-    assert Spec.FragmentsConcatenate(stderrFragments, Core.JoinFragments(stderrFragments), Core.FragmentCuts(stderrFragments));
-    assert Spec.InputTraceWitnessRelation(command, old(io.fs()), old(io.stdin()), io.stdin(), old(io.trustedStreams()), readResults, Core.JoinFragments(stdoutFragments), Core.JoinFragments(stderrFragments), (exists i: nat | i < |command.inputs| :: readResults[i].Err?), states, stdoutFragments, stderrFragments, Core.FragmentCuts(stdoutFragments), Core.FragmentCuts(stderrFragments)) by {
-      hide *;
-      reveal Spec.InputTraceWitnessRelation();
-    }
-    assert Spec.InputTraceRelation(command, io, readResults, Core.JoinFragments(stdoutFragments),
-                                   Core.JoinFragments(stderrFragments), exists i: nat | i < |command.inputs| :: readResults[i].Err?) by {
-      hide *;
-      reveal Spec.InputTraceRelation();
+    forall span | span in more
+      ensures exists s: nat, e: nat | IsItem(list, s, e) && e < p + 1 :: span == SpanOf(list, s, e)
+    {
+      if span in spans {
+        var s: nat, e: nat :| IsItem(list, s, e) && e < p && span == SpanOf(list, s, e);
+      } else {
+        assert span == SpanOf(list, start, p);
+      }
     }
   }
 
-  twostate lemma {:isolate_assertions} PreparedSummaryImpliesPreparedSpec(
-    raw: Schema.CutCmdRaw,
-    io: BenchIO.IO,
-    exit: int
-  , new plannedStdout: BenchWorld.Bytes, new plannedStderr: BenchWorld.Bytes)
-    requires Core.PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    ensures Spec.PreparedSpec(raw, io, exit, plannedStdout, plannedStderr)
+  // All ranges give the positions that the list names and those that continue a range.
+  lemma SpansName(list: string, spans: seq<Span>, pos: int)
+    requires Holds(list, |list| + 1, spans)
+    ensures Named(list, pos) <==> exists span | span in spans :: span.first <= pos <= span.last
+    ensures (exists start: nat, end: nat | IsItem(list, start, end) ::
+               FirstNamed(list[start..end]) < pos <= LastNamed(list[start..end]))
+       <==> exists span | span in spans :: span.first < pos <= span.last
   {
-    reveal Core.PreparedSummary();
-    reveal Spec.PreparedSpec();
-
-    if raw.mode == Schema.ModeRun {
-      ghost var readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-                stdoutFragments: seq<BenchWorld.Bytes>,
-                stderrFragments: seq<BenchWorld.Bytes> :|
-        Core.InputTraceCore(
-          raw, old(io.fs()), old(io.stdin()), |raw.inputs|,
-          readResults, stdoutFragments, stderrFragments,
-          old(io.trustedStreams())
-        ) &&
-        io.stdin() ==
-        Core.PrefixStdinCore(raw, old(io.stdin()), |raw.inputs|, old(io.trustedStreams())) &&
-        plannedStdout ==
-        Core.JoinFragments(stdoutFragments) &&
-        plannedStderr ==
-        Core.JoinFragments(stderrFragments) &&
-        exit ==
-        (if (exists i: nat | i < |raw.inputs| :: readResults[i].Err?)
-         then 1
-         else 0);
-      InputTraceCoreRefines(
-        raw, io, readResults, stdoutFragments, stderrFragments
-      );
+    if Named(list, pos) {
+      var start: nat, end: nat :| IsItem(list, start, end) &&
+                                  FirstNamed(list[start..end]) <= pos <= LastNamed(list[start..end]);
+      assert SpanOf(list, start, end) in spans;
+    }
+    if span :| span in spans && span.first <= pos <= span.last {
+      var start: nat, end: nat :| IsItem(list, start, end) && end < |list| + 1 && span == SpanOf(list, start, end);
+    }
+    if start: nat, end: nat :| IsItem(list, start, end) &&
+                               FirstNamed(list[start..end]) < pos <= LastNamed(list[start..end]) {
+      assert SpanOf(list, start, end) in spans;
+    }
+    if span :| span in spans && span.first < pos <= span.last {
+      var start: nat, end: nat :| IsItem(list, start, end) && end < |list| + 1 && span == SpanOf(list, start, end);
     }
   }
 
-  twostate lemma CoreSummaryImpliesSpec(raw: Schema.CutCmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
-    ensures Spec.Spec(raw, io, exit)
+  twostate lemma ReportImpliesSpec(raw: CutCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+    ensures Spec(raw, io, exit)
   {
-    var out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int :|
-      Core.PreparedSummary(raw, io, normalExit,
-                           out, diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
-    PreparedSummaryImpliesPreparedSpec(raw, io, normalExit,
-                                       out, diagnostics);
   }
 }

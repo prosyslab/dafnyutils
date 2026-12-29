@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/cut/Impl/Cut.dfy
   symbol: Cut.CutBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: CutSchema.CutCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.CutCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-          ensures CS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/cut/Impl/CutCore.dfy

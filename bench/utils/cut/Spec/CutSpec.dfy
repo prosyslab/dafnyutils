@@ -1,33 +1,25 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "CutSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module CutSpec {
-
-  const ErrorMessageText0: BenchWorld.Bytes := "cut: "
-
-  const ErrorMessageText1: BenchWorld.Bytes := ": "
-
-  const ErrorMessageText2: BenchWorld.Bytes := "\n"
-
-  const StreamWriteErrorMessageText0: BenchWorld.Bytes := "cut: write error: "
-
-  const StreamWriteErrorMessageText1: BenchWorld.Bytes := "\n"
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import CutSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened CutSchema
+  import opened CliTypes
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: cut OPTION... [FILE]...\n"
     + "Print selected parts of lines from each FILE to standard output.\n"
@@ -78,7 +70,7 @@ module CutSpec {
     + "or available locally via: info '(coreutils) cut invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "cut (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -89,383 +81,274 @@ module CutSpec {
     + "Written by David M. Ihnat, David MacKenzie, and Jim Meyering.\n"
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  const OnWriteError := OutputFailure("cut: write error", 1, AtExit)
+
+  // The line and the hint that GNU prints when it refuses the command line.
+  function UsageText(message: Bytes): Bytes
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    "cut: " + message + "\n" + CliText.TryHelpText("cut")
   }
 
-  function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  function Quote(text: string): Bytes
   {
-    ErrorMessageText0 + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ErrorMessageText1 + Utf8.Encode(ErrnoText(err)) + ErrorMessageText2
+    StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(text))
   }
 
-  function RangeContains(range: CutSchema.Range, pos: int): bool
+  // The largest position, UINTMAX_MAX. It ends an open range and a written number must be smaller.
+  const MaxPosition: nat := 18446744073709551615
+
+  predicate IsSeparator(ch: char)
   {
-    if range.openEnd then
-      range.first <= pos
+    ch == ',' || ch == ' ' || ch == '\t'
+  }
+
+  predicate IsDigit(ch: char)
+  {
+    '0' <= ch <= '9'
+  }
+
+  // The number that the digits of `text` write.
+  ghost function Number(text: string): nat
+  {
+    if text == "" then 0
     else
-      range.first <= pos <= range.last
+      var last := text[|text| - 1];
+      Number(text[..|text| - 1]) * 10 + (if IsDigit(last) then last as int - '0' as int else 0)
   }
 
-  function RecordDelimiter(zeroTerminated: bool): BenchWorld.RawByte
+  // The position of the first '-' in `text`, or its length.
+  ghost function DashIn(text: string): nat
+    ensures DashIn(text) <= |text|
   {
-    if zeroTerminated then '\0' else '\n'
+    if text == "" || text[0] == '-' then 0 else 1 + DashIn(text[1..])
   }
 
-  function OutputDelimiterBytes(delimiter: CutSchema.OutputDelimiter): BenchWorld.Bytes
+  // A list consists of items with a separator between each two. An item is N, N-, -M or N-M and names the positions
+  // from FirstNamed to LastNamed.
+  ghost function FirstNamed(item: string): nat
   {
-    match delimiter
-    case OutputDefault => []
-    case OutputCustom(text) => if |text| == 0 then ['\0'] else Utf8.Encode(text)
+    if DashIn(item) == 0 && item != "" then 1 else Number(item[..DashIn(item)])
   }
 
-  ghost predicate StrictlyIncreasing(indices: seq<nat>)
+  ghost function LastNamed(item: string): nat
   {
-    forall i, j :: 0 <= i < j < |indices| ==> indices[i] < indices[j]
+    var dash := DashIn(item);
+    if dash == |item| then Number(item)
+    else if dash + 1 == |item| then MaxPosition
+    else Number(item[dash + 1..])
   }
 
-  predicate PositionSelected(selection: CutSchema.Selection, position: int)
+  // The start of the item that holds position `p` of the list.
+  ghost function ItemStart(list: string, p: nat): nat
+    requires p <= |list|
+    ensures ItemStart(list, p) <= p
   {
-    1 <= position &&
-    selection.complement !=
-    (exists i :: 0 <= i < |selection.ranges| &&
-                 RangeContains(selection.ranges[i], position))
+    if p == 0 || IsSeparator(list[p - 1]) then p else ItemStart(list, p - 1)
   }
 
-  predicate DelimiterBeforeSelected(
-    command: CutSchema.CutCmdRaw,
-    position: int
-  )
+  ghost predicate IsItem(list: string, start: nat, end: nat)
   {
-    command.outputDelimiter.OutputCustom? &&
-    1 < position &&
-    if command.selection.complement then
-      !PositionSelected(command.selection, position - 1)
+    start <= end <= |list| && ItemStart(list, end) == start && (end == |list| || IsSeparator(list[end]))
+  }
+
+  // The start of the digits that end at position `p`.
+  ghost function DigitsStart(list: string, p: nat): nat
+    requires p <= |list|
+    ensures DigitsStart(list, p) <= p
+  {
+    if p == 0 || !IsDigit(list[p - 1]) then p else DigitsStart(list, p - 1)
+  }
+
+  // The digits at the start of `text`.
+  ghost function LeadingDigits(text: string): string
+  {
+    if text == "" || !IsDigit(text[0]) then "" else [text[0]] + LeadingDigits(text[1..])
+  }
+
+  // What is wrong with an item that has been read to its end.
+  ghost function EndFault(item: string): Bytes
+  {
+    var dash := DashIn(item);
+    if dash == |item| then
+      if Number(item) == 0 then UsageText("byte/character positions are numbered from 1") else []
+    else if |item| == 1 then UsageText("invalid range with no endpoint: -")
+    else if dash + 1 < |item| && Number(item[dash + 1..]) < FirstNamed(item) then UsageText("invalid decreasing range")
+    else []
+  }
+
+  // What GNU says when it reaches position `p` of the list, or nothing if it reads on. It reads the list from left
+  // to right and checks an item where the item ends.
+  ghost function Fault(list: string, p: nat): Bytes
+    requires p <= |list|
+  {
+    var item := list[ItemStart(list, p)..p];
+    if p == |list| || IsSeparator(list[p]) then EndFault(item)
+    else if list[p] == '-' then
+      if '-' in item then UsageText("invalid byte or character range")
+      else if item != "" && Number(item) == 0 then UsageText("byte/character positions are numbered from 1")
+      else []
+    else if IsDigit(list[p]) then
+      if Number(list[DigitsStart(list, p)..p + 1]) < MaxPosition then []
+      else
+        var digits := LeadingDigits(list[DigitsStart(list, p)..]);
+        UsageText("byte/character offset " + Quote(digits) + " is too large")
+    else UsageText("invalid byte/character position " + Quote(list[p..]))
+  }
+
+  ghost predicate FirstFault(list: string, p: nat)
+  {
+    p <= |list| && Fault(list, p) != [] && forall q: nat | q < p :: Fault(list, q) == []
+  }
+
+  ghost predicate Refused(list: string)
+  {
+    exists p: nat | p <= |list| :: Fault(list, p) != []
+  }
+
+  // The list names position `pos`: it is in the range of one of its items.
+  ghost predicate Named(list: string, pos: int)
+  {
+    exists start: nat, end: nat | IsItem(list, start, end) ::
+      FirstNamed(list[start..end]) <= pos <= LastNamed(list[start..end])
+  }
+
+  // --complement selects the positions that the list does not name.
+  ghost predicate Selected(list: string, complement: bool, pos: int)
+  {
+    Named(list, pos) != complement
+  }
+
+  // Whether a selected position `pos` begins a range of the selection. Ranges of the list that share a position are
+  // one range, but two ranges that only touch are two. With --complement the ranges are the gaps between them.
+  ghost predicate BeginsRange(list: string, complement: bool, pos: int)
+  {
+    if complement then Named(list, pos - 1)
     else
-      (!(exists i :: 0 <= i < |command.selection.ranges| &&
-                     RangeContains(command.selection.ranges[i], position - 1) &&
-                     RangeContains(command.selection.ranges[i], position)))
+      !exists start: nat, end: nat | IsItem(list, start, end) ::
+        FirstNamed(list[start..end]) < pos <= LastNamed(list[start..end])
   }
 
-  ghost predicate SelectedIndexSequence(
-    selection: CutSchema.Selection,
-    recordLength: nat,
-    selectedIndices: seq<nat>
-  )
+  // --output-delimiter="" stands for a NUL byte.
+  function DelimiterBytes(value: string): Bytes
   {
-    StrictlyIncreasing(selectedIndices) &&
-    (forall k {:trigger selectedIndices[k]} ::
-       0 <= k < |selectedIndices| ==>
-         selectedIndices[k] < recordLength &&
-         PositionSelected(selection, selectedIndices[k] + 1)) &&
-    (forall i {:trigger PositionSelected(selection, i + 1)} ::
-       0 <= i < recordLength ==>
-         PositionSelected(selection, i + 1) ==
-         (i in selectedIndices))
+    if value == "" then ['\0'] else Utf8.Encode(value)
   }
 
-  ghost predicate RecordSelectionWitnessRelation(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    selectedIndices: seq<nat>,
-    outputCuts: seq<nat>
-  )
+  // The output for byte `i` of a line: the byte if its position is selected. The output delimiter comes before it if
+  // it begins a range and an earlier byte of the line was selected.
+  ghost function Piece(list: string, complement: bool, delimiter: OptionalString, line: Bytes, i: nat): Bytes
+    requires i < |line|
   {
-    SelectedIndexSequence(
-      command.selection, |record|, selectedIndices
-    ) &&
-    exists fragments: seq<BenchWorld.Bytes> ::
-      |fragments| == |selectedIndices| &&
-      (forall k :: 0 <= k < |selectedIndices| ==>
-                     fragments[k] ==
-                     (if k > 0 && DelimiterBeforeSelected(
-                           command, selectedIndices[k] + 1
-                         )
-                      then OutputDelimiterBytes(command.outputDelimiter)
-                      else []) +
-                     [record[selectedIndices[k]]]) &&
-      FragmentsConcatenate(fragments, output, outputCuts)
+    if !Selected(list, complement, i + 1) then []
+    else if delimiter.Some? && BeginsRange(list, complement, i + 1) &&
+            exists pos | 1 <= pos <= i :: Selected(list, complement, pos)
+    then DelimiterBytes(delimiter.value) + [line[i]]
+    else [line[i]]
   }
 
-  ghost predicate RecordSelectionRelation(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
+  ghost function Pieces(list: string, complement: bool, delimiter: OptionalString, line: Bytes): seq<Bytes>
   {
-    exists selectedIndices: seq<nat>, outputCuts: seq<nat> ::
-      RecordSelectionWitnessRelation(
-        command, record, output, selectedIndices, outputCuts
-      )
+    seq(|line|, i requires 0 <= i < |line| => Piece(list, complement, delimiter, line, i))
   }
 
-  ghost predicate RecordPartitionWitnessRelation(
-    data: BenchWorld.Bytes,
-    delimiter: BenchWorld.RawByte,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    fragments: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
+  // Each line of `data` without its terminator. GNU treats an unterminated last line like the others.
+  predicate LinesOf(data: Bytes, end: RawByte, lines: seq<Bytes>)
   {
-    |records| == |terminated| == |fragments| &&
-    (|data| == 0) == (|records| == 0) &&
-    (forall i :: 0 <= i < |records| ==>
-                   |fragments[i]| > 0 &&
-                   fragments[i] ==
-                   records[i] + (if terminated[i] then [delimiter] else []) &&
-                   delimiter !in records[i] &&
-                   (i + 1 < |records| ==> terminated[i])) &&
-    FragmentsConcatenate(fragments, data, cuts)
+    (forall line | line in lines :: end !in line) &&
+    Concat(Terminated(lines, end)) == data + (if data == [] || data[|data| - 1] == end then [] else [end])
   }
 
-  ghost predicate RecordPartitionRelation(
-    data: BenchWorld.Bytes,
-    delimiter: BenchWorld.RawByte,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>
-  )
+  function Terminated(lines: seq<Bytes>, end: RawByte): seq<Bytes>
   {
-    exists fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      RecordPartitionWitnessRelation(
-        data, delimiter, records, terminated, fragments, cuts
-      )
+    seq<Bytes>(|lines|, i requires 0 <= i < |lines| => lines[i] + [end])
   }
 
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  ghost function LineOutputs(raw: CutCmdRaw, list: string, lines: seq<Bytes>): seq<Bytes>
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |fragments| ==>
-                                     cuts[i] <= cuts[i + 1] &&
-                                     cuts[i + 1] <= |combined| &&
-                                     cuts[i + 1] == cuts[i] + |fragments[i]| &&
-                                     combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    seq(|lines|, i requires 0 <= i < |lines| => Concat(Pieces(list, raw.complement, raw.outputDelimiter, lines[i])))
   }
 
-  ghost predicate DataSelectionWitnessRelation(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    records: seq<BenchWorld.Bytes>,
-    terminated: seq<bool>,
-    fragments: seq<BenchWorld.Bytes>,
-    renderedFragments: seq<BenchWorld.Bytes>,
-    outputCuts: seq<nat>
-  )
+  // The output for the data of one input: the selected bytes of each line and a line terminator.
+  ghost predicate CutOutput(raw: CutCmdRaw, list: string, data: Bytes, output: Bytes)
   {
-    RecordPartitionRelation(
-      data, RecordDelimiter(command.zeroTerminated), records, terminated
-    ) &&
-    |fragments| == |records| &&
-    |renderedFragments| == |fragments| &&
-    (forall i :: 0 <= i < |records| ==>
-                   RecordSelectionRelation(command, records[i], fragments[i]) &&
-                   renderedFragments[i] ==
-                   fragments[i] + [RecordDelimiter(command.zeroTerminated)]) &&
-    FragmentsConcatenate(renderedFragments, output, outputCuts)
+    var end: RawByte := if raw.zero then '\0' else '\n';
+    exists lines: seq<Bytes> ::
+      LinesOf(data, end, lines) && output == Concat(Terminated(LineOutputs(raw, list, lines), end))
   }
 
-  ghost predicate DataSelectionRelation(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes
-  )
+  function InputErrorText(input: Input, reason: string): Bytes
   {
-    exists records: seq<BenchWorld.Bytes>,
-      terminated: seq<bool>,
-      fragments: seq<BenchWorld.Bytes>,
-      renderedFragments: seq<BenchWorld.Bytes>,
-      outputCuts: seq<nat> ::
-      DataSelectionWitnessRelation(
-        command, data, output, records, terminated, fragments,
-        renderedFragments, outputCuts
-      )
+    "cut: " + StringEscaping.SpecQuoteFBytes(if input.Stdin? then "-" else Utf8.Encode(input.path)) + ": " +
+    Utf8.Encode(reason) + "\n"
   }
 
-  ghost predicate InputReadRelation(
-    command: CutSchema.CutCmdRaw,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    index: nat,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires index < |command.inputs|
+  ghost function Diagnostic(input: Input, result: IOResult<Bytes>): Bytes
   {
-    match command.inputs[index]
-    case Stdin =>
-      result == IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-    case File(path) =>
-      result == IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
+    if result.Err? then InputErrorText(input, ErrorReason(result.e)) else []
   }
 
-  ghost predicate StdinTraceRelation(
-    command: CutSchema.CutCmdRaw, before: BenchWorld.Bytes, after: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    states: seq<BenchWorld.Bytes>
-  )
+  // The standard input descriptor was closed when the program started.
+  predicate Closed(stdinFile: IOResult<StandardFile>)
   {
-    |states| == |command.inputs| + 1 && states[0] == before && states[|command.inputs|] == after &&
-    forall i: nat | i < |command.inputs| ::
-      states[i + 1] == (if command.inputs[i].Stdin? then
-                          IOContract.ObservedReadStdinRemainingFields(states[i], observations) else states[i])
+    stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF
   }
 
-  opaque ghost predicate InputTraceWitnessRelation(
-    command: CutSchema.CutCmdRaw, preFs: BenchWorld.FileSystem,
-    beforeStdin: BenchWorld.Bytes, afterStdin: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    stdoutPart: BenchWorld.Bytes, stderrPart: BenchWorld.Bytes, hadError: bool,
-    stdinStates: seq<BenchWorld.Bytes>, stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>, stdoutCuts: seq<nat>, stderrCuts: seq<nat>)
+  // GNU closes standard input at the end if it was an input. That fails if the descriptor was never open.
+  ghost function ClosingText(inputs: seq<Input>, stdinFile: IOResult<StandardFile>): Bytes
   {
-    StdinTraceRelation(command, beforeStdin, afterStdin, observations, stdinStates) &&
-    |readResults| == |command.inputs| &&
-    |stdoutFragments| == |command.inputs| &&
-    |stderrFragments| == |command.inputs| &&
-    (forall i :: 0 <= i < |command.inputs| ==>
-                   InputReadRelation(
-                     command, preFs, stdinStates[i], i, readResults[i],
-                     observations
-                   ) &&
-                   match command.inputs[i]
-                   case Stdin =>
-                     (match readResults[i]
-                      case Ok(data) =>
-                        DataSelectionRelation(command, data, stdoutFragments[i]) &&
-                        stderrFragments[i] == []
-                      case Err(error) =>
-                        (if error.StreamFailure? then DataSelectionRelation(command, error.partial, stdoutFragments[i])
-                         else stdoutFragments[i] == []) &&
-                        stderrFragments[i] == ErrorMessage("-", error))
-                   case File(path) =>
-                     (match readResults[i]
-                      case Ok(data) =>
-                        DataSelectionRelation(command, data, stdoutFragments[i]) &&
-                        stderrFragments[i] == []
-                      case Err(err) =>
-                        stdoutFragments[i] == [] &&
-                        stderrFragments[i] == ErrorMessage(path, err))) &&
-    FragmentsConcatenate(stdoutFragments, stdoutPart, stdoutCuts) &&
-    FragmentsConcatenate(stderrFragments, stderrPart, stderrCuts) &&
-    hadError ==
-    (exists i :: 0 <= i < |command.inputs| &&
-                 readResults[i].Err?)
+    if Stdin in inputs && Closed(stdinFile)
+    then InputErrorText(Stdin, C.CLocaleErrnoTextResult(Errnos.EBADF))
+    else []
   }
 
-  twostate predicate InputTraceRelation(
-    command: CutSchema.CutCmdRaw,
-    io: BenchIO.IO,
-    new readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    new stdoutPart: BenchWorld.Bytes,
-    new stderrPart: BenchWorld.Bytes,
-    hadError: bool
+  function ExitStatus(results: seq<IOResult<Bytes>>, closing: Bytes): int
+  {
+    if closing != [] || exists i | 0 <= i < |results| :: results[i].Err? then 1 else 0
+  }
+
+  // Each input gives its output, also for the data before a read error, and then its diagnostic.
+  ghost predicate RunReport(
+    raw: CutCmdRaw, list: string, inputs: seq<Input>, results: seq<IOResult<Bytes>>, closing: Bytes, report: Report
   )
+    requires |inputs| == |results|
+  {
+    |report.parts| == 2 * |inputs| + 1 &&
+    (forall i: nat | i < |inputs| ::
+       report.parts[2 * i].Out? && CutOutput(raw, list, C.ReadResultData(results[i]), report.parts[2 * i].text) &&
+       report.parts[2 * i + 1] == Diag(Diagnostic(inputs[i], results[i]))) &&
+    report.parts[2 * |inputs|] == Diag(closing) &&
+    report.exit == ExitStatus(results, closing)
+  }
+
+  twostate predicate PreparedSpec(raw: CutCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    exists stdinStates: seq<BenchWorld.Bytes>, stdoutFragments: seq<BenchWorld.Bytes>,
-      stderrFragments: seq<BenchWorld.Bytes>, stdoutCuts: seq<nat>, stderrCuts: seq<nat> ::
-      InputTraceWitnessRelation(command, old(io.fs()), old(io.stdin()), io.stdin(), old(io.trustedStreams()),
-                                readResults, stdoutPart, stderrPart, hadError, stdinStates, stdoutFragments, stderrFragments, stdoutCuts, stderrCuts)
-  }
-
-  twostate predicate PreparedSpec(raw: CutSchema.CutCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    if raw.mode == CutSchema.ModeHelp then
+    if |raw.lists| > 1 then
+      io.stdin() == old(io.stdin()) && report == Rejected(UsageText("only one list may be specified"), 1)
+    else if raw.mode.ModeHelp? then
+      io.stdin() == old(io.stdin()) && report == Printed(HelpText(), 0)
+    else if raw.mode.ModeVersion? then
+      io.stdin() == old(io.stdin()) && report == Printed(VersionText(), 0)
+    else if raw.lists == [] then
       io.stdin() == old(io.stdin()) &&
-      plannedStdout == HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == CutSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
+      report == Rejected(UsageText("you must specify a list of bytes, characters, or fields"), 1)
     else
-      exists readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-        stdoutPart: BenchWorld.Bytes,
-        stderrPart: BenchWorld.Bytes,
-        hadError: bool ::
-        InputTraceRelation(
-          raw, io, readResults, stdoutPart, stderrPart, hadError
-        ) &&
-        plannedStdout == stdoutPart &&
-        plannedStderr == stderrPart &&
-        exit == (if hadError then 1 else 0)
+      var list := raw.lists[0];
+      if Refused(list) then
+        io.stdin() == old(io.stdin()) &&
+        exists p: nat | p <= |list| :: FirstFault(list, p) && report == Rejected(Fault(list, p), 1)
+      else
+        var inputs := InputsOf(raw.operands);
+        var stdinFile := C.ObservedStandardFileResultFields(
+                           old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+        exists results: seq<IOResult<Bytes>> ::
+          InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), results) &&
+          RunReport(raw, list, inputs, results, ClosingText(inputs, stdinFile), report)
   }
 
-  function Emits(raw: CutSchema.CutCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessageText0 + message + StreamWriteErrorMessageText1)
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: CutSchema.CutCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: CutSchema.CutCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: CutCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   out, diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

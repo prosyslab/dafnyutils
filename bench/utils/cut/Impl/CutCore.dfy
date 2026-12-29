@@ -1,1532 +1,617 @@
-include "../../../core/Utf8.dfy"
-include "../Spec/CutSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/CutSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../Proof/CutProof.dfy"
 
 module CutCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Errnos
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import CutSchema
-  import Spec = CutSpec
+  import opened BenchWorld
+  import opened CliTypes
+  import opened CutSchema
+  import opened CutSpec
+  import opened CutProof
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  // Deferred GNU behavior: field mode, input delimiters, -s suppression, -n
-  // multibyte split suppression, and locale-sensitive multibyte characters are
-  // outside this benchmark slice. In LC_ALL=C, -b and -c share byte semantics.
-  function Selected(ranges: seq<CutSchema.Range>, pos: int): bool
-    decreases |ranges|
+  // StringEscaping.SpecLocaleQuoteBytes, without recursion.
+  method LocaleQuote(bytes: Bytes) returns (quoted: Bytes)
+    ensures quoted == StringEscaping.SpecLocaleQuoteBytes(bytes)
   {
-    if |ranges| == 0 then
-      false
-    else
-      Spec.RangeContains(ranges[0], pos) || Selected(ranges[1..], pos)
-  } by method {
-    if |ranges| == 0 {
-      return false;
-    }
-    if Spec.RangeContains(ranges[0], pos) {
-      return true;
-    }
-    return Selected(ranges[1..], pos);
-  }
-
-  function SelectionIncludes(selection: CutSchema.Selection, pos: int): bool
-  {
-    var inList := Selected(selection.ranges, pos);
-    if selection.complement then !inList else inList
-  } by method {
-    var inList := Selected(selection.ranges, pos);
-    return if selection.complement then !inList else inList;
-  }
-
-  function HasCustomOutputDelimiter(delimiter: CutSchema.OutputDelimiter): bool
-  {
-    delimiter.OutputCustom?
-  } by method {
-    return delimiter.OutputCustom?;
-  }
-
-  function RecordLength(data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte): nat
-    ensures RecordLength(data, delimiter) <= |data|
-    decreases |data|
-  {
-    if |data| == 0 || data[0] == delimiter then
-      0
-    else
-      1 + RecordLength(data[1..], delimiter)
-  } by method {
-    if |data| == 0 || data[0] == delimiter {
-      return 0;
-    }
-    return 1 + RecordLength(data[1..], delimiter);
-  }
-
-  function SelectPositions(line: BenchWorld.Bytes, selection: CutSchema.Selection, pos: int): BenchWorld.Bytes
-    decreases |line|
-  {
-    if |line| == 0 then
-      []
-    else
-      (if SelectionIncludes(selection, pos) then [line[0]] else []) +
-      SelectPositions(line[1..], selection, pos + 1)
-  } by method {
-    if |line| == 0 {
-      return [];
-    }
-    var selected := SelectionIncludes(selection, pos);
-    return (if selected then [line[0]] else []) +
-      SelectPositions(line[1..], selection, pos + 1);
-  }
-
-  function AdjacentCoveredByRange(ranges: seq<CutSchema.Range>, pos: int): bool
-    decreases |ranges|
-  {
-    if |ranges| == 0 then
-      false
-    else
-      (Spec.RangeContains(ranges[0], pos - 1) && Spec.RangeContains(ranges[0], pos)) ||
-      AdjacentCoveredByRange(ranges[1..], pos)
-  } by method {
-    if |ranges| == 0 {
-      return false;
-    }
-    if Spec.RangeContains(ranges[0], pos - 1) && Spec.RangeContains(ranges[0], pos) {
-      return true;
-    }
-    return AdjacentCoveredByRange(ranges[1..], pos);
-  }
-
-  function GroupBoundaryBefore(selection: CutSchema.Selection, pos: int): bool
-  {
-    if pos <= 1 then
-      false
-    else if selection.complement then
-      !SelectionIncludes(selection, pos - 1)
-    else
-      !AdjacentCoveredByRange(selection.ranges, pos)
-  } by method {
-    if pos <= 1 {
-      return false;
-    }
-    if selection.complement {
-      return !SelectionIncludes(selection, pos - 1);
-    }
-    return !AdjacentCoveredByRange(selection.ranges, pos);
-  }
-
-  function SelectPositionsDelimited(
-    line: BenchWorld.Bytes,
-    selection: CutSchema.Selection,
-    outputDelimiter: BenchWorld.Bytes,
-    pos: int,
-    emitted: bool
-  ): BenchWorld.Bytes
-    decreases |line|
-  {
-    if |line| == 0 then
-      []
-    else if SelectionIncludes(selection, pos) then
-      (if emitted && GroupBoundaryBefore(selection, pos) then outputDelimiter else []) +
-      [line[0]] +
-      SelectPositionsDelimited(line[1..], selection, outputDelimiter, pos + 1, true)
-    else
-      SelectPositionsDelimited(line[1..], selection, outputDelimiter, pos + 1, emitted)
-  } by method {
-    if |line| == 0 {
-      return [];
-    }
-    if SelectionIncludes(selection, pos) {
-      var boundary := GroupBoundaryBefore(selection, pos);
-      return (if emitted && boundary then outputDelimiter else []) +
-        [line[0]] +
-        SelectPositionsDelimited(line[1..], selection, outputDelimiter, pos + 1, true);
-    }
-    return SelectPositionsDelimited(
-        line[1..], selection, outputDelimiter, pos + 1, emitted
-      );
-  }
-
-  function SelectRecord(
-    line: BenchWorld.Bytes,
-    selection: CutSchema.Selection,
-    outputDelimiter: CutSchema.OutputDelimiter
-  ): BenchWorld.Bytes
-  {
-    if HasCustomOutputDelimiter(outputDelimiter) then
-      SelectPositionsDelimited(line, selection, Spec.OutputDelimiterBytes(outputDelimiter), 1, false)
-    else
-      SelectPositions(line, selection, 1)
-  } by method {
-    if HasCustomOutputDelimiter(outputDelimiter) {
-      return SelectPositionsDelimited(
-          line, selection, Spec.OutputDelimiterBytes(outputDelimiter), 1, false
-        );
-    }
-    return SelectPositions(line, selection, 1);
-  }
-
-  function CutData(
-    selection: CutSchema.Selection,
-    outputDelimiter: CutSchema.OutputDelimiter,
-    zeroTerminated: bool,
-    data: BenchWorld.Bytes
-  ): BenchWorld.Bytes
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var delimiter := Spec.RecordDelimiter(zeroTerminated);
-      var lineLen := RecordLength(data, delimiter);
-      var line := data[..lineLen];
-      var rest := if lineLen < |data| then data[lineLen + 1..] else [];
-      SelectRecord(line, selection, outputDelimiter) + [delimiter] +
-      CutData(selection, outputDelimiter, zeroTerminated, rest)
-  } by method {
-    if |data| == 0 {
-      return [];
-    }
-    var delimiter := Spec.RecordDelimiter(zeroTerminated);
-    var lineLen := RecordLength(data, delimiter);
-    var line := data[..lineLen];
-    var rest := if lineLen < |data| then data[lineLen + 1..] else [];
-    var selected := SelectRecord(line, selection, outputDelimiter);
-    var tail := CutData(selection, outputDelimiter, zeroTerminated, rest);
-    return selected + [delimiter] + tail;
-  }
-
-  function OutputPiece(cmd: CutSchema.CutCmdRaw, result: BenchWorld.IOResult<BenchWorld.Bytes>): BenchWorld.Bytes
-  {
-    match result
-    case Ok(data) => CutData(cmd.selection, cmd.outputDelimiter, cmd.zeroTerminated, data)
-    case Err(error) => if error.StreamFailure? then CutData(cmd.selection, cmd.outputDelimiter, cmd.zeroTerminated, error.partial) else []
-  } by method {
-    match result
-    case Ok(data) =>
-      return CutData(cmd.selection, cmd.outputDelimiter, cmd.zeroTerminated, data);
-    case Err(error) =>
-      return if error.StreamFailure? then CutData(cmd.selection, cmd.outputDelimiter, cmd.zeroTerminated, error.partial) else [];
-  }
-
-  function ErrorPiece(input: CutSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): BenchWorld.Bytes
-  {
-    match input
-    case Stdin => if result.Err? then Spec.ErrorMessage("-", result.e) else []
-    case File(path) =>
-      match result
-      case Ok(_) => []
-      case Err(err) => Spec.ErrorMessage(path, err)
-  } by method {
-    match input
-    case Stdin =>
-      return if result.Err? then Spec.ErrorMessage("-", result.e) else [];
-    case File(path) =>
-      match result
-      case Ok(_) =>
-        return [];
-      case Err(err) =>
-        return Spec.ErrorMessage(path, err);
-  }
-
-  function HadErrorPiece(input: CutSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>): bool
-  {
-    match input
-    case Stdin => result.Err?
-    case File(_) =>
-      match result
-      case Ok(_) => false
-      case Err(_) => true
-  } by method {
-    match input
-    case Stdin =>
-      return result.Err?;
-    case File(_) =>
-      return result.Err?;
-  }
-
-  ghost function ShiftNats(values: seq<nat>, amount: nat): seq<nat>
-  {
-    seq(|values|, i requires 0 <= i < |values| => values[i] + amount)
-  }
-
-  ghost function JoinFragments(
-    fragments: seq<BenchWorld.Bytes>
-  ): BenchWorld.Bytes
-    decreases |fragments|
-  {
-    if |fragments| == 0 then
-      []
-    else
-      fragments[0] + JoinFragments(fragments[1..])
-  }
-
-  ghost function FragmentCuts(
-    fragments: seq<BenchWorld.Bytes>
-  ): seq<nat>
-    decreases |fragments|
-  {
-    if |fragments| == 0 then
-      [0]
-    else
-      [0] + ShiftNats(FragmentCuts(fragments[1..]), |fragments[0]|)
-  }
-
-  lemma ShiftNatsIndex(values: seq<nat>, amount: nat, i: nat)
-    requires i < |values|
-    ensures ShiftNats(values, amount)[i] == values[i] + amount
-  {
-  }
-
-  lemma JoinFragmentsLengthStep(fragments: seq<BenchWorld.Bytes>)
-    requires |fragments| > 0
-    ensures |JoinFragments(fragments)| ==
-            |fragments[0]| + |JoinFragments(fragments[1..])|
-  {
-  }
-
-  lemma JoinFragmentsSliceStep(
-    fragments: seq<BenchWorld.Bytes>, start: nat, end: nat
-  )
-    requires |fragments| > 0
-    requires start <= end <= |JoinFragments(fragments[1..])|
-    ensures JoinFragments(fragments)[|fragments[0]| + start..
-            |fragments[0]| + end] ==
-            JoinFragments(fragments[1..])[start..end]
-  {
-  }
-
-  lemma JoinFragmentsSnoc(
-    fragments: seq<BenchWorld.Bytes>,
-    fragment: BenchWorld.Bytes
-  )
-    ensures JoinFragments(fragments + [fragment]) ==
-            JoinFragments(fragments) + fragment
-    decreases |fragments|
-  {
-    if |fragments| > 0 {
-      JoinFragmentsSnoc(fragments[1..], fragment);
-      assert (fragments + [fragment])[1..] ==
-             fragments[1..] + [fragment];
-    }
-  }
-
-  lemma FragmentCutsSatisfyRelation(
-    fragments: seq<BenchWorld.Bytes>
-  )
-    ensures Spec.FragmentsConcatenate(
-              fragments, JoinFragments(fragments), FragmentCuts(fragments)
-            )
-    decreases |fragments|
-  {
-    reveal Spec.FragmentsConcatenate();
-    if |fragments| == 0 {
-    } else {
-      FragmentCutsSatisfyRelation(fragments[1..]);
-      JoinFragmentsLengthStep(fragments);
-      assert |FragmentCuts(fragments)| == |fragments| + 1;
-      assert FragmentCuts(fragments)[0] == 0;
-      assert FragmentCuts(fragments)[|FragmentCuts(fragments)| - 1] ==
-             |JoinFragments(fragments)| by {
-        ShiftNatsIndex(
-          FragmentCuts(fragments[1..]),
-          |fragments[0]|,
-          |FragmentCuts(fragments[1..])| - 1
-        );
-      }
-      assert forall i: nat {:trigger FragmentCuts(fragments)[i]} ::
-          i < |fragments| ==>
-            FragmentCuts(fragments)[i] <=
-            FragmentCuts(fragments)[i + 1] &&
-            FragmentCuts(fragments)[i + 1] <=
-            |JoinFragments(fragments)| &&
-            FragmentCuts(fragments)[i + 1] ==
-            FragmentCuts(fragments)[i] + |fragments[i]| &&
-            JoinFragments(fragments)[
-            FragmentCuts(fragments)[i]..
-            FragmentCuts(fragments)[i + 1]
-            ] == fragments[i] by {
-        forall i: nat {:trigger FragmentCuts(fragments)[i]} |
-      i < |fragments|
-          ensures FragmentCuts(fragments)[i] <=
-                  FragmentCuts(fragments)[i + 1] &&
-                  FragmentCuts(fragments)[i + 1] <=
-                  |JoinFragments(fragments)| &&
-                  FragmentCuts(fragments)[i + 1] ==
-                  FragmentCuts(fragments)[i] + |fragments[i]| &&
-                  JoinFragments(fragments)[
-                  FragmentCuts(fragments)[i]..
-                  FragmentCuts(fragments)[i + 1]
-                  ] == fragments[i]
-        {
-          if i == 0 {
-            assert JoinFragments(fragments)[0..|fragments[0]|] ==
-                   fragments[0];
-          } else {
-            var j := i - 1;
-            ShiftNatsIndex(
-              FragmentCuts(fragments[1..]), |fragments[0]|, j
-            );
-            ShiftNatsIndex(
-              FragmentCuts(fragments[1..]), |fragments[0]|, j + 1
-            );
-            assert fragments[i] == fragments[1..][j];
-            JoinFragmentsSliceStep(
-              fragments,
-              FragmentCuts(fragments[1..])[j],
-              FragmentCuts(fragments[1..])[j + 1]
-            );
-          }
-        }
-      }
-    }
-  }
-
-  ghost function SelectionScanIndices(
-    selection: CutSchema.Selection,
-    record: BenchWorld.Bytes,
-    position: nat
-  ): seq<nat>
-    requires position >= 1
-    decreases |record|
-  {
-    if |record| == 0 then
-      []
-    else
-      (if SelectionIncludes(selection, position)
-       then [position - 1]
-       else []) +
-      SelectionScanIndices(selection, record[1..], position + 1)
-  }
-
-  ghost function SelectionScanFragments(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    position: nat,
-    emitted: bool
-  ): seq<BenchWorld.Bytes>
-    requires position >= 1
-    decreases |record|
-  {
-    if |record| == 0 then
-      []
-    else if SelectionIncludes(command.selection, position) then
-      [(if emitted && GroupBoundaryBefore(command.selection, position)
-        then Spec.OutputDelimiterBytes(command.outputDelimiter)
-        else []) + [record[0]]] +
-      SelectionScanFragments(command, record[1..], position + 1, true)
-    else
-      SelectionScanFragments(
-        command, record[1..], position + 1, emitted
-      )
-  }
-
-  lemma SelectedMatchesExists(
-    ranges: seq<CutSchema.Range>, position: int
-  )
-    ensures Selected(ranges, position) ==
-            (exists i :: 0 <= i < |ranges| &&
-                         Spec.RangeContains(ranges[i], position))
-    decreases |ranges|
-  {
-    if |ranges| > 0 {
-      SelectedMatchesExists(ranges[1..], position);
-      if Selected(ranges[1..], position) {
-        var i :| 0 <= i < |ranges[1..]| &&
-                 Spec.RangeContains(ranges[1..][i], position);
-        assert Spec.RangeContains(ranges[i + 1], position);
-      } else if (
-          exists i :: 0 <= i < |ranges| &&
-                      Spec.RangeContains(ranges[i], position)
-        ) {
-        var i :| 0 <= i < |ranges| &&
-                 Spec.RangeContains(ranges[i], position);
-        if i > 0 {
-          assert Spec.RangeContains(ranges[1..][i - 1], position);
-        }
-      }
-    }
-  }
-
-  lemma SelectionIncludesMatchesPosition(
-    selection: CutSchema.Selection, position: int
-  )
-    requires position >= 1
-    ensures SelectionIncludes(selection, position) ==
-            Spec.PositionSelected(selection, position)
-  {
-    SelectedMatchesExists(selection.ranges, position);
-    reveal Spec.PositionSelected();
-  }
-
-  lemma AdjacentCoveredMatchesExists(
-    ranges: seq<CutSchema.Range>, position: int
-  )
-    ensures AdjacentCoveredByRange(ranges, position) ==
-            (exists i :: 0 <= i < |ranges| &&
-                         Spec.RangeContains(ranges[i], position - 1) &&
-                         Spec.RangeContains(ranges[i], position))
-    decreases |ranges|
-  {
-    if |ranges| > 0 {
-      AdjacentCoveredMatchesExists(ranges[1..], position);
-      if AdjacentCoveredByRange(ranges[1..], position) {
-        var i :| 0 <= i < |ranges[1..]| &&
-                 Spec.RangeContains(ranges[1..][i], position - 1) &&
-                 Spec.RangeContains(ranges[1..][i], position);
-        assert Spec.RangeContains(ranges[i + 1], position - 1);
-        assert Spec.RangeContains(ranges[i + 1], position);
-      } else if (
-          exists i :: 0 <= i < |ranges| &&
-                      Spec.RangeContains(ranges[i], position - 1) &&
-                      Spec.RangeContains(ranges[i], position)
-        ) {
-        var i :| 0 <= i < |ranges| &&
-                 Spec.RangeContains(ranges[i], position - 1) &&
-                 Spec.RangeContains(ranges[i], position);
-        if i > 0 {
-          assert Spec.RangeContains(ranges[1..][i - 1], position - 1);
-          assert Spec.RangeContains(ranges[1..][i - 1], position);
-        }
-      }
-    }
-  }
-
-  lemma GroupBoundaryMatchesDelimiter(
-    command: CutSchema.CutCmdRaw, position: int
-  )
-    requires command.outputDelimiter.OutputCustom?
-    requires position >= 1
-    ensures GroupBoundaryBefore(command.selection, position) ==
-            Spec.DelimiterBeforeSelected(command, position)
-  {
-    reveal Spec.DelimiterBeforeSelected();
-    if position > 1 {
-      if command.selection.complement {
-        SelectionIncludesMatchesPosition(
-          command.selection, position - 1
-        );
-      } else {
-        AdjacentCoveredMatchesExists(
-          command.selection.ranges, position
-        );
-      }
-    }
-  }
-
-  lemma SelectionScanOutput(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    position: nat,
-    emitted: bool
-  )
-    requires position >= 1
-    ensures
-      (if HasCustomOutputDelimiter(command.outputDelimiter)
-       then SelectPositionsDelimited(
-                 record,
-                 command.selection,
-                 Spec.OutputDelimiterBytes(command.outputDelimiter),
-                 position,
-                 emitted
-               )
-       else SelectPositions(record, command.selection, position)) ==
-      JoinFragments(
-        SelectionScanFragments(command, record, position, emitted)
-      )
-    decreases |record|
-  {
-    if |record| > 0 {
-      SelectionScanOutput(
-        command,
-        record[1..],
-        position + 1,
-        emitted || SelectionIncludes(command.selection, position)
-      );
-    }
-  }
-
-  lemma SelectionScanIndicesCorrect(
-    selection: CutSchema.Selection,
-    record: BenchWorld.Bytes,
-    position: nat
-  )
-    requires position >= 1
-    ensures Spec.StrictlyIncreasing(
-              SelectionScanIndices(selection, record, position)
-            )
-    ensures forall k: nat ::
-              k < |SelectionScanIndices(selection, record, position)| ==>
-                position - 1 <=
-                SelectionScanIndices(selection, record, position)[k] <
-                position - 1 + |record| &&
-                Spec.PositionSelected(
-                  selection,
-                  SelectionScanIndices(selection, record, position)[k] + 1
-                )
-    ensures forall i: nat ::
-              position - 1 <= i < position - 1 + |record| ==>
-                Spec.PositionSelected(selection, i + 1) ==
-                (i in SelectionScanIndices(selection, record, position))
-    decreases |record|
-  {
-    reveal Spec.StrictlyIncreasing();
-    if |record| > 0 {
-      SelectionIncludesMatchesPosition(selection, position);
-      SelectionScanIndicesCorrect(selection, record[1..], position + 1);
-      var tail := SelectionScanIndices(
-        selection, record[1..], position + 1
-      );
-      if SelectionIncludes(selection, position) {
-        assert forall k: nat :: k < |tail| ==>
-                                  position <= tail[k] by {
-          forall k: nat | k < |tail|
-            ensures position <= tail[k]
-          {
-          }
-        }
-        assert Spec.StrictlyIncreasing([position - 1] + tail);
-      }
-      assert forall k: nat ::
-          k < |SelectionScanIndices(selection, record, position)| ==>
-            position - 1 <=
-            SelectionScanIndices(selection, record, position)[k] <
-            position - 1 + |record| &&
-            Spec.PositionSelected(
-              selection,
-              SelectionScanIndices(selection, record, position)[k] + 1
-            ) by {
-        forall k: nat |
-          k < |SelectionScanIndices(selection, record, position)|
-          ensures position - 1 <=
-                  SelectionScanIndices(selection, record, position)[k] <
-                  position - 1 + |record| &&
-                  Spec.PositionSelected(
-                    selection,
-                    SelectionScanIndices(selection, record, position)[k] + 1
-                  )
-        {
-          if SelectionIncludes(selection, position) && k == 0 {
-          } else {
-            var tailIndex :=
-              if SelectionIncludes(selection, position) then k - 1 else k;
-            assert tailIndex < |tail|;
-          }
-        }
-      }
-      assert forall i: nat ::
-          position - 1 <= i < position - 1 + |record| ==>
-            Spec.PositionSelected(selection, i + 1) ==
-            (i in SelectionScanIndices(selection, record, position)) by {
-        forall i: nat |
-          position - 1 <= i < position - 1 + |record|
-          ensures Spec.PositionSelected(selection, i + 1) ==
-                  (i in SelectionScanIndices(selection, record, position))
-        {
-          if i == position - 1 {
-          } else {
-            assert position <= i;
-            assert i < position + |record[1..]|;
-          }
-        }
-      }
-    }
-  }
-
-  lemma SelectionScanSelectedIndexSequence(
-    selection: CutSchema.Selection,
-    record: BenchWorld.Bytes
-  )
-    ensures Spec.SelectedIndexSequence(
-              selection, |record|, SelectionScanIndices(selection, record, 1)
-            )
-  {
-    SelectionScanIndicesCorrect(selection, record, 1);
-    reveal Spec.SelectedIndexSequence();
-    assert forall k {:trigger SelectionScanIndices(
-          selection, record, 1
-        )[k]} ::
-        0 <= k < |SelectionScanIndices(selection, record, 1)| ==>
-          SelectionScanIndices(selection, record, 1)[k] < |record| &&
-          Spec.PositionSelected(
-            selection,
-            SelectionScanIndices(selection, record, 1)[k] + 1
-          );
-    assert forall i {:trigger Spec.PositionSelected(selection, i + 1)} ::
-        0 <= i < |record| ==>
-          Spec.PositionSelected(selection, i + 1) ==
-          (exists k :: 0 <= k <
-                       |SelectionScanIndices(selection, record, 1)| &&
-                       SelectionScanIndices(selection, record, 1)[k] == i) by {
-      forall i {:trigger Spec.PositionSelected(selection, i + 1)} |
-    0 <= i < |record|
-        ensures Spec.PositionSelected(selection, i + 1) ==
-                (exists k :: 0 <= k <
-                             |SelectionScanIndices(selection, record, 1)| &&
-                             SelectionScanIndices(selection, record, 1)[k] == i)
-      {
-        if Spec.PositionSelected(selection, i + 1) {
-          assert i in SelectionScanIndices(selection, record, 1);
-          var k :| 0 <= k <
-                   |SelectionScanIndices(selection, record, 1)| &&
-                   SelectionScanIndices(selection, record, 1)[k] == i;
-          assert exists k :: 0 <= k <
-                             |SelectionScanIndices(selection, record, 1)| &&
-                             SelectionScanIndices(selection, record, 1)[k] == i;
-        } else if (
-            exists k :: 0 <= k <
-                        |SelectionScanIndices(selection, record, 1)| &&
-                        SelectionScanIndices(selection, record, 1)[k] == i
-          ) {
-          var k :| 0 <= k <
-                   |SelectionScanIndices(selection, record, 1)| &&
-                   SelectionScanIndices(selection, record, 1)[k] == i;
-          assert i in SelectionScanIndices(selection, record, 1);
-        }
-      }
-    }
-  }
-
-  lemma {:isolate_assertions} SelectionScanFragmentAt(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    position: nat,
-    emitted: bool,
-    k: nat
-  )
-    requires position >= 1
-    requires k < |SelectionScanIndices(
-                   command.selection, record, position
-                 )|
-    requires k < |SelectionScanFragments(
-                   command, record, position, emitted
-                 )|
-    requires position - 1 <= SelectionScanIndices(
-               command.selection, record, position
-             )[k] < position - 1 + |record|
-    ensures SelectionScanFragments(command, record, position, emitted)[k] ==
-            (if (emitted || k > 0) &&
-                Spec.DelimiterBeforeSelected(
-                  command,
-                  SelectionScanIndices(
-                    command.selection, record, position
-                  )[k] + 1
-                )
-             then Spec.OutputDelimiterBytes(command.outputDelimiter)
-             else []) +
-            [record[
-             SelectionScanIndices(
-               command.selection, record, position
-             )[k] - (position - 1)
-             ]]
-    decreases |record|
-  {
-    SelectionScanIndicesCorrect(command.selection, record, position);
-    assert |record| > 0;
-    SelectionIncludesMatchesPosition(command.selection, position);
-    if SelectionIncludes(command.selection, position) && k == 0 {
-      if command.outputDelimiter.OutputCustom? {
-        GroupBoundaryMatchesDelimiter(command, position);
-      } else {
-        reveal Spec.DelimiterBeforeSelected();
-      }
-    } else {
-      var tailIndex :=
-        if SelectionIncludes(command.selection, position) then k - 1 else k;
-      SelectionScanIndicesCorrect(
-        command.selection, record[1..], position + 1
-      );
-      assert tailIndex < |SelectionScanIndices(
-                           command.selection, record[1..], position + 1
-                         )|;
-      assert tailIndex < |SelectionScanFragments(
-                           command,
-                           record[1..],
-                           position + 1,
-                           emitted || SelectionIncludes(command.selection, position)
-                         )|;
-      assert position <= SelectionScanIndices(
-               command.selection, record[1..], position + 1
-             )[tailIndex] < position + |record[1..]|;
-      SelectionScanFragmentAt(
-        command,
-        record[1..],
-        position + 1,
-        emitted || SelectionIncludes(command.selection, position),
-        tailIndex
-      );
-    }
-  }
-
-  lemma SelectionScanFragmentsCorrespond(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes,
-    position: nat,
-    emitted: bool
-  )
-    requires position >= 1
-    ensures |SelectionScanFragments(
-              command, record, position, emitted
-            )| == |SelectionScanIndices(command.selection, record, position)|
-    decreases |record|
-  {
-    if |record| > 0 {
-      SelectionScanFragmentsCorrespond(
-        command,
-        record[1..],
-        position + 1,
-        emitted || SelectionIncludes(command.selection, position)
-      );
-    }
-  }
-
-  lemma SelectionFragmentMatches(
-    command: CutSchema.CutCmdRaw, record: BenchWorld.Bytes, k: nat
-  )
-    requires k < |SelectionScanIndices(command.selection, record, 1)|
-    requires k < |SelectionScanFragments(command, record, 1, false)|
-    requires SelectionScanIndices(command.selection, record, 1)[k] < |record|
-    ensures SelectionScanFragments(command, record, 1, false)[k] ==
-            (if k > 0 && Spec.DelimiterBeforeSelected(command,
-                                                      SelectionScanIndices(command.selection, record, 1)[k] + 1)
-             then Spec.OutputDelimiterBytes(command.outputDelimiter) else []) +
-            [record[SelectionScanIndices(command.selection, record, 1)[k]]]
-  {
-    SelectionScanSelectedIndexSequence(command.selection, record);
-    SelectionScanFragmentsCorrespond(command, record, 1, false);
-    reveal Spec.SelectedIndexSequence();
-    assert SelectionScanIndices(command.selection, record, 1)[k] < |record|;
-    SelectionScanFragmentAt(command, record, 1, false, k);
-  }
-
-  lemma SelectRecordSatisfiesRelation(
-    command: CutSchema.CutCmdRaw,
-    record: BenchWorld.Bytes
-  )
-    ensures Spec.RecordSelectionRelation(
-              command,
-              record,
-              SelectRecord(
-                record, command.selection, command.outputDelimiter
-              )
-            )
-  {
-    var indices := SelectionScanIndices(command.selection, record, 1);
-    var fragments := SelectionScanFragments(command, record, 1, false);
-    var output := SelectRecord(
-      record, command.selection, command.outputDelimiter
-    );
-    var cuts := FragmentCuts(fragments);
-    SelectionScanSelectedIndexSequence(command.selection, record);
-    SelectionScanFragmentsCorrespond(command, record, 1, false);
-    SelectionScanOutput(command, record, 1, false);
-    FragmentCutsSatisfyRelation(fragments);
-    reveal Spec.RecordSelectionRelation();
-    assert Spec.RecordSelectionWitnessRelation(
-        command, record, output, indices, cuts
-      ) by {
-      reveal Spec.RecordSelectionWitnessRelation();
-      assert output == JoinFragments(fragments);
-      assert |fragments| == |indices|;
-      assert forall k: nat :: k < |indices| ==>
-                                fragments[k] ==
-                                (if k > 0 && Spec.DelimiterBeforeSelected(
-                                      command, indices[k] + 1
-                                    )
-                                 then Spec.OutputDelimiterBytes(command.outputDelimiter)
-                                 else []) +
-                                [record[indices[k]]] by {
-        forall k: nat | k < |indices|
-          ensures fragments[k] ==
-                  (if k > 0 && Spec.DelimiterBeforeSelected(
-                        command, indices[k] + 1
-                      )
-                   then Spec.OutputDelimiterBytes(command.outputDelimiter)
-                   else []) +
-                  [record[indices[k]]]
-        {
-          assert indices[k] < |record|;
-          SelectionFragmentMatches(command, record, k);
-        }
-      }
-      assert exists witnessFragments: seq<BenchWorld.Bytes> ::
-          |witnessFragments| == |indices| &&
-          (forall k :: 0 <= k < |indices| ==>
-                         witnessFragments[k] ==
-                         (if k > 0 && Spec.DelimiterBeforeSelected(
-                               command, indices[k] + 1
-                             )
-                          then Spec.OutputDelimiterBytes(command.outputDelimiter)
-                          else []) +
-                         [record[indices[k]]]) &&
-          Spec.FragmentsConcatenate(
-            witnessFragments, output, cuts
-          ) by {
-        assert |fragments| == |indices|;
-        assert forall k :: 0 <= k < |indices| ==>
-                             fragments[k] ==
-                             (if k > 0 && Spec.DelimiterBeforeSelected(
-                                   command, indices[k] + 1
-                                 )
-                              then Spec.OutputDelimiterBytes(command.outputDelimiter)
-                              else []) +
-                             [record[indices[k]]];
-        assert Spec.FragmentsConcatenate(fragments, output, cuts);
-      }
-    }
-  }
-
-  ghost function PartitionRecords(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  ): seq<BenchWorld.Bytes>
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      [data[..n]] + PartitionRecords(rest, delimiter)
-  }
-
-  ghost function PartitionTerminated(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  ): seq<bool>
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      [n < |data|] + PartitionTerminated(rest, delimiter)
-  }
-
-  ghost function PartitionInputFragments(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  ): seq<BenchWorld.Bytes>
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      [data[..n] + (if n < |data| then [delimiter] else [])] +
-      PartitionInputFragments(rest, delimiter)
-  }
-
-  ghost function PartitionFragments(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes
-  ): seq<BenchWorld.Bytes>
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var delimiter := Spec.RecordDelimiter(command.zeroTerminated);
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      [SelectRecord(
-         data[..n], command.selection, command.outputDelimiter
-       )] + PartitionFragments(command, rest)
-  }
-
-  ghost function PartitionRenderedFragments(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes
-  ): seq<BenchWorld.Bytes>
-    decreases |data|
-  {
-    if |data| == 0 then
-      []
-    else
-      var delimiter := Spec.RecordDelimiter(command.zeroTerminated);
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      [SelectRecord(
-         data[..n], command.selection, command.outputDelimiter
-       ) + [delimiter]] +
-      PartitionRenderedFragments(command, rest)
-  }
-
-  lemma RecordLengthProperties(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  )
-    ensures RecordLength(data, delimiter) <= |data|
-    ensures forall i: nat :: i < RecordLength(data, delimiter) ==>
-                               data[i] != delimiter
-    ensures RecordLength(data, delimiter) < |data| ==>
-              data[RecordLength(data, delimiter)] == delimiter
-    decreases |data|
-  {
-    if |data| > 0 && data[0] != delimiter {
-      RecordLengthProperties(data[1..], delimiter);
-      assert forall i: nat :: i < RecordLength(data, delimiter) ==>
-                                data[i] != delimiter by {
-        forall i: nat | i < RecordLength(data, delimiter)
-          ensures data[i] != delimiter
-        {
-          if i > 0 {
-            assert data[i] == data[1..][i - 1];
-          }
-        }
-      }
-      if RecordLength(data, delimiter) < |data| {
-        assert data[RecordLength(data, delimiter)] ==
-               data[1..][RecordLength(data[1..], delimiter)];
-      }
-    }
-  }
-
-  lemma {:isolate_assertions} PartitionInputFacts(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  )
-    ensures |PartitionRecords(data, delimiter)| ==
-            |PartitionTerminated(data, delimiter)| ==
-            |PartitionInputFragments(data, delimiter)|
-    ensures (|data| == 0) ==
-            (|PartitionRecords(data, delimiter)| == 0)
-    ensures forall i: nat ::
-              i < |PartitionRecords(data, delimiter)| ==>
-                |PartitionInputFragments(data, delimiter)[i]| > 0 &&
-                PartitionInputFragments(data, delimiter)[i] ==
-                PartitionRecords(data, delimiter)[i] +
-                (if PartitionTerminated(data, delimiter)[i]
-                 then [delimiter]
-                 else []) &&
-                (forall j: nat ::
-                   j < |PartitionRecords(data, delimiter)[i]| ==>
-                     PartitionRecords(data, delimiter)[i][j] != delimiter) &&
-                (i + 1 < |PartitionRecords(data, delimiter)| ==>
-                   PartitionTerminated(data, delimiter)[i])
-    ensures JoinFragments(
-              PartitionInputFragments(data, delimiter)
-            ) == data
-    decreases |data|
-  {
-    if |data| > 0 {
-      var n := RecordLength(data, delimiter);
-      var rest := if n < |data| then data[n + 1..] else [];
-      RecordLengthProperties(data, delimiter);
-      PartitionInputFacts(rest, delimiter);
-      var records := PartitionRecords(data, delimiter);
-      var terminated := PartitionTerminated(data, delimiter);
-      var fragments := PartitionInputFragments(data, delimiter);
-      if n < |data| {
-        assert data[n] == delimiter;
-        assert fragments[0] == data[..n + 1];
-        assert data == data[..n + 1] + rest;
-      } else {
-        assert n == |data|;
-        assert rest == [];
-        assert fragments[0] == data;
-      }
-      assert JoinFragments(fragments) ==
-             fragments[0] +
-             JoinFragments(PartitionInputFragments(rest, delimiter));
-      assert JoinFragments(fragments) == data;
-      assert forall i: nat :: i < |records| ==>
-                                |fragments[i]| > 0 &&
-                                fragments[i] ==
-                                records[i] + (if terminated[i] then [delimiter] else []) &&
-                                (forall j: nat :: j < |records[i]| ==>
-                                                    records[i][j] != delimiter) &&
-                                (i + 1 < |records| ==> terminated[i]) by {
-        forall i: nat | i < |records|
-          ensures |fragments[i]| > 0 &&
-                  fragments[i] ==
-                  records[i] +
-                  (if terminated[i] then [delimiter] else []) &&
-                  (forall j: nat :: j < |records[i]| ==>
-                                      records[i][j] != delimiter) &&
-                  (i + 1 < |records| ==> terminated[i])
-        {
-          if i == 0 {
-            assert forall j: nat :: j < |records[0]| ==>
-                                      records[0][j] != delimiter;
-            if |PartitionRecords(rest, delimiter)| > 0 {
-              assert |rest| > 0;
-              assert n < |data|;
-            }
-          } else {
-            var tailIndex := i - 1;
-            assert records[i] ==
-                   PartitionRecords(rest, delimiter)[tailIndex];
-            assert terminated[i] ==
-                   PartitionTerminated(rest, delimiter)[tailIndex];
-            assert fragments[i] ==
-                   PartitionInputFragments(rest, delimiter)[tailIndex];
-          }
-        }
-      }
-    }
-  }
-
-  lemma PartitionSatisfiesRelation(
-    data: BenchWorld.Bytes, delimiter: BenchWorld.RawByte
-  )
-    ensures Spec.RecordPartitionRelation(
-              data,
-              delimiter,
-              PartitionRecords(data, delimiter),
-              PartitionTerminated(data, delimiter)
-            )
-  {
-    var records := PartitionRecords(data, delimiter);
-    var terminated := PartitionTerminated(data, delimiter);
-    var fragments := PartitionInputFragments(data, delimiter);
-    var cuts := FragmentCuts(fragments);
-    PartitionInputFacts(data, delimiter);
-    FragmentCutsSatisfyRelation(fragments);
-    reveal Spec.RecordPartitionRelation();
-    assert Spec.RecordPartitionWitnessRelation(
-        data, delimiter, records, terminated, fragments, cuts
-      ) by {
-      reveal Spec.RecordPartitionWitnessRelation();
-    }
-  }
-
-  lemma {:isolate_assertions} PartitionSelectionFacts(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes
-  )
-    ensures |PartitionFragments(command, data)| ==
-            |PartitionRecords(
-              data, Spec.RecordDelimiter(command.zeroTerminated)
-            )|
-    ensures |PartitionRenderedFragments(command, data)| ==
-            |PartitionFragments(command, data)|
-    ensures forall i: nat ::
-              i < |PartitionRecords(
-                data, Spec.RecordDelimiter(command.zeroTerminated)
-              )| ==>
-                Spec.RecordSelectionRelation(
-                  command,
-                  PartitionRecords(
-                    data, Spec.RecordDelimiter(command.zeroTerminated)
-                  )[i],
-                  PartitionFragments(command, data)[i]
-                ) &&
-                PartitionRenderedFragments(command, data)[i] ==
-                PartitionFragments(command, data)[i] +
-                [Spec.RecordDelimiter(command.zeroTerminated)]
-    ensures JoinFragments(
-              PartitionRenderedFragments(command, data)
-            ) == CutData(
-                   command.selection,
-                   command.outputDelimiter,
-                   command.zeroTerminated,
-                   data
-                 )
-    decreases |data|
-  {
-    if |data| > 0 {
-      var delimiter := Spec.RecordDelimiter(command.zeroTerminated);
-      var n := RecordLength(data, delimiter);
-      var line := data[..n];
-      var rest := if n < |data| then data[n + 1..] else [];
-      SelectRecordSatisfiesRelation(command, line);
-      PartitionSelectionFacts(command, rest);
-      var records := PartitionRecords(data, delimiter);
-      var fragments := PartitionFragments(command, data);
-      var rendered := PartitionRenderedFragments(command, data);
-      assert records[1..] == PartitionRecords(rest, delimiter);
-      assert fragments[1..] == PartitionFragments(command, rest);
-      assert rendered[1..] == PartitionRenderedFragments(command, rest);
-      assert JoinFragments(rendered) ==
-             rendered[0] +
-             JoinFragments(PartitionRenderedFragments(command, rest));
-      assert forall i: nat :: i < |records| ==>
-                                Spec.RecordSelectionRelation(
-                                  command, records[i], fragments[i]
-                                ) &&
-                                rendered[i] ==
-                                fragments[i] + [Spec.RecordDelimiter(
-                                                  command.zeroTerminated
-                                                )] by {
-        forall i: nat | i < |records|
-          ensures Spec.RecordSelectionRelation(
-                    command, records[i], fragments[i]
-                  ) &&
-                  rendered[i] ==
-                  fragments[i] + [Spec.RecordDelimiter(
-                                    command.zeroTerminated
-                                  )]
-        {
-          if i > 0 {
-            var tailIndex := i - 1;
-            assert records[i] ==
-                   PartitionRecords(rest, delimiter)[tailIndex];
-            assert fragments[i] ==
-                   PartitionFragments(command, rest)[tailIndex];
-            assert rendered[i] ==
-                   PartitionRenderedFragments(command, rest)[tailIndex];
-          }
-        }
-      }
-    }
-  }
-
-  lemma DataSelectionSatisfiesRelation(
-    command: CutSchema.CutCmdRaw,
-    data: BenchWorld.Bytes
-  )
-    ensures Spec.DataSelectionRelation(
-              command,
-              data,
-              CutData(
-                command.selection,
-                command.outputDelimiter,
-                command.zeroTerminated,
-                data
-              )
-            )
-  {
-    var delimiter := Spec.RecordDelimiter(command.zeroTerminated);
-    var records := PartitionRecords(data, delimiter);
-    var terminated := PartitionTerminated(data, delimiter);
-    var fragments := PartitionFragments(command, data);
-    var rendered := PartitionRenderedFragments(command, data);
-    var output := CutData(
-      command.selection,
-      command.outputDelimiter,
-      command.zeroTerminated,
-      data
-    );
-    var cuts := FragmentCuts(rendered);
-    PartitionSatisfiesRelation(data, delimiter);
-    PartitionSelectionFacts(command, data);
-    FragmentCutsSatisfyRelation(rendered);
-    reveal Spec.DataSelectionRelation();
-    assert Spec.DataSelectionWitnessRelation(
-        command,
-        data,
-        output,
-        records,
-        terminated,
-        fragments,
-        rendered,
-        cuts
-      ) by {
-      reveal Spec.DataSelectionWitnessRelation();
-      assert delimiter == Spec.RecordDelimiter(
-                            command.zeroTerminated
-                          );
-    }
-  }
-
-  ghost function PrefixStdinCore(command: CutSchema.CutCmdRaw, before: BenchWorld.Bytes,
-                                 count: nat, observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
-    requires count <= |command.inputs|
-    decreases count
-  {
-    if count == 0 then before else
-    var previous := PrefixStdinCore(command, before, count - 1, observations);
-    if command.inputs[count - 1].Stdin? then IOContract.ObservedReadStdinRemainingFields(previous, observations)
-    else previous
-  }
-
-  lemma PrefixStdinStep(command: CutSchema.CutCmdRaw, before: BenchWorld.Bytes,
-                        count: nat, observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult)
-    requires count < |command.inputs|
-    ensures PrefixStdinCore(command, before, count + 1, observations) ==
-            (if command.inputs[count].Stdin? then IOContract.ObservedReadStdinRemainingFields(
-                                                    PrefixStdinCore(command, before, count, observations), observations)
-             else PrefixStdinCore(command, before, count, observations))
-  {
-  }
-
-  ghost predicate InputReadCore(
-    command: CutSchema.CutCmdRaw,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    index: nat,
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires index < |command.inputs|
-  {
-    match command.inputs[index]
-    case Stdin =>
-      result == IOContract.ObservedReadStdinResultFields(PrefixStdinCore(command, preStdin, index, preStreams), preStreams)
-    case File(path) =>
-      result == IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
-  }
-
-  ghost predicate InputTraceCore(
-    command: CutSchema.CutCmdRaw,
-    preFs: BenchWorld.FileSystem,
-    preStdin: BenchWorld.Bytes,
-    count: nat,
-    readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-    stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  )
-    requires count <= |command.inputs|
-  {
-    |readResults| == count &&
-    |stdoutFragments| == count &&
-    |stderrFragments| == count &&
-    forall i: nat :: i < count ==>
-                       InputReadCore(command, preFs, preStdin, i, readResults[i], preStreams) &&
-                       stdoutFragments[i] == OutputPiece(command, readResults[i]) &&
-                       stderrFragments[i] == ErrorPiece(command.inputs[i], readResults[i])
-  }
-
-  twostate predicate PreparedSummary(
-    raw: CutSchema.CutCmdRaw,
-    io: BenchIO.IO,
-    exit: int
-  , plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    if raw.mode == CutSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == CutSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else
-      exists readResults: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-        stdoutFragments: seq<BenchWorld.Bytes>,
-        stderrFragments: seq<BenchWorld.Bytes> ::
-        InputTraceCore(
-          raw, old(io.fs()), old(io.stdin()), |raw.inputs|,
-          readResults, stdoutFragments, stderrFragments,
-          old(io.trustedStreams())
-        ) &&
-        io.stdin() ==
-        PrefixStdinCore(raw, old(io.stdin()), |raw.inputs|, old(io.trustedStreams())) &&
-        plannedStdout == JoinFragments(stdoutFragments) &&
-        plannedStderr == JoinFragments(stderrFragments) &&
-        exit ==
-        (if (exists i: nat | i < |raw.inputs| :: readResults[i].Err?)
-         then 1
-         else 0)
-  }
-
-  method {:isolate_assertions} Prepare(
-    raw: CutSchema.CutCmdRaw, io: BenchIO.IO
-  ) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-    modifies io.stdinRegion
-    ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-  {
-    plannedOut := [];
-    plannedErr := [];
-
-    ghost var preFs := io.fs();
-    ghost var preStdin := io.stdin();
-
-    if raw.mode == CutSchema.ModeHelp {
-      var help := Spec.HelpText();
-      plannedOut := plannedOut + help;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert plannedErr == [];
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    if raw.mode == CutSchema.ModeVersion {
-      var version := Spec.VersionText();
-      plannedOut := plannedOut + version;
-      exit := 0;
-      assert io.stdin() == preStdin;
-      assert plannedErr == [];
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        reveal PreparedSummary();
-      }
-      return;
-    }
-
-    assert raw.mode == CutSchema.ModeRun;
-    var out: BenchWorld.Bytes := [];
-    var err: BenchWorld.Bytes := [];
-    var hadError := false;
-    ghost var readResults:
-      seq<BenchWorld.IOResult<BenchWorld.Bytes>> := [];
-    ghost var stdoutFragments: seq<BenchWorld.Bytes> := [];
-    ghost var stderrFragments: seq<BenchWorld.Bytes> := [];
-
-    var i := 0;
-    while i < |raw.inputs|
-      invariant 0 <= i <= |raw.inputs|
-      invariant plannedOut == []
-      invariant plannedErr == []
-      invariant |readResults| == i
-      invariant |stdoutFragments| == i
-      invariant |stderrFragments| == i
-      invariant out == JoinFragments(stdoutFragments)
-      invariant err == JoinFragments(stderrFragments)
-      invariant io.stdin() ==
-                PrefixStdinCore(raw, preStdin, i, old(io.trustedStreams()))
-      invariant InputTraceCore(
-                  raw, preFs, preStdin, i,
-                  readResults, stdoutFragments, stderrFragments,
-                  old(io.trustedStreams())
-                )
-      invariant hadError ==
-                (exists j: nat :: j < i &&
-                                  readResults[j].Err?)
-      decreases |raw.inputs| - i
+    var body: Bytes := [];
+    for i := |bytes| downto 0
+      invariant body == StringEscaping.SpecLocaleQuoteBody(bytes[i..])
     {
-      var input := raw.inputs[i];
-      var readResult: BenchWorld.IOResult<BenchWorld.Bytes>;
+      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
+      var piece := if bytes[i] == 0 as char then StringEscaping.SpecNulEscape(bytes[i + 1..])
+      else StringEscaping.SpecLocaleQuoteByte(bytes[i]);
+      body := piece + body;
+    }
+    assert bytes[0..] == bytes;
+    quoted := "'" + body + "'";
+  }
 
-      match input {
-        case Stdin =>
-          ghost var beforeStdin := io.stdin();
-          readResult := io.ReadStdin();
-          reveal InputReadCore();
-        case File(path) =>
-          readResult := io.ReadFile(path);
-          assert readResult == IOContract.ObservedReadFileResultFields(preFs, old(io.trustedStreams()), path);
-          reveal InputReadCore();
+  method QuoteText(text: string) returns (quoted: Bytes)
+    ensures quoted == Quote(text)
+  {
+    var bytes := Utf8.Encode(text);
+    quoted := LocaleQuote(bytes);
+  }
+
+  // StringEscaping.SpecCQuoteBytes, without recursion.
+  method CBody(bytes: Bytes) returns (body: Bytes)
+    ensures body == StringEscaping.SpecCQuoteBytes(bytes)
+  {
+    body := [];
+    for i := |bytes| downto 0
+      invariant body == StringEscaping.SpecCQuoteBytes(bytes[i..])
+    {
+      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
+      var piece := if bytes[i] == 0 as char then StringEscaping.SpecNulEscape(bytes[i + 1..])
+      else StringEscaping.SpecCQuoteByte(bytes[i]);
+      body := piece + body;
+    }
+    assert bytes[0..] == bytes;
+  }
+
+  // StringEscaping.SpecShellEscapeTail from the start, without recursion.
+  method ShellEscape(bytes: Bytes) returns (escaped: Bytes)
+    ensures escaped == StringEscaping.SpecShellEscapeTail(bytes, false)
+  {
+    escaped := [];
+    var ansi := false;
+    assert bytes[0..] == bytes;
+    for i := 0 to |bytes|
+      invariant StringEscaping.SpecShellEscapeTail(bytes, false) ==
+                escaped + StringEscaping.SpecShellEscapeTail(bytes[i..], ansi)
+    {
+      assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
+      var byte := bytes[i];
+      var piece: Bytes;
+      var next := false;
+      if byte == '\'' {
+        piece := "'\\''";
+      } else if StringEscaping.SpecNeedsAnsiEscape(byte) {
+        piece := (if ansi then [] else "'$'") + StringEscaping.SpecAnsiEscape(byte);
+        next := true;
+      } else {
+        piece := (if ansi then "''" else []) + [byte];
       }
+      assert StringEscaping.SpecShellEscapeTail(bytes[i..], ansi) ==
+             piece + StringEscaping.SpecShellEscapeTail(bytes[i + 1..], next);
+      escaped, ansi := escaped + piece, next;
+    }
+    assert bytes[|bytes|..] == [];
+    escaped := escaped + "'";
+  }
 
-      var outPiece := OutputPiece(raw, readResult);
-      var errPiece := ErrorPiece(input, readResult);
-      var hadPiece := HadErrorPiece(input, readResult);
-      JoinFragmentsSnoc(stdoutFragments, outPiece);
-      JoinFragmentsSnoc(stderrFragments, errPiece);
-      out := out + outPiece;
-      err := err + errPiece;
-      hadError := hadError || hadPiece;
-      readResults := readResults + [readResult];
-      stdoutFragments := stdoutFragments + [outPiece];
-      stderrFragments := stderrFragments + [errPiece];
-      assert InputReadCore(
-          raw, preFs, preStdin, i, readResults[i],
-          old(io.trustedStreams())
-        );
-      assert InputTraceCore(
-          raw, preFs, preStdin, i + 1,
-          readResults, stdoutFragments, stderrFragments,
-          old(io.trustedStreams())
-        ) by {
-        hide *;
-        reveal InputTraceCore();
-        assert forall j: nat :: j < i + 1 ==>
-                                  InputReadCore(raw, preFs, preStdin, j, readResults[j], old(io.trustedStreams())) &&
-                                  stdoutFragments[j] == OutputPiece(raw, readResults[j]) &&
-                                  stderrFragments[j] ==
-                                  ErrorPiece(raw.inputs[j], readResults[j]) by {
-          forall j: nat | j < i + 1
-            ensures
-              InputReadCore(raw, preFs, preStdin, j, readResults[j], old(io.trustedStreams())) &&
-              stdoutFragments[j] == OutputPiece(raw, readResults[j]) &&
-              stderrFragments[j] ==
-              ErrorPiece(raw.inputs[j], readResults[j])
-          {
-            if j == i {
-              assert readResults[j] == readResult;
-              assert stdoutFragments[j] == outPiece;
-              assert stderrFragments[j] == errPiece;
-            } else {
-              assert j < i;
-            }
+  // StringEscaping.SpecQuoteFBytes, without recursion: an operand can be longer than the stack allows.
+  method QuoteName(bytes: Bytes) returns (quoted: Bytes)
+    ensures quoted == StringEscaping.SpecQuoteFBytes(bytes)
+  {
+    var trigger := false;
+    var compatible := true;
+    if |bytes| != 0 {
+      for i := |bytes| downto 1
+        invariant trigger == StringEscaping.SpecHasShellQuoteTriggerTail(bytes[i..])
+        invariant compatible == StringEscaping.SpecShellCompatibleTail(bytes[i..])
+      {
+        assert bytes[i..][0] == bytes[i] && bytes[i..][1..] == bytes[i + 1..];
+        trigger := StringEscaping.SpecShellQuoteTriggerByte(bytes[i], false, false) || trigger;
+        compatible := StringEscaping.SpecShellCompatibleByte(bytes[i], false, false) && compatible;
+      }
+      trigger := StringEscaping.SpecShellQuoteTriggerByte(bytes[0], true, |bytes| == 1) || trigger;
+      compatible := StringEscaping.SpecShellCompatibleByte(bytes[0], true, |bytes| == 1) && compatible;
+      if !trigger {
+        return bytes;
+      }
+    }
+    assert compatible == StringEscaping.SpecAllShellCompatible(bytes);
+    if StringEscaping.SpecContainsApostrophe(bytes) && compatible {
+      var body := CBody(bytes);
+      quoted := "\"" + body + "\"";
+    } else {
+      var escaped := ShellEscape(bytes);
+      quoted := "'" + escaped;
+    }
+  }
+
+  method ErrorMessage(input: Input, reason: string) returns (message: Bytes)
+    ensures message == InputErrorText(input, reason)
+  {
+    var name: Bytes := "-";
+    if input.File? {
+      name := Utf8.Encode(input.path);
+    }
+    var quoted := QuoteName(name);
+    var text := Utf8.Encode(reason);
+    message := "cut: " + quoted + ": " + text + "\n";
+  }
+
+  // The message for a number that is too large. Its digits start at `start`.
+  method TooLarge(list: string, start: nat) returns (message: Bytes)
+    requires start <= |list|
+    ensures message == UsageText("byte/character offset " + Quote(LeadingDigits(list[start..])) + " is too large")
+  {
+    var end := start;
+    while end < |list| && '0' <= list[end] <= '9'
+      invariant start <= end <= |list|
+      invariant LeadingDigits(list[start..]) == list[start..end] + LeadingDigits(list[end..])
+    {
+      assert list[end..][1..] == list[end + 1..];
+      assert list[start..end + 1] == list[start..end] + [list[end]];
+      end := end + 1;
+    }
+    assert end < |list| ==> list[end..][0] == list[end];
+    assert LeadingDigits(list[end..]) == "";
+    assert LeadingDigits(list[start..]) == list[start..end];
+    var digits := QuoteText(list[start..end]);
+    message := UsageText("byte/character offset " + digits + " is too large");
+  }
+
+  // What the reader knows about the item that it is in. `side` is the start of the number that it is reading.
+  datatype Reading = Reading(start: nat, side: nat, dash: bool, lower: nat, value: nat)
+
+  ghost predicate Read(list: string, p: nat, r: Reading)
+  {
+    r.start <= r.side <= p <= |list| && r.start == ItemStart(list, p) && r.side == DigitsStart(list, p) &&
+    r.value == Number(list[r.side..p]) && (forall i | r.side <= i < p :: IsDigit(list[i])) &&
+    if r.dash then
+      r.start < r.side && list[r.side - 1] == '-' && '-' !in list[r.start..r.side - 1] &&
+      r.lower == Number(list[r.start..r.side - 1]) && (r.start < r.side - 1 ==> r.lower != 0)
+    else r.side == r.start
+  }
+
+  // The item up to `p` in terms of what the reader knows.
+  lemma ItemRead(list: string, p: nat, r: Reading)
+    requires Read(list, p, r)
+    ensures var item := list[r.start..p];
+            ('-' in item <==> r.dash) &&
+            (r.dash ==>
+               DashIn(item) == r.side - 1 - r.start &&
+               item[..DashIn(item)] == list[r.start..r.side - 1] && item[DashIn(item) + 1..] == list[r.side..p]) &&
+            (!r.dash ==> DashIn(item) == |item| && item == list[r.side..p])
+  {
+    var item := list[r.start..p];
+    if r.dash {
+      var k := r.side - 1 - r.start;
+      assert item[..k] == list[r.start..r.side - 1] && item[k] == '-';
+      DashAt(item, k);
+      assert item[k + 1..] == list[r.side..p];
+    } else {
+      assert item == list[r.side..p];
+      DashAt(item, |item|);
+    }
+  }
+
+  // Checks the item that ends at `p` and gives its range.
+  method CloseItem(list: string, p: nat, r: Reading) returns (fault: Bytes, span: Span)
+    requires Read(list, p, r) && (p == |list| || IsSeparator(list[p]))
+    ensures fault == Fault(list, p)
+    ensures fault == [] ==> span == SpanOf(list, r.start, p)
+  {
+    ItemRead(list, p, r);
+    ghost var item := list[r.start..p];
+    var hasLower := r.dash && r.start < r.side - 1;
+    var hasUpper := r.side < p;
+    var first := if !r.dash then r.value else if hasLower then r.lower else 1;
+    var last := if !r.dash then r.value else if hasUpper then r.value else MaxPosition;
+    span := Span(first, last);
+    assert item[..|item|] == item;
+    assert span == SpanOf(list, r.start, p) by {
+      assert first == FirstNamed(item);
+      assert last == LastNamed(item);
+    }
+    if !r.dash {
+      fault := if r.value == 0 then UsageText("byte/character positions are numbered from 1") else [];
+    } else if !hasLower && !hasUpper {
+      fault := UsageText("invalid range with no endpoint: -");
+    } else if hasUpper && r.value < first {
+      fault := UsageText("invalid decreasing range");
+    } else {
+      fault := [];
+    }
+  }
+
+  // What a '-' at `p` does to the reading.
+  lemma DashStep(list: string, p: nat, r: Reading)
+    requires p < |list| && list[p] == '-' && Read(list, p, r)
+    ensures Fault(list, p) ==
+            (if r.dash then UsageText("invalid byte or character range")
+             else if r.start < p && r.value == 0 then UsageText("byte/character positions are numbered from 1")
+             else [])
+    ensures !r.dash && !(r.start < p && r.value == 0) ==> Read(list, p + 1, Reading(r.start, p + 1, true, r.value, 0))
+  {
+    ItemRead(list, p, r);
+    hide UsageText;
+    assert !IsSeparator(list[p]) && !IsDigit(list[p]);
+    assert ItemStart(list, p + 1) == r.start;
+    if !r.dash && !(r.start < p && r.value == 0) {
+      assert DigitsStart(list, p + 1) == p + 1;
+      assert list[p + 1..p + 1] == [];
+      assert list[r.start..p] == list[r.side..p];
+    }
+  }
+
+  // What a digit at `p` does to the reading.
+  lemma DigitStep(list: string, p: nat, r: Reading)
+    requires p < |list| && IsDigit(list[p]) && Read(list, p, r)
+    ensures var value := r.value * 10 + (list[p] as int - '0' as int);
+            Fault(list, p) ==
+            (if value < MaxPosition then []
+             else UsageText("byte/character offset " + Quote(LeadingDigits(list[r.side..])) + " is too large")) &&
+            Read(list, p + 1, r.(value := value))
+  {
+    hide UsageText, Quote;
+    assert !IsSeparator(list[p]) && list[p] != '-';
+    assert ItemStart(list, p + 1) == r.start;
+    assert DigitsStart(list, p + 1) == r.side;
+    assert list[r.side..p + 1] == list[r.side..p] + [list[p]];
+    NumberSnoc(list[r.side..p], list[p]);
+  }
+
+  // Reads list[p], which is not a separator.
+  method ReadChar(list: string, p: nat, r: Reading) returns (fault: Bytes, next: Reading)
+    requires p < |list| && !IsSeparator(list[p]) && Read(list, p, r)
+    ensures fault == Fault(list, p)
+    ensures fault == [] ==> Read(list, p + 1, next) && next.start == r.start
+  {
+    hide *;
+    reveal UsageText;
+    next := r;
+    var ch := list[p];
+    if ch == '-' {
+      DashStep(list, p, r);
+      if r.dash {
+        fault := UsageText("invalid byte or character range");
+      } else if r.start < p && r.value == 0 {
+        fault := UsageText("byte/character positions are numbered from 1");
+      } else {
+        fault := [];
+        next := Reading(r.start, p + 1, true, r.value, 0);
+      }
+    } else if '0' <= ch <= '9' {
+      assert IsDigit(ch) by { reveal IsDigit; }
+      DigitStep(list, p, r);
+      var value := r.value * 10 + (ch as int - '0' as int);
+      if value < MaxPosition {
+        fault := [];
+        next := r.(value := value);
+      } else {
+        assert r.side <= |list| by { reveal Read; }
+        fault := TooLarge(list, r.side);
+      }
+    } else {
+      var rest := QuoteText(list[p..]);
+      fault := UsageText("invalid byte/character position " + rest);
+      assert fault == Fault(list, p) by {
+        reveal Fault, IsSeparator, IsDigit;
+      }
+    }
+  }
+
+  // Reads the list from left to right and stops at the first thing that is wrong.
+  method ParseList(list: string) returns (fault: Bytes, spans: seq<Span>)
+    ensures fault == [] ==> !Refused(list) && Holds(list, |list| + 1, spans)
+    ensures fault != [] ==> exists p: nat | p <= |list| :: FirstFault(list, p) && fault == Fault(list, p)
+  {
+    hide Fault, FirstFault, Holds, Read;
+    spans := [];
+    var r := Reading(0, 0, false, 0, 0);
+    assert Read(list, 0, r) by {
+      reveal Read;
+      assert list[0..0] == [];
+    }
+    assert Holds(list, 0, []) by { reveal Holds; }
+    var p := 0;
+    while p <= |list|
+      invariant p <= |list| + 1
+      invariant p <= |list| ==> Read(list, p, r)
+      invariant forall q: nat | q < p && q <= |list| :: Fault(list, q) == []
+      invariant Holds(list, p, spans)
+    {
+      ghost var here := p;
+      if p == |list| || IsSeparator(list[p]) {
+        var span;
+        fault, span := CloseItem(list, p, r);
+        if fault != [] {
+          assert FirstFault(list, p) by { reveal FirstFault; }
+          return;
+        }
+        HoldsEnd(list, p, r.start, spans) by { reveal Read; }
+        spans := spans + [span];
+        r := Reading(p + 1, p + 1, false, 0, 0);
+        if p < |list| {
+          assert Read(list, p + 1, r) by {
+            reveal Read;
+            assert list[p + 1..p + 1] == [];
           }
         }
+      } else {
+        var next;
+        fault, next := ReadChar(list, p, r);
+        if fault != [] {
+          assert FirstFault(list, p) by { reveal FirstFault; }
+          return;
+        }
+        HoldsInside(list, p, spans);
+        r := next;
       }
-      PrefixStdinStep(raw, preStdin, i, old(io.trustedStreams()));
-      assert io.stdin() == PrefixStdinCore(raw, preStdin, i + 1, old(io.trustedStreams()));
-      i := i + 1;
+      p := p + 1;
     }
-
-    plannedOut := out;
-    assert plannedOut == out by { hide *; }
-    plannedErr := err;
-    assert plannedErr == err by { hide *; }
-    exit := if hadError then 1 else 0;
-    assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-      hide *;
-      reveal PreparedSummary();
-      assert preFs == old(io.fs());
-      assert preStdin == old(io.stdin());
-      assert exists witnessReads: seq<BenchWorld.IOResult<BenchWorld.Bytes>>,
-          outFragments: seq<BenchWorld.Bytes>,
-          errFragments: seq<BenchWorld.Bytes> ::
-          |witnessReads| == |raw.inputs| &&
-          InputTraceCore(
-            raw, old(io.fs()), old(io.stdin()), |raw.inputs|,
-            witnessReads, outFragments, errFragments,
-            old(io.trustedStreams())
-          ) &&
-          io.stdin() ==
-          PrefixStdinCore(raw, old(io.stdin()), |raw.inputs|, old(io.trustedStreams())) &&
-          plannedOut == JoinFragments(outFragments) &&
-          plannedErr == JoinFragments(errFragments) &&
-          exit ==
-          (if (exists j: nat | j < |raw.inputs| :: witnessReads[j].Err?)
-           then 1
-           else 0);
-    }
+    fault := [];
+    assert !Refused(list);
   }
 
-  twostate predicate CoreSummary(raw: CutSchema.CutCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+  // Whether a range holds `pos`, and whether a range holds it and the position before it.
+  method Look(spans: seq<Span>, pos: nat) returns (named: bool, continued: bool)
+    ensures named <==> exists span | span in spans :: span.first <= pos <= span.last
+    ensures continued <==> exists span | span in spans :: span.first < pos <= span.last
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      out, diagnostics) &&
-      Spec.Emission(raw, io, out, diagnostics, normalExit, exit)
+    named, continued := false, false;
+    for i := 0 to |spans|
+      invariant named <==> exists span | span in spans[..i] :: span.first <= pos <= span.last
+      invariant continued <==> exists span | span in spans[..i] :: span.first < pos <= span.last
+    {
+      assert spans[..i + 1] == spans[..i] + [spans[i]];
+      named := named || spans[i].first <= pos <= spans[i].last;
+      continued := continued || spans[i].first < pos <= spans[i].last;
+    }
+    assert spans[..|spans|] == spans;
   }
 
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                            io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+  // The output for one line without its terminator.
+  method CutLine(raw: CutCmdRaw, ghost list: string, spans: seq<Span>, delimiter: Bytes, line: Bytes)
+    returns (output: Bytes)
+    requires Holds(list, |list| + 1, spans)
+    requires raw.outputDelimiter.Some? ==> delimiter == DelimiterBytes(raw.outputDelimiter.value)
+    ensures output == Concat(Pieces(list, raw.complement, raw.outputDelimiter, line))
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    hide Holds, Named, BeginsRange;
+    ghost var pieces := Pieces(list, raw.complement, raw.outputDelimiter, line);
+    output := [];
+    var any := false;
+    var before := false;
+    for i := 0 to |line|
+      invariant any <==> exists pos | 1 <= pos <= i :: Selected(list, raw.complement, pos)
+      invariant i > 0 ==> before == Named(list, i)
+      invariant output == Concat(pieces[..i])
+    {
+      var named, continued := Look(spans, i + 1);
+      SpansName(list, spans, i + 1);
+      assert named == Named(list, i + 1) by { reveal Named; }
+      var piece: Bytes := [];
+      if named != raw.complement {
+        var begins := if raw.complement then before else !continued;
+        assert any ==> begins == BeginsRange(list, raw.complement, i + 1) by { reveal BeginsRange; }
+        if raw.outputDelimiter.Some? && any && begins {
+          piece := delimiter + [line[i]];
+        } else {
+          piece := [line[i]];
+        }
+        output := output + piece;
+        any := true;
+      }
+      assert piece == pieces[i];
+      assert pieces[..i + 1] == pieces[..i] + [piece];
+      ConcatSnoc(pieces[..i], piece);
+      before := named;
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
-    if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    assert pieces[..|line|] == pieces;
   }
 
-  method RunCore(raw: CutSchema.CutCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+  // Cuts the data at the line terminator.
+  method SplitLines(data: Bytes, end: RawByte) returns (lines: seq<Bytes>)
+    ensures LinesOf(data, end, lines)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    if Spec.Emits(raw) {
-      exit := Flush(io, out, diagnostics, normalExit);
+    lines := [];
+    var start := 0;
+    for i := 0 to |data|
+      invariant 0 <= start <= i
+      invariant end !in data[start..i]
+      invariant start > 0 ==> data[start - 1] == end
+      invariant forall line | line in lines :: end !in line
+      invariant Concat(Terminated(lines, end)) == data[..start]
+    {
+      assert data[start..i + 1] == data[start..i] + [data[i]];
+      if data[i] == end {
+        var line := data[start..i];
+        assert Terminated(lines + [line], end) == Terminated(lines, end) + [line + [end]];
+        ConcatSnoc(Terminated(lines, end), line + [end]);
+        assert data[..i + 1] == data[..start] + (line + [end]);
+        lines := lines + [line];
+        start := i + 1;
+        assert data[start..i + 1] == [];
+      }
+    }
+    if start < |data| {
+      var line := data[start..];
+      assert line == data[start..|data|];
+      assert data[|data| - 1] == data[start..|data|][|data| - 1 - start];
+      assert Terminated(lines + [line], end) == Terminated(lines, end) + [line + [end]];
+      ConcatSnoc(Terminated(lines, end), line + [end]);
+      assert data + [end] == data[..start] + (line + [end]);
+      lines := lines + [line];
     } else {
-      exit := normalExit;
+      assert data[..start] == data;
     }
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    assert Spec.Emission(raw, io, out, diagnostics, normalExit, exit);
+  }
+
+  // The output for the data of one input.
+  method CutData(raw: CutCmdRaw, ghost list: string, spans: seq<Span>, delimiter: Bytes, data: Bytes)
+    returns (output: Bytes)
+    requires Holds(list, |list| + 1, spans)
+    requires raw.outputDelimiter.Some? ==> delimiter == DelimiterBytes(raw.outputDelimiter.value)
+    ensures CutOutput(raw, list, data, output)
+  {
+    hide Holds, Pieces;
+    var end: RawByte := if raw.zero then '\0' else '\n';
+    var lines := SplitLines(data, end);
+    ghost var cut := Terminated(LineOutputs(raw, list, lines), end);
+    output := [];
+    for i := 0 to |lines|
+      invariant output == Concat(cut[..i])
+    {
+      var line := CutLine(raw, list, spans, delimiter, lines[i]);
+      assert cut[i] == line + [end];
+      assert cut[..i + 1] == cut[..i] + [cut[i]];
+      ConcatSnoc(cut[..i], cut[i]);
+      output := output + (line + [end]);
+    }
+    assert cut[..|lines|] == cut;
+  }
+
+  method ReadInput(input: Input, io: BenchIO.IO) returns (result: IOResult<Bytes>)
+    modifies io.stdinRegion
+    ensures InputRead(input, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), result)
+  {
+    match input {
+      case Stdin => result := io.ReadStdin();
+      case File(path) => result := io.ReadFile(path);
+    }
+  }
+
+  method ReadAll(inputs: seq<Input>, io: BenchIO.IO) returns (results: seq<IOResult<Bytes>>)
+    modifies io.stdinRegion
+    ensures InputsRead(inputs, io.fs(), io.trustedStreams(), old(io.stdin()), io.stdin(), results)
+  {
+    results := [];
+    ghost var states := [io.stdin()];
+    for i := 0 to |inputs|
+      invariant |results| == i && |states| == i + 1
+      invariant states[0] == old(io.stdin()) && states[i] == io.stdin()
+      invariant forall j: nat | j < i ::
+          InputRead(inputs[j], io.fs(), io.trustedStreams(), states[j], states[j + 1], results[j])
+    {
+      var result := ReadInput(inputs[i], io);
+      results := results + [result];
+      states := states + [io.stdin()];
+    }
+  }
+
+  method Closing(inputs: seq<Input>, stdinFile: IOResult<StandardFile>, io: BenchIO.IO) returns (closing: Bytes)
+    ensures closing == ClosingText(inputs, stdinFile)
+  {
+    closing := [];
+    if Stdin in inputs && Closed(stdinFile) {
+      var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+      closing := ErrorMessage(Stdin, reason);
+    }
+  }
+
+  method Render(
+    raw: CutCmdRaw, ghost list: string, spans: seq<Span>, inputs: seq<Input>, results: seq<IOResult<Bytes>>,
+    closing: Bytes, io: BenchIO.IO
+  ) returns (report: Report)
+    requires Holds(list, |list| + 1, spans) && |inputs| == |results|
+    ensures RunReport(raw, list, inputs, results, closing, report)
+  {
+    hide Holds, CutOutput;
+    var delimiter: Bytes := [];
+    if raw.outputDelimiter.Some? {
+      delimiter := DelimiterBytes(raw.outputDelimiter.value);
+    }
+    var parts: seq<Part> := [];
+    var failed := false;
+    for i := 0 to |inputs|
+      invariant |parts| == 2 * i
+      invariant forall j: nat | j < i ::
+          parts[2 * j].Out? && CutOutput(raw, list, C.ReadResultData(results[j]), parts[2 * j].text) &&
+          parts[2 * j + 1] == Diag(Diagnostic(inputs[j], results[j]))
+      invariant failed <==> exists j | 0 <= j < i :: results[j].Err?
+    {
+      var output := CutData(raw, list, spans, delimiter, C.ReadResultData(results[i]));
+      var message: Bytes := [];
+      if results[i].Err? {
+        failed := true;
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(results[i].e));
+        message := ErrorMessage(inputs[i], reason);
+      }
+      parts := parts + [Out(output), Diag(message)];
+    }
+    var exit := if closing != [] || failed then 1 else 0;
+    report := Report(parts + [Diag(closing)], exit);
+  }
+
+  method Run(raw: CutCmdRaw, list: string, spans: seq<Span>, io: BenchIO.IO) returns (report: Report)
+    requires Holds(list, |list| + 1, spans)
+    modifies io.stdinRegion
+    ensures var inputs := InputsOf(raw.operands);
+            var stdinFile := C.ObservedStandardFileResultFields(
+                               old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+            exists results: seq<IOResult<Bytes>> ::
+              InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), results) &&
+              RunReport(raw, list, inputs, results, ClosingText(inputs, stdinFile), report)
+  {
+    hide Holds, RunReport, InputsRead;
+    var stdinFile := io.GetStandardFile(StandardInput);
+    var inputs := InputsOf(raw.operands);
+    var results := ReadAll(inputs, io);
+    var closing := Closing(inputs, stdinFile, io);
+    report := Render(raw, list, spans, inputs, results, closing, io);
+  }
+
+  method Prepare(raw: CutCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide Refused, FirstFault, Fault, RunReport, InputsRead, HelpText, VersionText;
+    if |raw.lists| > 1 {
+      return Rejected(UsageText("only one list may be specified"), 1);
+    }
+    if raw.mode.ModeHelp? {
+      return Printed(HelpText(), 0);
+    }
+    if raw.mode.ModeVersion? {
+      return Printed(VersionText(), 0);
+    }
+    if raw.lists == [] {
+      return Rejected(UsageText("you must specify a list of bytes, characters, or fields"), 1);
+    }
+    var fault, spans := ParseList(raw.lists[0]);
+    if fault != [] {
+      assert Refused(raw.lists[0]) by {
+        reveal Refused, FirstFault;
+      }
+      return Rejected(fault, 1);
+    }
+    report := Run(raw, raw.lists[0], spans, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
+    }
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
+  }
+
+  method RunCore(raw: CutCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+  {
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }
