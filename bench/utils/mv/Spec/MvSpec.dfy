@@ -542,9 +542,17 @@ module MvSpec {
     else
       var remember := status.isDir || status.linkCount > 1;
       if tried == Errno.EEXIST then
-        exists err: int ::
-          Renamed(context, before, source, Reached(destination), after, err) &&
-          outcome == Concluded(settings, source, destination, name, backup, file, remember, err)
+        exists renamed: FileSystem, err: int ::
+          Renamed(context, before, source, Reached(destination), renamed, err) &&
+          if err == Errno.EXDEV && !settings.noCopy then
+            // GNU would copy now. mv refuses, and the destination that was moved aside comes back.
+            exists undone: seq<Part> ::
+              Restored(context, settings, renamed, backup, destination, after, undone) &&
+              outcome ==
+              Outcome([Diag(Unsupported(source, Shown(settings, destination)))] + undone, true, true, [], [])
+          else
+            after == renamed &&
+            outcome == Concluded(settings, source, destination, name, backup, file, remember, err)
       else
         after == before &&
         outcome == Concluded(settings, source, destination, name, backup, file, remember, tried)

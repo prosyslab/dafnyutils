@@ -185,8 +185,9 @@ Not implemented. These options are reported as not supported:
 Other differences from GNU:
 
 - Moves between file systems. GNU copies; `mv` reports `moving 'S' to 'D' between file systems is not supported
-  by this benchmark`, changes nothing for that source, not even a backup, and stops. With `--no-copy` it reports
-  the failed rename as GNU does.
+  by this benchmark`, moves nothing for that source and stops. It asks before it makes a backup; where only the
+  move after the backup reports another file system, as it can inside an overlay file system, the backup is
+  renamed back first. With `--no-copy` it reports the failed rename as GNU does.
 - A terminal on standard input. `mv` behaves as if standard input were not a terminal; the model has no
   `isatty`. On a terminal, GNU asks before it replaces a destination that is not writable.
 - A directory with a name that is not valid UTF-8. The model has no string for it, so a numbered or `existing`

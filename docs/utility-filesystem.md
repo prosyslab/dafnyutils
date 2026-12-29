@@ -211,7 +211,8 @@ rename: it looks at both names, and for an existing destination `Replace` decide
 (`Judge`), whether `-n` or `-u` leaves it, and whether `-b` moves it aside (`BackUp`, `MoveAside`; a numbered backup
 lists the directory). `Place` renames the source, or links the destination to where an earlier hard link of it went
 (`HardLink`, which replaces through a temporary name). Before a backup, `Crosses` asks with a rename that cannot
-succeed whether the source is on another file system, so that nothing changes in that unsupported case.
+succeed whether the source is on another file system, so that nothing changes in that unsupported case; where only
+the rename after the backup finds two file systems, `Restore` brings the backup back.
 
 ### Proof idea
 

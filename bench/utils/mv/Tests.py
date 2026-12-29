@@ -1406,8 +1406,10 @@ def test_long_backup_name_matches_coreutils(length: int) -> None:
     )
 
 
-def run_across_devices(command: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
-    """Run `command` with every rename failing as between two file systems."""
+def run_across_devices(
+    command: list[str], cwd: Path, when: int | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run `command` with each rename, or only the `when`th one, failing as across file systems."""
     strace = shutil.which("strace")
     if strace is None:
         pytest.skip("strace is needed to inject EXDEV")
@@ -1421,7 +1423,8 @@ def run_across_devices(command: list[str], cwd: Path) -> subprocess.CompletedPro
             "-e",
             "trace=rename,renameat,renameat2",
             "-e",
-            "inject=rename,renameat,renameat2:error=EXDEV",
+            "inject=rename,renameat,renameat2:error=EXDEV"
+            + ("" if when is None else f":when={when}"),
             *command,
         ],
         cwd=cwd,
@@ -1478,6 +1481,43 @@ def test_no_copy_between_file_systems_matches_coreutils(args: list[str]) -> None
         assert bench.stdout == ref.stdout
         assert bench.stderr.split(b": ", 1)[1] == ref.stderr.split(b": ", 1)[1]
         assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
+
+
+# The rename after a backup can still report another file system, as inside an overlay. The backup
+# then comes back.
+@pytest.mark.parametrize(
+    ("args", "target", "stdout"),
+    [
+        (["-b", "a", "b"], "b", b""),
+        (["-bv", "a", "b"], "b", b"'b~' -> 'b' (unbackup)\n"),
+        (["--backup=numbered", "-v", "a", "b"], "b", b"'b.~1~' -> 'b' (unbackup)\n"),
+        (["-T", "-bv", "e", "d"], "d", b"'d~' -> 'd' (unbackup)\n"),
+        (["-bv", "a", "c", "d"], "d/a", b"'d/a~' -> 'd/a' (unbackup)\n"),
+    ],
+)
+def test_other_file_system_after_a_backup_restores_it(
+    args: list[str], target: str, stdout: bytes
+) -> None:
+    # upstream: none - the benchmark does not copy between file systems
+    source = args[-3] if target == "d/a" else args[-2]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_tree(cwd, ["a", "b", "c", "d/", "d/a", "e/"])
+        if target == "d":
+            (cwd / "d" / "a").unlink()
+        before = snapshot(cwd)
+        # The first rename asks whether the files are on one file system, the second moves the
+        # destination aside and the third moves the source.
+        completed = run_across_devices(["dotnet", str(BENCH_MV_DLL), *args], cwd, when=3)
+        assert (
+            completed.stderr
+            == (
+                f"mv: moving '{source}' to '{target}' between file systems is not supported by "
+                "this benchmark\n"
+            ).encode()
+        )
+        assert (completed.returncode, completed.stdout) == (1, stdout)
+        assert snapshot(cwd) == before
 
 
 # Each source goes into the named directory, also after an earlier one replaced a link on the way.

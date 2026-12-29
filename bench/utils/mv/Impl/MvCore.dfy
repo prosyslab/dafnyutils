@@ -470,8 +470,15 @@ module MvCore {
     if tried == Errno.EEXIST {
       ghost var before := io.fs();
       var err := Rename(source, Reached(destination), io, context);
-      outcome := Conclude(settings, source, destination, name, backup, file, remember, err, io);
-      assert Renamed(context, before, source, Reached(destination), io.fs(), err);
+      ghost var renamed := io.fs();
+      assert Renamed(context, before, source, Reached(destination), renamed, err);
+      if err == Errno.EXDEV && !settings.noCopy {
+        var undone := Restore(settings, backup, destination, io, context);
+        outcome := Outcome(
+          [Diag(Unsupported(source, Shown(settings, destination)))] + undone, true, true, [], []);
+      } else {
+        outcome := Conclude(settings, source, destination, name, backup, file, remember, err, io);
+      }
     } else {
       outcome := Conclude(settings, source, destination, name, backup, file, remember, tried, io);
     }
