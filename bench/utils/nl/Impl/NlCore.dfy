@@ -5,10 +5,7 @@ module NlCore {
   import BenchIO
   import C = IOContract
   import CliText
-  import Decimal
   import Errnos
-  import Result = Results
-  import Utf8 = Utf8Semantics
   import opened BenchWorld
   import opened NlProof
   import opened NlSchema

@@ -5,7 +5,6 @@ module PasteCore {
   import BenchIO
   import C = IOContract
   import Errnos
-  import Result = Results
   import opened BenchWorld
   import opened PasteProof
   import opened PasteSchema

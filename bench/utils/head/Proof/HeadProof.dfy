@@ -2,7 +2,6 @@ include "../Spec/HeadSpec.dfy"
 
 module HeadProof {
   import BenchIO
-  import opened BenchWorld
   import opened Emission
   import opened Sequences
   import opened HeadSchema

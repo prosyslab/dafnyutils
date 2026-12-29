@@ -4,7 +4,6 @@ module RealpathPathProof {
   import Spec = RealpathSpec
   import S = RealpathSchema
   import BW = BenchWorld
-  import R = Results
 
   lemma Directory(fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int,
                   existence: S.Existence, directory: string, suffix: string)

@@ -6,7 +6,6 @@ module RealpathCore {
   import BW = BenchWorld
   import C = IOContract
   import E = Errnos
-  import R = Results
   import S = RealpathSchema
   import Spec = RealpathSpec
   import Utf8 = Utf8Semantics

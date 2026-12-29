@@ -2,7 +2,6 @@ include "Algorithm100.dfy"
 
 module Algorithm100Cli {
   import BenchIO
-  import BenchWorld
   import BenchItem
   import Algorithm100
   import Spec = Algorithm100Spec

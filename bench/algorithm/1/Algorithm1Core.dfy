@@ -3,7 +3,6 @@ include "Algorithm1Schema.dfy"
 include "../../core/IO.dfy"
 module Algorithm1Core {
   import BenchIO
-  import BenchWorld
   import Schema = Algorithm1Schema
   import CliSpec = Algorithm1Spec
   import AlgorithmIO

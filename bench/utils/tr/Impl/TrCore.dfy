@@ -6,7 +6,6 @@ module TrCore {
   import Utf8 = Utf8Semantics
   import opened BenchWorld
   import opened Emission
-  import opened Sequences
   import opened TrSchema
   import opened TrSpec
   import opened TrProof

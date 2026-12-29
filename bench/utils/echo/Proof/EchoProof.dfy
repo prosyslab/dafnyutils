@@ -2,7 +2,6 @@ include "../Spec/EchoSpec.dfy"
 
 module EchoProof {
   import BenchIO
-  import Sequences
   import opened Emission
   import opened EchoSchema
   import opened EchoSpec

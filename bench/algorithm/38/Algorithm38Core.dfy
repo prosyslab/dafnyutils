@@ -4,7 +4,6 @@ include "Algorithm38Spec.dfy"
 
 module Algorithm38Core {
   import BenchIO
-  import BenchWorld
   import Schema = Algorithm38Schema
   import CliSpec = Algorithm38Spec
   import AlgorithmIO

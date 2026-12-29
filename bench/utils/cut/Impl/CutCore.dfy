@@ -8,7 +8,6 @@ module CutCore {
   import StringEscaping
   import Utf8 = Utf8Semantics
   import opened BenchWorld
-  import opened CliTypes
   import opened CutSchema
   import opened CutSpec
   import opened CutProof

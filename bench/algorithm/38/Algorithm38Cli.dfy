@@ -2,7 +2,6 @@ include "Algorithm38.dfy"
 
 module Algorithm38Cli {
   import BenchIO
-  import BenchWorld
   import BenchItem
   import Algorithm38
   import Spec = Algorithm38Spec

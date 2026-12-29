@@ -3,7 +3,6 @@ include "Algorithm63Core.dfy"
 
 module Algorithm63Proof {
   import BenchIO
-  import AlgorithmIO
   import Schema = Algorithm63Schema
   import CliSpec = Algorithm63Spec
   import CliCore = Algorithm63Core

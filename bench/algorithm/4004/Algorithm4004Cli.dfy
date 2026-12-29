@@ -2,7 +2,6 @@ include "Algorithm4004.dfy"
 
 module Algorithm4004Cli {
   import BenchIO
-  import BenchWorld
   import BenchItem
   import Algorithm4004
   import Spec = Algorithm4004Spec

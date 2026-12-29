@@ -6,8 +6,6 @@ module RmdirCore {
   import C = IOContract
   import Errno = Errnos
   import PathNames
-  import Sequences
-  import Utf8 = Utf8Semantics
   import Proof = RmdirProof
   import opened BenchWorld
   import opened Emission

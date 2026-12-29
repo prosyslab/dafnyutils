@@ -4,7 +4,6 @@ include "Algorithm20Spec.dfy"
 
 module Algorithm20Core {
   import BenchIO
-  import BenchWorld
   import Schema = Algorithm20Schema
   import CliSpec = Algorithm20Spec
   import AlgorithmIO

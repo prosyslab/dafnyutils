@@ -11,7 +11,6 @@ module TruncateSpec {
   import Errnos
   import Utf8 = Utf8Semantics
   import opened BenchWorld
-  import opened CliTypes
   import opened Emission
   import opened TruncateSchema
 

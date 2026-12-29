@@ -3,7 +3,6 @@ include "../Spec/RmSpec.dfy"
 module RmProof {
   import BenchIO
   import C = IOContract
-  import Sequences
   import opened BenchWorld
   import opened Emission
   import opened RmSchema

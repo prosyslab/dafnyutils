@@ -2,7 +2,6 @@ include "../Spec/LinkSpec.dfy"
 
 module LinkCore {
   import BenchIO
-  import BenchWorld
   import C = IOContract
   import Utf8 = Utf8Semantics
   import opened Emission

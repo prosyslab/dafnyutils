@@ -226,7 +226,6 @@ module CliModel {
 }
 
 module BenchItem {
-  import opened BenchWorld
   import BenchIO
   import opened CliTypes
   import CliModel
@@ -236,7 +235,7 @@ module BenchItem {
 
   // CLI protocol code is fixed scaffolding. Its codec is not a public helper.
   export
-    provides BenchWorld, BenchIO, CliTypes
+    provides BenchIO, CliTypes
     reveals BenchmarkItemTwostate
     provides BenchmarkItemTwostate.Name, BenchmarkItemTwostate.Schema
     provides BenchmarkItemTwostate.ParseConfig, BenchmarkItemTwostate.Decode

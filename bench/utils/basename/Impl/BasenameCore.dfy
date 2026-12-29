@@ -7,7 +7,6 @@ module BasenameCore {
   import Utf8 = Utf8Semantics
   import opened BasenameSchema
   import opened BasenameSpec
-  import opened BenchWorld
   import opened Emission
 
   method LastComponent(path: string) returns (base: string)

@@ -2,8 +2,6 @@ include "../Spec/TeeSpec.dfy"
 
 module TeeProof {
   import opened BenchWorld
-  import opened Emission
-  import opened Sequences
   import opened TeeSpec
 
   lemma OutputErrorsNext(outputs: seq<Path>, results: seq<IOResult<WriteReceipt>>, i: nat, phase: Phase)

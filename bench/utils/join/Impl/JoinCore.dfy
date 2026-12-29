@@ -16,7 +16,6 @@ module JoinCore {
   import opened JoinArgsSpec
   import opened JoinDataSpec
   import opened JoinSpec
-  import opened Sequences
   import opened JoinArgsCore
   import opened JoinDataCore
   import opened JoinPlanCore

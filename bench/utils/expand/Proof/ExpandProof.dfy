@@ -4,7 +4,6 @@ module ExpandProof {
   import BenchIO
   import opened BenchWorld
   import opened Emission
-  import opened Sequences
   import opened ExpandSchema
   import opened ExpandSpec
 

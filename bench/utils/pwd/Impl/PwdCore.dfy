@@ -9,7 +9,6 @@ module PwdCore {
   import RecoveryCore = PwdRecoveryCore
   import LogicalCore = PwdLogicalCore
   import opened PwdDirectorySpec
-  import opened BenchWorld
   import opened Emission
   import opened PwdSchema
   import opened PwdSpec

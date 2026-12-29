@@ -2,7 +2,6 @@ include "../Spec/TailSpec.dfy"
 
 module TailProof {
   import BenchIO
-  import opened BenchWorld
   import opened Emission
   import opened Sequences
   import opened TailSchema

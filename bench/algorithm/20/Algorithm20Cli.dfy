@@ -2,7 +2,6 @@ include "Algorithm20.dfy"
 
 module Algorithm20Cli {
   import BenchIO
-  import BenchWorld
   import BenchItem
   import Algorithm20
   import Spec = Algorithm20Spec
