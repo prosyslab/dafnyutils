@@ -252,10 +252,11 @@ Not implemented:
   behaves as GNU does without it.
 - A large output that cannot be written: GNU tail then says `tail: error writing 'standard output': REASON` at
   once and stops; tail reads all operands and says `tail: write error` at the end.
-- A directory on another file system than ext4 and overlayfs: there GNU may continue after `tail -c 1 DIR FILE`,
-  and tail ends the run.
-- `-c +NUM` with `NUM` from 9223372036854767617 to 9223372036854775806 on a directory: GNU says
-  `error reading 'DIR': Invalid argument`, tail `Is a directory`.
+- A directory whose end GNU cannot seek to, such as one of tmpfs or one that comes from an image layer of overlayfs,
+  as `/etc` and `/usr` in a container: GNU continues after `tail -c 1 DIR FILE`, and tail ends the run. At a
+  directory of ext4, `/proc` or `/sys`, and at one that was made on overlayfs, GNU ends the run, as tail does.
+- `-c +NUM` with `NUM` from 9223372036854767617 to 9223372036854775806 on a directory of ext4, overlayfs or tmpfs:
+  GNU says `error reading 'DIR': Invalid argument`, tail `Is a directory`.
 - `-c NUM` from the end on an input that opens but cannot be read: GNU ends the run if it is a file of more than
   one block or a device that it can seek in, as for a standard input that is open only for writing on such a file or
   on `/dev/null`; tail reports the failed read and goes on.

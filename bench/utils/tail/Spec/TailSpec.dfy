@@ -341,8 +341,8 @@ module TailSpec {
   }
 
   // GNU ends the run at a read that fails while it copies the rest of an input. That is so when it counts bytes from
-  // the start; at a directory, on ext4 and overlayfs, when it counts bytes from the end; and with lines from the
-  // start once the lines to leave out are read. tail.md names the inputs for which GNU does otherwise.
+  // the start; when it counts bytes from the end, at a directory whose end it can seek to, as one of ext4; and with
+  // lines from the start once the lines to leave out are read. tail.md names the inputs for which GNU does otherwise.
   predicate EndsRun(selection: Selection, delimiter: RawByte, outcome: Outcome)
   {
     ReadBroke(outcome) &&
