@@ -289,7 +289,8 @@ the elements done so far.
 [`Prepare`](../bench/utils/tail/Impl/TailCore.dfy) reads the old first argument and the counts with loops.
 `ReadInputs` reads the operands up to the first one that ends the run, and `Render` makes two writes for each:
 its header with the selected data, and its diagnostic. GNU ends the run at a failed read while it copies the
-rest of an input, so a directory ends it when GNU counts bytes. A count that can print nothing opens no file.
+rest of an input, so counting bytes from the start ends it at any failed read, and from the end at a directory.
+A count that can print nothing opens no file.
 `Select` takes a byte range, or cuts the data after the end of a record that `RecordEnds` found in one pass.
 
 ### Proof idea

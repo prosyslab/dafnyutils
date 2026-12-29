@@ -254,3 +254,11 @@ Not implemented:
   once and stops; tail reads all operands and says `tail: write error` at the end.
 - A directory on another file system than ext4 and overlayfs: there GNU may continue after `tail -c 1 DIR FILE`,
   and tail ends the run.
+- `-c NUM` from the end on an input that opens but cannot be read: GNU ends the run if it is a file of more than
+  one block or a device that it can seek in, as for a standard input that is open only for writing on such a file or
+  on `/dev/null`; tail reports the failed read and goes on.
+- `-c +NUM` with `NUM` above 1 on an input that cannot seek and cannot be read, such as the write end of a pipe as
+  standard input: GNU goes on; tail ends the run.
+- `-n NUM` from the end on a regular file that cannot be read and whose end GNU finds at offset 0, such as
+  `/proc/self/attr/exec` or an empty standard input that is open only for writing: GNU does not read it and reports
+  nothing; tail reports the failed read.

@@ -878,6 +878,33 @@ def test_closed_standard_input_matches_coreutils(tmp_path: Path, args: list[str]
     )
 
 
+# Runs both programs with `path`, opened with `flags`, as standard input.
+def assert_stdin_path_parity(args: list[str], cwd: Path, path: Path, flags: int) -> None:
+    options: dict = {
+        "cwd": cwd,
+        "env": parity_env(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    results = []
+    # Each program gets its own descriptor: GNU moves the offset of a directory that it reads.
+    for candidate in (False, True):
+        descriptor = os.open(path, flags)
+        try:
+            if candidate:
+                done = run_candidate(BENCH_TAIL_DLL, args, stdin=descriptor, **options)
+            else:
+                done = subprocess.run(
+                    ["tail", *args], executable=str(COREUTILS_TAIL), stdin=descriptor, **options
+                )
+        finally:
+            os.close(descriptor)
+        results.append((done.stdout, done.stderr, done.returncode))
+    assert results[1] == results[0]
+
+
 # Standard input that is a directory fails at the read, which can end the run.
 @pytest.mark.parametrize(
     "args",
@@ -892,29 +919,25 @@ def test_closed_standard_input_matches_coreutils(tmp_path: Path, args: list[str]
 def test_directory_standard_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
     # upstream: coreutils/tests/misc/read-errors.sh
     write_selection_fixture(tmp_path)
-    options: dict = {
-        "cwd": tmp_path,
-        "env": parity_env(),
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "check": False,
-        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
-    }
-    results = []
-    # Each program gets its own descriptor: GNU moves the offset of a directory that it reads.
-    for candidate in (False, True):
-        descriptor = os.open(tmp_path / "d", os.O_RDONLY)
-        try:
-            if candidate:
-                done = run_candidate(BENCH_TAIL_DLL, args, stdin=descriptor, **options)
-            else:
-                done = subprocess.run(
-                    ["tail", *args], executable=str(COREUTILS_TAIL), stdin=descriptor, **options
-                )
-        finally:
-            os.close(descriptor)
-        results.append((done.stdout, done.stderr, done.returncode))
-    assert results[1] == results[0]
+    assert_stdin_path_parity(args, tmp_path, tmp_path / "d", os.O_RDONLY)
+
+
+# An input that opens but cannot be read ends the run only where GNU copies the rest of the input.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-c", "1", "-", "a"],
+        ["-c", "+1", "-", "a"],
+        ["-n", "1", "-", "a"],
+        ["-c", "1", "/proc/self/mem", "a"],
+        ["-c", "+1", "/proc/self/mem", "a"],
+        ["-n", "1", "/proc/self/mem", "a"],
+    ],
+)
+def test_unreadable_input_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    write_selection_fixture(tmp_path)
+    assert_stdin_path_parity(args, tmp_path, tmp_path / "b", os.O_WRONLY | os.O_APPEND)
 
 
 # A rejected write is reported at the end of the run, without its reason if a read failed before it.

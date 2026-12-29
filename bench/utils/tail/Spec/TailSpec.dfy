@@ -340,14 +340,16 @@ module TailSpec {
     outcome.Taken? && outcome.result.Err? && C.ReadResultStage(outcome.result) !in {OpenFailed, CloseFailed}
   }
 
-  // GNU ends the run at a read that fails while it copies the rest of an input: always when it counts bytes, and
-  // with lines from the start once the lines to leave out are read. It does so for a directory on ext4 and
-  // overlayfs.
+  // GNU ends the run at a read that fails while it copies the rest of an input. That is so when it counts bytes from
+  // the start; at a directory, on ext4 and overlayfs, when it counts bytes from the end; and with lines from the
+  // start once the lines to leave out are read. tail.md names the inputs for which GNU does otherwise.
   predicate EndsRun(selection: Selection, delimiter: RawByte, outcome: Outcome)
   {
     ReadBroke(outcome) &&
-    (selection.unit.CountBytes? ||
-     (selection.fromStart && multiset(C.ReadResultData(outcome.result))[delimiter] >= selection.count))
+    if selection.unit.CountBytes? then
+      selection.fromStart || C.IOErrorErrno(outcome.result.e) == Errnos.EISDIR
+    else
+      selection.fromStart && multiset(C.ReadResultData(outcome.result))[delimiter] >= selection.count
   }
 
   // The data from which the printed part is selected. After a failed read GNU prints nothing from the end.
