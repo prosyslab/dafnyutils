@@ -62,7 +62,12 @@ Exit status:
 
 ## Benchmark scope
 
+Implemented: `-p`, `-P`, `--portability`, `--help`, `--version`, and without `-p` the check of
+each name through `lstat`.
+
 Not implemented:
 
-- Default mode and `-P` alone: require host `pathconf` limits, which `IO.dfy`
-  does not expose (`src/pathchk.c`).
+- Without `-p`, a missing name of 256 bytes or more, or with a component longer than 14 bytes:
+  GNU asks `pathconf` for the limits of the file system (`src/pathchk.c`, `validate_file_name`),
+  which `IO.dfy` does not expose. Each such name is reported as not supported and makes the
+  status 1. The names after it are still checked.

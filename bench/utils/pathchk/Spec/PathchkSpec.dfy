@@ -1,325 +1,224 @@
-include "../Spec/PathchkSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
+include "PathchkSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
 include "../../../core/StringEscaping.dfy"
 
 module PathchkSpec {
   import BenchIO
-  import BenchWorld
-  import CliTypes
-  import Schema = PathchkSchema
-  import Utf8 = Utf8Semantics
+  import C = IOContract
+  import Errno = Errnos
+  import CliText
+  import Decimal
   import Quote = StringEscaping
-  import StreamContract = IOContract
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened PathchkSchema
 
-  const PathByteLimit: nat := 255
-  const ComponentByteLimit: nat := 14
+  // The smallest limits that POSIX allows a system to have, _POSIX_PATH_MAX and _POSIX_NAME_MAX. -p holds a
+  // name to them. Without -p, GNU asks pathconf for the real limits only when a missing name reaches one.
+  const PathMinimum: nat := 256
+  const NameMinimum: nat := 14
 
-  ghost predicate DecimalTextWitness(n: nat, text: BenchWorld.Bytes, values: seq<nat>)
+  function HelpText(): Bytes
   {
-    |text| > 0 &&
-    (|text| == 1 || text[0] != '0') &&
-    |values| == |text| + 1 && values[0] == 0 && values[|text|] == n &&
-    forall i: nat | i < |text| ::
-      '0' <= text[i] <= '9' &&
-      values[i + 1] == values[i] * 10 + (text[i] as int - '0' as int)
+    "Usage: pathchk [OPTION]... NAME...\n"
+    + "Diagnose invalid or non-portable file names.\n"
+    + "\n"
+    + "  -p     check for most POSIX systems\n"
+    + "  -P     check for empty names and leading \"-\"\n"
+    + "      --portability\n"
+    + "         check for all POSIX systems (equivalent to -p -P)\n"
+    + "      --help\n"
+    + "         display this help and exit\n"
+    + "      --version\n"
+    + "         output version information and exit\n"
+    + "\n"
+    + "Report bugs to: bug-coreutils@gnu.org\n"
+    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
+    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+    + "Report any translation bugs to <https://translationproject.org/team/>\n"
+    + "Full documentation <https://www.gnu.org/software/coreutils/pathchk>\n"
+    + "or available locally via: info '(coreutils) pathchk invocation'\n"
   }
 
-  ghost predicate DecimalText(n: nat, text: BenchWorld.Bytes)
+  function VersionText(): Bytes
   {
-    exists values: seq<nat> :: DecimalTextWitness(n, text, values)
+    "pathchk (GNU coreutils) 9.10.13-2cf49\n"
+    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
+    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+    + "This is free software: you are free to change and redistribute it.\n"
+    + "There is NO WARRANTY, to the extent permitted by law.\n"
+    + "\n"
+    + "Written by Paul Eggert, David MacKenzie, and Jim Meyering.\n"
   }
 
-  function HelpTextSpec(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("pathchk: write error", 1, AtExit)
+
+  function MissingOperandText(): Bytes
   {
-    "Usage: pathchk [OPTION]... NAME...\n" +
-    "Diagnose invalid or non-portable file names.\n\n" +
-    "  -p     check for most POSIX systems\n" +
-    "  -P     check for empty names and leading \"-\"\n" +
-    "      --portability\n" +
-    "         check for all POSIX systems (equivalent to -p -P)\n" +
-    "      --help\n         display this help and exit\n" +
-    "      --version\n         output version information and exit\n\n" +
-    "Report bugs to: bug-coreutils@gnu.org\n" +
-    "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n" +
-    "General help using GNU software: <https://www.gnu.org/gethelp/>\n" +
-    "Report any translation bugs to <https://translationproject.org/team/>\n" +
-    "Full documentation <https://www.gnu.org/software/coreutils/pathchk>\n" +
-    "or available locally via: info '(coreutils) pathchk invocation'\n"
+    "pathchk: missing operand\n" + CliText.TryHelpText("pathchk")
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  // Most diagnostics write the name as quoteaf does.
+  function Quoted(path: string): Bytes
   {
-    "pathchk (GNU coreutils) 9.10.13-2cf49\n" +
-    "Copyright (C) 2026 Free Software Foundation, Inc.\n" +
-    "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n" +
-    "This is free software: you are free to change and redistribute it.\n" +
-    "There is NO WARRANTY, to the extent permitted by law.\n\n" +
-    "Written by Paul Eggert, David MacKenzie, and Jim Meyering.\n"
+    Quote.SpecQuoteAfBytes(Utf8.Encode(path))
   }
 
-  function ShortOptionError(err: CliTypes.ParseError): bool
+  function LeadingHyphenText(quoted: Bytes): Bytes
   {
-    err.kind == CliTypes.UnknownOption && |err.rawToken| > 1 && err.rawToken[0] == '-' &&
-    !(|err.rawToken| > 2 && err.rawToken[..2] == "--")
+    "pathchk: leading '-' in a component of file name " + quoted + "\n"
   }
 
-  ghost predicate ShortOptionPosition(token: string, index: nat)
+  function EmptyNameText(): Bytes
   {
-    1 <= index < |token| &&
-    (forall i: nat | 1 <= i < index :: token[i] in "pP") &&
-    (token[index] !in "pP" || index + 1 == |token|)
+    "pathchk: empty file name\n"
   }
 
-  function UnknownShortText(byte: BenchWorld.RawByte): BenchWorld.Bytes
+  function NonPortableText(byte: RawByte, quoted: Bytes): Bytes
   {
-    "pathchk: invalid option -- '" + [byte] + "'\n" + TryHelpText()
+    "pathchk: non-portable character " + Quote.SpecLocaleQuoteBytes([byte]) + " in file name " + quoted + "\n"
   }
 
-  function LongOptionName(token: string): string
+  // `subject` names what is too long: a file name or one of its components.
+  function LengthText(limit: nat, length: nat, subject: Bytes): Bytes
   {
-    if |token| > 2 && token[..2] == "--" then
-      if token[2] == 'p' then "--portability"
-      else if token[2] == 'h' then "--help"
-      else if token[2] == 'v' then "--version"
-      else token
-    else token
+    "pathchk: limit " + Utf8.Encode(Decimal.NatText(limit)) + " exceeded by length " +
+    Utf8.Encode(Decimal.NatText(length)) + " of " + subject + "\n"
   }
 
-  ghost predicate ParseErrorText(err: CliTypes.ParseError, msg: BenchWorld.Bytes)
+  function PathSubject(quoted: Bytes): Bytes
   {
-    if ShortOptionError(err) then
-      exists index: nat :: ShortOptionPosition(err.rawToken, index) &&
-                           msg == UnknownShortText(Utf8.EncodeChar(err.rawToken[index])[0])
-    else msg == ParseErrorMessage(err, Utf8.Encode(err.rawToken))
+    "file name " + quoted
   }
 
-  function ParseErrorMessage(err: CliTypes.ParseError, token: BenchWorld.Bytes): BenchWorld.Bytes
-    requires !ShortOptionError(err)
+  function ComponentSubject(component: Bytes): Bytes
   {
-    if err.kind == CliTypes.UnknownOption then
-      if |err.rawToken| > 2 && err.rawToken[..2] == "--" then
-        "pathchk: unrecognized option '" + token + "'\n" + TryHelpText()
-      else "pathchk: invalid option\n" + TryHelpText()
-    else if err.kind == CliTypes.UnexpectedValue then
-      "pathchk: option '" + Utf8.Encode(LongOptionName(err.rawToken)) +
-      "' doesn't allow an argument\n" + TryHelpText()
-    else if err.kind == CliTypes.Ambiguous then
-      "pathchk: option '" + token +
-      "' is ambiguous; possibilities: '--portability' '--help' '--version'\n" + TryHelpText()
-    else
-      "pathchk: " + Utf8.Encode(if err.kind == CliTypes.MissingValue then "missing option value" else "parse error") +
-      " at token '" + token + "'\n"
+    "file name component " + Quote.SpecLocaleQuoteBytes(component)
   }
 
-  function TryHelpText(): BenchWorld.Bytes
-  { "Try 'pathchk --help' for more information.\n" }
-
-  function MissingOperandText(): BenchWorld.Bytes
-  { "pathchk: missing operand\n" + TryHelpText() }
-
-  function EmptyNameText(): BenchWorld.Bytes
-  { "pathchk: empty file name\n" }
-
-  function LeadingHyphenText(path: string): BenchWorld.Bytes
+  // The line for a failed lstat; `name` is written as quotef does.
+  function FileErrorText(name: Bytes, reason: string): Bytes
   {
-    LeadingHyphenMessage(Quote.SpecQuoteAfBytes(Utf8.Encode(path)))
+    "pathchk: " + name + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function LeadingHyphenMessage(quotedPath: BenchWorld.Bytes): BenchWorld.Bytes
+  // The line for a name whose check needs pathconf, which the benchmark leaves out.
+  function UnsupportedNameText(quoted: Bytes): Bytes
   {
-    "pathchk: leading '-' in a component of file name " + quotedPath + "\n"
+    CliText.NotSupportedText("pathchk", "checking the file system limits for " + quoted)
   }
 
-  function NonPortableCharacterText(byte: BenchWorld.RawByte, path: string): BenchWorld.Bytes
+  predicate PortableByte(byte: RawByte)
   {
-    NonPortableCharacterMessage(byte, Quote.SpecQuoteAfBytes(Utf8.Encode(path)))
+    byte in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/"
   }
 
-  function NonPortableCharacterMessage(byte: BenchWorld.RawByte, quotedPath: BenchWorld.Bytes): BenchWorld.Bytes
+  ghost predicate LeadingHyphen(data: Bytes)
   {
-    "pathchk: non-portable character " + Quote.SpecLocaleQuoteBytes([byte]) +
-    " in file name " + quotedPath + "\n"
+    exists i | 0 <= i < |data| :: data[i] == '-' && (i == 0 || data[i - 1] == '/')
   }
 
-  function PathLengthText(
-    limitText: BenchWorld.Bytes,
-    lengthText: BenchWorld.Bytes,
-    path: string
-  ): BenchWorld.Bytes
+  // data[start..end] is a component: a longest part without a slash.
+  predicate Component(data: Bytes, start: int, end: int)
   {
-    PathLengthMessage(limitText, lengthText, Quote.SpecQuoteAfBytes(Utf8.Encode(path)))
+    0 <= start < end <= |data| && '/' !in data[start..end] &&
+    (start == 0 || data[start - 1] == '/') && (end == |data| || data[end] == '/')
   }
 
-  function PathLengthMessage(
-    limitText: BenchWorld.Bytes, lengthText: BenchWorld.Bytes, quotedPath: BenchWorld.Bytes
-  ): BenchWorld.Bytes
+  ghost predicate LongComponent(data: Bytes, start: int, end: int)
   {
-    "pathchk: limit " + limitText + " exceeded by length " + lengthText +
-    " of file name " + quotedPath + "\n"
+    Component(data, start, end) && end - start > NameMinimum
   }
 
-  function ComponentLengthText(
-    limitText: BenchWorld.Bytes,
-    lengthText: BenchWorld.Bytes,
-    component: BenchWorld.Bytes
-  ): BenchWorld.Bytes
+  ghost predicate HasLongComponent(data: Bytes)
   {
-    "pathchk: limit " + limitText + " exceeded by length " + lengthText +
-    " of file name component " + Quote.SpecLocaleQuoteBytes(component) + "\n"
+    exists start: int, end: int :: LongComponent(data, start, end)
   }
 
-  function WriteErrorText(reason: string): BenchWorld.Bytes
-  { "pathchk: write error: " + Utf8.Encode(reason) + "\n" }
-
-  function PortableByte(byte: BenchWorld.RawByte): bool
-  { byte in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/" }
-
-  ghost predicate LeadingHyphen(data: BenchWorld.Bytes)
-  {
-    exists i: nat :: i < |data| && data[i] == '-' && (i == 0 || data[i - 1] == '/')
-  }
-
-  ghost predicate Component(data: BenchWorld.Bytes, start: nat, end: nat)
-  {
-    start < end <= |data| &&
-    (start == 0 || data[start - 1] == '/') &&
-    (end == |data| || data[end] == '/') &&
-    (forall i: nat | start <= i < end :: data[i] != '/')
-  }
-
-  ghost predicate FirstNonPortableByte(data: BenchWorld.Bytes, index: nat)
-  {
-    index < |data| && !PortableByte(data[index]) &&
-    (forall i: nat | i < index :: PortableByte(data[i]))
-  }
-
-  ghost predicate FirstLongComponent(data: BenchWorld.Bytes, start: nat, end: nat)
-  {
-    Component(data, start, end) && end - start > ComponentByteLimit &&
-    (forall first: nat, last: nat | first < last <= |data| && first < start ::
-       Component(data, first, last) ==> last - first <= ComponentByteLimit)
-  }
-
-  ghost opaque predicate ValidName(data: BenchWorld.Bytes, extra: bool)
-  {
-    0 < |data| <= PathByteLimit && (!extra || !LeadingHyphen(data)) &&
-    (forall i: nat | i < |data| :: PortableByte(data[i])) &&
-    (forall start: nat, end: nat | start < end <= |data| ::
-       Component(data, start, end) ==> end - start <= ComponentByteLimit)
-  }
-
-  ghost opaque predicate NameDiagnostic(path: string, extra: bool, diagnostics: BenchWorld.Bytes)
+  // What -p prints for a nonempty name: the first byte that is not portable, else the length of the name, else
+  // the first component that is too long. A name that passes prints nothing.
+  ghost predicate PortableLine(path: string, line: Bytes)
   {
     var data := Utf8.Encode(path);
-    if extra && LeadingHyphen(data) then
-      diagnostics == LeadingHyphenText(path)
-    else if |data| == 0 then
-      diagnostics == EmptyNameText()
-    else if exists i: nat :: i < |data| && !PortableByte(data[i]) then
-      exists i: nat :: FirstNonPortableByte(data, i) &&
-                       diagnostics == NonPortableCharacterText(data[i], path)
-    else if |data| > PathByteLimit then
-      exists limitText: BenchWorld.Bytes, lengthText: BenchWorld.Bytes ::
-        DecimalText(PathByteLimit, limitText) && DecimalText(|data|, lengthText) &&
-        diagnostics == PathLengthText(limitText, lengthText, path)
-    else if exists start: nat, end: nat ::
-              start < end <= |data| && Component(data, start, end) && end - start > ComponentByteLimit
-    then
-      exists start: nat, end: nat, limitText: BenchWorld.Bytes, lengthText: BenchWorld.Bytes ::
-        FirstLongComponent(data, start, end) &&
-        DecimalText(ComponentByteLimit, limitText) && DecimalText(end - start, lengthText) &&
-        diagnostics == ComponentLengthText(limitText, lengthText, data[start..end])
-    else diagnostics == []
+    if exists i | 0 <= i < |data| :: !PortableByte(data[i]) then
+      exists i | 0 <= i < |data| ::
+        !PortableByte(data[i]) && (forall j | 0 <= j < i :: PortableByte(data[j])) &&
+        line == NonPortableText(data[i], Quoted(path))
+    else if |data| >= PathMinimum then line == LengthText(PathMinimum - 1, |data|, PathSubject(Quoted(path)))
+    else if HasLongComponent(data) then
+      exists start: int, end: int ::
+        LongComponent(data, start, end) && (forall a: int, b: int :: LongComponent(data, a, b) ==> start <= a) &&
+        line == LengthText(NameMinimum, end - start, ComponentSubject(data[start..end]))
+    else line == []
   }
 
-  ghost predicate OrderedDiagnostics(
-    paths: seq<string>, extra: bool, diagnostics: BenchWorld.Bytes, cuts: seq<nat>
-  )
+  // What the run prints without -p, given the errno of lstat (0 for success). Only a missing name can reach
+  // pathconf, and only if it is as long as PathMinimum or has a component longer than NameMinimum.
+  ghost predicate HostLine(path: string, err: int, line: Bytes)
   {
-    |cuts| == |paths| + 1 && cuts[0] == 0 && cuts[|paths|] == |diagnostics| &&
-    forall i: nat {:trigger cuts[i]} | i < |paths| ::
-      cuts[i] <= cuts[i + 1] <= |diagnostics| &&
-      NameDiagnostic(paths[i], extra, diagnostics[cuts[i]..cuts[i + 1]])
+    var data := Utf8.Encode(path);
+    if err == 0 then line == []
+    else if err != Errno.ENOENT || data == [] then
+      line == FileErrorText(Quote.SpecQuoteFBytes(data), C.CLocaleErrnoTextResult(err))
+    else if |data| >= PathMinimum || HasLongComponent(data) then line == UnsupportedNameText(Quoted(path))
+    else line == []
   }
 
-  ghost predicate PathchkResult(raw: Schema.PathchkCmdRaw, diagnostics: BenchWorld.Bytes, exit: int)
+  // The lstat call numbered `call` gave `status` for `path`, with `err` (0 for success).
+  ghost predicate LstatCall(
+    fs: FileSystem, times: StatusTimeObservations, failures: NativeFailureRequest -> int,
+    call: nat, path: Path, status: FileStatus, err: int)
   {
-    |raw.operands| > 0 &&
-    exists cuts: seq<nat> ::
-      OrderedDiagnostics(raw.operands, raw.checkExtraPortability, diagnostics, cuts) &&
-      exit == (if forall i: nat | i < |raw.operands| ::
-                    ValidName(Utf8.Encode(raw.operands[i]), raw.checkExtraPortability)
-               then 0 else 1)
+    C.ObservedNativeFileStatusContractFields(times, failures, call, fs, path, false, err == 0, status, err) &&
+    C.FileStatusStructureContractFields(fs, path, false, err == 0, status, err)
   }
 
-  function AllowedInput(raw: Schema.PathchkCmdRaw): bool
+  // One of the lstat calls numbered from `first` up to `last` gave `err` for `path`.
+  ghost predicate Lstat(
+    fs: FileSystem, times: StatusTimeObservations, failures: NativeFailureRequest -> int,
+    first: nat, last: nat, path: Path, err: int)
   {
-    raw.mode != Schema.ModeRun || |raw.operands| == 0 || raw.checkBasicPortability
+    exists call: nat, status: FileStatus | first <= call < last ::
+      LstatCall(fs, times, failures, call, path, status, err)
   }
 
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: BenchWorld.Bytes,
-    beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes,
-    afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    normalExit: int,
-    exit: int,
-    committed: nat,
-    outErr: int,
-    errCommitted: nat,
-    errErr: int
-  )
+  // The diagnostic for one name, empty if the name passes. -P looks for a leading '-' first, and -p and -P
+  // refuse an empty name. Then -p looks only at the name and the other modes ask lstat.
+  ghost predicate NameLine(
+    raw: PathchkCmdRaw, path: string, fs: FileSystem, times: StatusTimeObservations,
+    failures: NativeFailureRequest -> int, first: nat, last: nat, line: Bytes)
   {
-    (if output == [] then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if finalDiagnostics == [] then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
+    var data := Utf8.Encode(path);
+    if raw.extra && LeadingHyphen(data) then line == LeadingHyphenText(Quoted(path))
+    else if (raw.basic || raw.extra) && data == [] then line == EmptyNameText()
+    else if raw.basic then PortableLine(path, line)
+    else exists err: int :: Lstat(fs, times, failures, first, last, path, err) && HostLine(path, err, line)
   }
 
-  ghost predicate EmissionFields(
-    beforeOut: BenchWorld.Bytes, beforeErr: BenchWorld.Bytes,
-    afterOut: BenchWorld.Bytes, afterErr: BenchWorld.Bytes,
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
+  // Each name gives one diagnostic, in operand order; the status says whether one of them is not empty.
+  twostate predicate PreparedSpec(raw: PathchkCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.statusObservationsRegion
   {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
+    match raw.mode
+    case ModeHelp => report == Printed(HelpText(), 0)
+    case ModeVersion => report == Printed(VersionText(), 0)
+    case ModeRun =>
+      if raw.operands == [] then report == Rejected(MissingOperandText(), 1)
+      else
+        |report.parts| == |raw.operands| &&
+        (forall i | 0 <= i < |raw.operands| ::
+           report.parts[i].Diag? &&
+           NameLine(raw, raw.operands[i], old(io.fs()), io.statusObservations(), old(io.trustedNativeFailures()),
+                    old(io.statusCursor()), io.statusCursor(), report.parts[i].text)) &&
+        report.exit == if forall i | 0 <= i < |report.parts| :: DiagnosticsOf(report.parts[i]) == [] then 0 else 1
   }
 
-  ghost predicate PreparedSpec(
-    raw: Schema.PathchkCmdRaw,
-    exit: int,
-    plannedStdout: BenchWorld.Bytes,
-    plannedStderr: BenchWorld.Bytes
-  )
+  twostate predicate Spec(raw: PathchkCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
   {
-    if raw.mode == Schema.ModeHelp then
-      plannedStdout == HelpTextSpec() && plannedStderr == [] && exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      plannedStdout == VersionTextSpec() && plannedStderr == [] && exit == 0
-    else if raw.mode == Schema.ModeMissingOperand || |raw.operands| == 0 then
-      plannedStdout == [] && plannedStderr == MissingOperandText() && exit == 1
-    else raw.checkBasicPortability && plannedStdout == [] && PathchkResult(raw, plannedStderr, exit)
-  }
-
-  twostate predicate Spec(raw: Schema.PathchkCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
-  {
-    AllowedInput(raw) ==>
-      exists output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-        PreparedSpec(raw, normalExit, output, diagnostics) &&
-        EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                       io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

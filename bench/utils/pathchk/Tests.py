@@ -301,6 +301,82 @@ def test_long_parse_errors_match_coreutils(args: list[str]) -> None:
     assert_same_result(run_system_pathchk(args, ROOT), run_bench_pathchk(args, ROOT, timeout=10))
 
 
+def make_lstat_fixture(root: Path) -> None:
+    """A file, a directory and links that lead to nothing and to themselves."""
+    (root / "file").write_bytes(b"")
+    (root / "dir").mkdir()
+    (root / "gone").symlink_to("nowhere")
+    (root / "loop").symlink_to("loop")
+    (root / "-hyphen").write_bytes(b"")
+
+
+# Without -p, lstat decides: existing and missing names pass and every other failure is reported.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["file", "dir", "gone", "loop", "missing"],
+        ["file/x", "file/", "gone/x", "loop/x", "dir/x"],
+        ["dir/", "gone/", "a/b/c"],
+        [""],
+        ["-P", ""],
+        ["-P", "--", "-hyphen"],
+        ["-P", "dir/-missing", "dir/missing"],
+        ["-P", "file/x", "file"],
+        ["a" * 14, "file/" + "a" * 15, "a" * 256],
+        [
+            "file/a b",
+            "file/a:b",
+            "file/a'b",
+            "file/a\nb",
+            "file/é",
+            "file/~x",
+            "file/{}",
+            "file/x#",
+        ],
+        ["missing", "-p"],
+    ],
+    ids=[
+        "links",
+        "failures",
+        "trailing-slash",
+        "empty",
+        "empty-extra",
+        "hyphen-existing",
+        "hyphen-missing",
+        "extra-file",
+        "long",
+        "quoting",
+        "operand-after",
+    ],
+)
+def test_default_check_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/pathchk.sh
+    # case: names checked through the file system, adapted to a small fixture.
+    make_lstat_fixture(tmp_path)
+    assert_same_result(run_system_pathchk(args, tmp_path), run_bench_pathchk(args, tmp_path))
+
+
+# A missing name that GNU checks with pathconf is reported as not supported, not as invalid.
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "name", ["a" * 15, "dir/" + "a" * 15, "a/" * 128], ids=["component", "nested", "path"]
+)
+def test_pathconf_cases_are_not_supported(tmp_path: Path, name: str) -> None:
+    # upstream: none - Source-derived limit of the pathconf check.
+    make_lstat_fixture(tmp_path)
+    assert run_system_pathchk([name, "file/x"], tmp_path) == (
+        b"",
+        b"pathchk: file/x: Not a directory\n",
+        1,
+    )
+    expected = (
+        f"pathchk: checking the file system limits for '{name}' is not supported by this benchmark\n"
+        "pathchk: file/x: Not a directory\n"
+    )
+    assert run_bench_pathchk([name, "file/x"], tmp_path) == (b"", expected.encode(), 1)
+
+
 # Each selected module must verify independently, including the final entry contract.
 @pytest.mark.dafny_verify
 @pytest.mark.integration

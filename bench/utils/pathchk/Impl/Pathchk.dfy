@@ -1,16 +1,20 @@
-include "CliSupport.dfy"
+include "../../../core/CliSupport.dfy"
 include "../Spec/PathchkSpec.dfy"
-include "../Impl/PathchkCore.dfy"
+include "PathchkCore.dfy"
+include "../Proof/PathchkProof.dfy"
 
 module Pathchk {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, PathchkBenchmarkItem._ctor, PathchkBenchmarkItem.Name, PathchkBenchmarkItem.Schema, PathchkBenchmarkItem.ParseConfig, PathchkBenchmarkItem.Decode, PathchkBenchmarkItem.RunCore
+    reveals PathchkBenchmarkItem
+
   import BenchIO
-  import BenchWorld
   import BenchItem
   import CliTypes
   import S = PathchkSchema
   import Core = PathchkCore
   import Spec = PathchkSpec
-  import opened CliExtern
+  import Proof = PathchkProof
 
   class PathchkBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.PathchkCmdRaw> {
     constructor() {}
@@ -23,46 +27,22 @@ module Pathchk {
       schema := S.Schema();
     }
 
+    // The option string of GNU starts with '+'.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig) {
-      cfg := S.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.POSIX_StopAtFirst);
     }
 
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.PathchkCmdRaw) {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-      ensures Spec.ParseErrorText(err, msg)
-    {
-      msg := Core.FormatParseError(err);
-    }
-
-    method PlanParseFailure(
-      err: CliTypes.ParseError, argv: seq<string>
-    ) returns (plan: CliTypes.CliPlan<S.PathchkCmdRaw>)
-    {
-      if 0 < err.tokenIndex < |argv| {
-        var schema := S.Schema();
-        var cfg := S.ParserConfig();
-        var result := Cli.Parse(argv[..err.tokenIndex], schema, cfg);
-        match result {
-          case ParseSuccess(parsed) =>
-            var raw := S.Decode(parsed);
-            if raw.mode == S.ModeHelp || raw.mode == S.ModeVersion {
-              return CliTypes.CliRun(raw);
-            }
-          case ParseFailure(_) =>
-        }
-      }
-      var msg := FormatParseError(err);
-      return CliTypes.CliEarlyExit(1, [], msg);
-    }
-
     method RunCore(raw: S.PathchkCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdoutRegion, io.stderrRegion
+      modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

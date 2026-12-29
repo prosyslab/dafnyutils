@@ -1,55 +1,21 @@
-include "../../../core/IO.dfy"
-include "../Spec/PathchkSchema.dfy"
 include "../Spec/PathchkSpec.dfy"
 include "../Proof/PathchkProof.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/StringEscaping.dfy"
 
 module PathchkCore {
   import BenchIO
-  import BenchWorld
-  import CliTypes
-  import Schema = PathchkSchema
-  import Spec = PathchkSpec
   import C = IOContract
-  import Utf8 = Utf8Semantics
+  import Errno = Errnos
   import Quote = StringEscaping
+  import Utf8 = Utf8Semantics
   import Proof = PathchkProof
+  import opened BenchWorld
+  import opened Emission
+  import opened PathchkSchema
+  import opened PathchkSpec
 
-  method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    ensures Spec.ParseErrorText(err, msg)
-  {
-    if Spec.ShortOptionError(err) {
-      var token := err.rawToken;
-      var index: nat := 1;
-      while index + 1 < |token| && token[index] in "pP"
-        invariant 1 <= index < |token|
-        invariant forall i: nat | 1 <= i < index :: token[i] in "pP"
-        decreases |token| - index
-      {
-        index := index + 1;
-      }
-      assert Spec.ShortOptionPosition(token, index);
-      msg := Spec.UnknownShortText(Utf8.EncodeChar(token[index])[0]);
-    } else {
-      var token := Encode(err.rawToken);
-      msg := Spec.ParseErrorMessage(err, token);
-    }
-  }
-
-  method Decimal(n: nat) returns (text: BenchWorld.Bytes)
-    ensures Spec.DecimalText(n, text)
-    decreases n
-  {
-    var prefix: BenchWorld.Bytes := [];
-    if n >= 10 {
-      prefix := Decimal(n / 10);
-    }
-    text := prefix + [('0' as int + n % 10) as char];
-    Proof.DecimalStep(n, prefix);
-  }
-
-  method Encode(text: string) returns (encoded: BenchWorld.Bytes)
+  // The quoting functions below build from the end of the text in loops, so that a name of any length
+  // needs no deep recursion.
+  method Encode(text: string) returns (encoded: Bytes)
     ensures encoded == Utf8.Encode(text)
   {
     var i := |text|;
@@ -65,7 +31,7 @@ module PathchkCore {
     }
   }
 
-  method CQuoteBody(bytes: BenchWorld.Bytes) returns (quoted: BenchWorld.Bytes)
+  method CQuoteBody(bytes: Bytes) returns (quoted: Bytes)
     ensures quoted == Quote.SpecCQuoteBytes(bytes)
   {
     var i := |bytes|;
@@ -83,7 +49,7 @@ module PathchkCore {
     }
   }
 
-  method ShellCompatibleTail(bytes: BenchWorld.Bytes) returns (compatible: bool)
+  method ShellCompatibleTail(bytes: Bytes) returns (compatible: bool)
     ensures compatible == Quote.SpecShellCompatibleTail(bytes)
   {
     var i := |bytes|;
@@ -99,12 +65,12 @@ module PathchkCore {
     }
   }
 
-  method ShellEscapeTail(bytes: BenchWorld.Bytes) returns (plain: BenchWorld.Bytes)
+  method ShellEscapeTail(bytes: Bytes) returns (plain: Bytes)
     ensures plain == Quote.SpecShellEscapeTail(bytes, false)
   {
     var i := |bytes|;
     plain := "'";
-    var active: BenchWorld.Bytes := "'";
+    var active: Bytes := "'";
     while i > 0
       invariant 0 <= i <= |bytes|
       invariant plain == Quote.SpecShellEscapeTail(bytes[i..], false)
@@ -127,7 +93,7 @@ module PathchkCore {
     }
   }
 
-  method QuoteAf(bytes: BenchWorld.Bytes) returns (quoted: BenchWorld.Bytes)
+  method QuoteAf(bytes: Bytes) returns (quoted: Bytes)
     ensures quoted == Quote.SpecQuoteAfBytes(bytes)
   {
     var compatible := true;
@@ -144,8 +110,39 @@ module PathchkCore {
     }
   }
 
-  method ScanLeadingHyphen(data: BenchWorld.Bytes) returns (found: bool)
-    ensures found == Spec.LeadingHyphen(data)
+  method QuoteTriggerTail(bytes: Bytes) returns (found: bool)
+    ensures found == Quote.SpecHasShellQuoteTriggerTail(bytes)
+  {
+    var i := |bytes|;
+    found := false;
+    while i > 0
+      invariant 0 <= i <= |bytes|
+      invariant found == Quote.SpecHasShellQuoteTriggerTail(bytes[i..])
+      decreases i
+    {
+      i := i - 1;
+      assert bytes[i..][1..] == bytes[i + 1..];
+      found := Quote.SpecShellQuoteTriggerByte(bytes[i], false, false) || found;
+    }
+  }
+
+  method QuoteF(bytes: Bytes) returns (quoted: Bytes)
+    ensures quoted == Quote.SpecQuoteFBytes(bytes)
+  {
+    var trigger := false;
+    if |bytes| > 0 {
+      trigger := QuoteTriggerTail(bytes[1..]);
+      trigger := Quote.SpecShellQuoteTriggerByte(bytes[0], true, |bytes| == 1) || trigger;
+    }
+    if |bytes| == 0 || trigger {
+      quoted := QuoteAf(bytes);
+    } else {
+      quoted := bytes;
+    }
+  }
+
+  method ScanLeadingHyphen(data: Bytes) returns (found: bool)
+    ensures found == LeadingHyphen(data)
   {
     var i := 0;
     while i < |data|
@@ -153,41 +150,44 @@ module PathchkCore {
       invariant forall j: nat | j < i :: data[j] != '-' || (j > 0 && data[j - 1] != '/')
       decreases |data| - i
     {
-      if data[i] == '-' && (i == 0 || data[i - 1] == '/') { return true; }
+      if data[i] == '-' && (i == 0 || data[i - 1] == '/') {
+        return true;
+      }
       i := i + 1;
     }
     return false;
   }
 
-  method ScanPortable(data: BenchWorld.Bytes) returns (index: nat)
+  method ScanPortable(data: Bytes) returns (index: nat)
     ensures index <= |data|
-    ensures forall j: nat | j < index :: Spec.PortableByte(data[j])
-    ensures index < |data| ==> !Spec.PortableByte(data[index])
+    ensures forall j: nat | j < index :: PortableByte(data[j])
+    ensures index < |data| ==> !PortableByte(data[index])
   {
     index := 0;
     while index < |data|
       invariant index <= |data|
-      invariant forall j: nat | j < index :: Spec.PortableByte(data[j])
+      invariant forall j: nat | j < index :: PortableByte(data[j])
       decreases |data| - index
     {
-      if !Spec.PortableByte(data[index]) { return; }
+      if !PortableByte(data[index]) {
+        return;
+      }
       index := index + 1;
     }
   }
 
-  method ScanComponents(data: BenchWorld.Bytes) returns (start: nat, end: nat, valid: bool)
-    ensures valid == (forall first: nat, last: nat | first < last <= |data| ::
-                        Spec.Component(data, first, last) ==> last - first <= Spec.ComponentByteLimit)
-    ensures !valid ==> Spec.FirstLongComponent(data, start, end)
+  // The first component that is longer than NameMinimum, if there is one.
+  method FindLongComponent(data: Bytes) returns (found: bool, start: nat, end: nat)
+    ensures found == HasLongComponent(data)
+    ensures found ==> LongComponent(data, start, end)
+    ensures found ==> forall a: int, b: int :: LongComponent(data, a, b) ==> start <= a
   {
     start := 0;
     end := 0;
-    valid := false;
     while start < |data|
       invariant 0 <= start <= |data|
       invariant start == 0 || start == |data| || data[start] == '/' || data[start - 1] == '/'
-      invariant forall first: nat, last: nat | first < last <= |data| && first < start ::
-                  Spec.Component(data, first, last) ==> last - first <= Spec.ComponentByteLimit
+      invariant forall a: int, b: int | a < start :: !LongComponent(data, a, b)
       decreases |data| - start
     {
       if data[start] == '/' {
@@ -196,149 +196,194 @@ module PathchkCore {
         end := start + 1;
         while end < |data| && data[end] != '/'
           invariant start < end <= |data|
-          invariant forall j: nat | start <= j < end :: data[j] != '/'
+          invariant '/' !in data[start..end]
           decreases |data| - end
         {
           end := end + 1;
         }
-        assert Spec.Component(data, start, end);
-        if end - start > Spec.ComponentByteLimit {
-          return;
+        assert Component(data, start, end);
+        if end - start > NameMinimum {
+          assert LongComponent(data, start, end);
+          return true, start, end;
         }
-        forall first: nat, last: nat | first < last <= |data| && first < end
-          ensures Spec.Component(data, first, last) ==> last - first <= Spec.ComponentByteLimit
+        forall a: int, b: int | a < end
+          ensures !LongComponent(data, a, b)
         {
-          if Spec.Component(data, first, last) && first >= start {
-            Proof.ComponentUnique(data, start, end, first, last);
+          if LongComponent(data, a, b) && a >= start {
+            Proof.ComponentUnique(data, start, end, a, b);
           }
         }
         start := end;
       }
     }
-    valid := true;
-  }
-
-  method CheckName(path: string, extra: bool) returns (diagnostics: BenchWorld.Bytes, valid: bool)
-    ensures Spec.NameDiagnostic(path, extra, diagnostics)
-    ensures valid == Spec.ValidName(Utf8.Encode(path), extra)
-  {
-    reveal Spec.NameDiagnostic(), Spec.ValidName();
-    var data := Encode(path);
-    valid := false;
-    if extra {
-      var found := ScanLeadingHyphen(data);
-      if found {
-        var quotedPath := QuoteAf(data);
-        return Spec.LeadingHyphenMessage(quotedPath), false;
+    assert !HasLongComponent(data) by {
+      forall a: int, b: int
+        ensures !LongComponent(data, a, b)
+      {
+        assert a < start || !Component(data, a, b);
       }
     }
-    if |data| == 0 { return Spec.EmptyNameText(), false; }
+    return false, 0, 0;
+  }
+
+  // The checks of -p on a nonempty name.
+  method CheckPortable(path: string, data: Bytes) returns (line: Bytes)
+    requires data == Utf8.Encode(path)
+    ensures PortableLine(path, line)
+  {
     var index := ScanPortable(data);
     if index < |data| {
-      var quotedPath := QuoteAf(data);
-      return Spec.NonPortableCharacterMessage(data[index], quotedPath), false;
+      var quoted := QuoteAf(data);
+      return NonPortableText(data[index], quoted);
     }
-    if |data| > Spec.PathByteLimit {
-      var limitText := Decimal(Spec.PathByteLimit);
-      var lengthText := Decimal(|data|);
-      var quotedPath := QuoteAf(data);
-      return Spec.PathLengthMessage(limitText, lengthText, quotedPath), false;
+    if |data| >= PathMinimum {
+      var quoted := QuoteAf(data);
+      return LengthText(PathMinimum - 1, |data|, PathSubject(quoted));
     }
-    var start, end, componentsValid := ScanComponents(data);
-    if !componentsValid {
-      var limitText := Decimal(Spec.ComponentByteLimit);
-      var lengthText := Decimal(end - start);
-      return Spec.ComponentLengthText(limitText, lengthText, data[start..end]), false;
+    var found, start, end := FindLongComponent(data);
+    if found {
+      return LengthText(NameMinimum, end - start, ComponentSubject(data[start..end]));
     }
-    return [], true;
+    return [];
   }
 
-  method {:isolate_assertions} Prepare(raw: Schema.PathchkCmdRaw) returns (
-      exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes
-    )
-    requires Spec.AllowedInput(raw)
-    ensures Spec.PreparedSpec(raw, exit, plannedStdout, plannedStderr)
+  // The default check, which lstat decides.
+  method CheckHost(path: string, data: Bytes, io: BenchIO.IO) returns (line: Bytes)
+    requires data == Utf8.Encode(path)
+    modifies io.statusObservationsRegion
+    ensures old(io.statusCursor()) < io.statusCursor()
+    ensures exists err: int ::
+              Lstat(io.fs(), io.statusObservations(), io.trustedNativeFailures(), old(io.statusCursor()),
+                    io.statusCursor(), path, err) &&
+              HostLine(path, err, line)
   {
-    plannedStdout := [];
-    plannedStderr := [];
-    if raw.mode == Schema.ModeHelp {
-      plannedStdout := Spec.HelpTextSpec();
-      exit := 0;
-    } else if raw.mode == Schema.ModeVersion {
-      plannedStdout := Spec.VersionTextSpec();
-      exit := 0;
-    } else if raw.mode == Schema.ModeMissingOperand || |raw.operands| == 0 {
-      plannedStderr := Spec.MissingOperandText();
-      exit := 1;
+    ghost var call := io.statusCursor();
+    var status := io.GetFileStatus(path, false);
+    var err := C.ResultErrno(status);
+    ghost var value := C.ResultValue(status, DEFAULT_FILE_STATUS);
+    assert LstatCall(io.fs(), io.statusObservations(), io.trustedNativeFailures(), call, path, value, err);
+    if err == 0 {
+      line := [];
+    } else if err != Errno.ENOENT || data == [] {
+      var name := QuoteF(data);
+      var reason := io.GetCLocaleErrnoText(err);
+      line := FileErrorText(name, reason);
     } else {
-      var i := 0;
-      var allValid := true;
-      ghost var cuts: seq<nat> := [0];
-      while i < |raw.operands|
-        invariant 0 <= i <= |raw.operands|
-        invariant Spec.OrderedDiagnostics(raw.operands[..i], raw.checkExtraPortability,
-                                          plannedStderr, cuts)
-        invariant allValid == (forall j: nat | j < i ::
-                                 Spec.ValidName(Utf8.Encode(raw.operands[j]), raw.checkExtraPortability))
-        decreases |raw.operands| - i
-      {
-        var piece, valid := CheckName(raw.operands[i], raw.checkExtraPortability);
-        Proof.ExtendDiagnostics(raw.operands[..i], raw.checkExtraPortability,
-                                plannedStderr, cuts, raw.operands[i], piece);
-        Proof.ExtendValidity(raw.operands, raw.checkExtraPortability, i);
-        assert raw.operands[..i + 1] == raw.operands[..i] + [raw.operands[i]];
-        plannedStderr := plannedStderr + piece;
-        cuts := cuts + [|plannedStderr|];
-        allValid := allValid && valid;
-        i := i + 1;
+      var found, start, end := FindLongComponent(data);
+      if |data| >= PathMinimum || found {
+        var quoted := QuoteAf(data);
+        line := UnsupportedNameText(quoted);
+      } else {
+        line := [];
       }
-      exit := if allValid then 0 else 1;
-      Proof.AssembleResult(raw, plannedStderr, cuts, allValid);
+    }
+    assert HostLine(path, err, line);
+  }
+
+  method CheckName(raw: PathchkCmdRaw, path: string, io: BenchIO.IO) returns (line: Bytes)
+    modifies io.statusObservationsRegion
+    ensures old(io.statusCursor()) <= io.statusCursor()
+    ensures NameLine(raw, path, io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                     old(io.statusCursor()), io.statusCursor(), line)
+  {
+    var data := Encode(path);
+    if raw.extra {
+      var found := ScanLeadingHyphen(data);
+      if found {
+        var quoted := QuoteAf(data);
+        return LeadingHyphenText(quoted);
+      }
+    }
+    if (raw.basic || raw.extra) && data == [] {
+      return EmptyNameText();
+    }
+    if raw.basic {
+      line := CheckPortable(path, data);
+    } else {
+      line := CheckHost(path, data, io);
     }
   }
 
-  method Flush(output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-               normalExit: int, io: BenchIO.IO) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                io.trustedStreams(), output, diagnostics, normalExit, exit)
+  method CheckNames(raw: PathchkCmdRaw, io: BenchIO.IO) returns (report: Report)
+    requires raw.mode.ModeRun? && raw.operands != []
+    modifies io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
   {
-    var committed: nat := 0;
-    var outErr := 0;
+    ghost var first := io.statusCursor();
+    var parts: seq<Part> := [];
+    var failed := false;
+    for i := 0 to |raw.operands|
+      invariant first <= io.statusCursor()
+      invariant |parts| == i
+      invariant forall j | 0 <= j < i ::
+          parts[j].Diag? &&
+          NameLine(raw, raw.operands[j], io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                   first, io.statusCursor(), parts[j].text)
+      invariant failed <==> exists j | 0 <= j < i :: DiagnosticsOf(parts[j]) != []
+    {
+      ghost var before := io.statusCursor();
+      var line := CheckName(raw, raw.operands[i], io);
+      forall j | 0 <= j < i
+        ensures NameLine(raw, raw.operands[j], io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                         first, io.statusCursor(), parts[j].text)
+      {
+        Proof.NameLineLater(raw, raw.operands[j], io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                            first, before, first, io.statusCursor(), parts[j].text);
+      }
+      Proof.NameLineLater(raw, raw.operands[i], io.fs(), io.statusObservations(), io.trustedNativeFailures(),
+                          before, io.statusCursor(), first, io.statusCursor(), line);
+      assert DiagnosticsOf(Diag(line)) == line;
+      parts := parts + [Diag(line)];
+      failed := failed || line != [];
+    }
+    report := Report(parts, if failed then 1 else 0);
+  }
+
+  method Prepare(raw: PathchkCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    match raw.mode
+    case ModeHelp => return Printed(HelpText(), 0);
+    case ModeVersion => return Printed(VersionText(), 0);
+    case ModeRun =>
+      if raw.operands == [] {
+        return Rejected(MissingOperandText(), 1);
+      }
+      report := CheckNames(raw, io);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
     if output != [] {
       var result := io.WriteStdout(output);
-      committed := C.WriteResultCommitted(result);
-      outErr := C.ResultErrno(result);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var finalDiagnostics := diagnostics;
-    if outErr != 0 {
-      var reason := io.GetCLocaleErrnoText(outErr);
-      finalDiagnostics := diagnostics + Spec.WriteErrorText(reason);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert finalDiagnostics == diagnostics +
-                               (if outErr == 0 then [] else Spec.WriteErrorText(C.CLocaleErrnoTextResult(outErr)));
-    var errCommitted: nat := 0;
-    var errErr := 0;
-    if finalDiagnostics != [] {
-      var result := io.WriteStderr(finalDiagnostics);
-      errCommitted := C.WriteResultCommitted(result);
-      errErr := C.ResultErrno(result);
-      assert C.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                               finalDiagnostics, errCommitted, errErr);
-    }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
-    assert Spec.EmissionOutcomeFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                                      io.trustedStreams(), output, diagnostics, normalExit, exit,
-                                      committed, outErr, errCommitted, errErr);
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.PathchkCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.Spec(raw, io, exit)
+  method RunCore(raw: PathchkCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    if !Spec.AllowedInput(raw) { return 1; }
-    var normalExit, output, diagnostics := Prepare(raw);
-    exit := Flush(output, diagnostics, normalExit, io);
-    Proof.Complete(raw, io, output, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }
