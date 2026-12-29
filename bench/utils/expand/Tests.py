@@ -540,6 +540,37 @@ def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
     )
 
 
+# A list that GNU refuses ends the run where it is read; the lists before it count.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-t", "x", "--help"],
+        ["--help", "-t", "x"],
+        ["-t", "/4", "-t", "/8", "--version"],
+        ["-t", "/0", "-t", "/8"],
+        ["-t", "+4", "--bogus", "-t", "+8"],
+        ["-t", "4", "-t", "8/", "-t", "x", "-t", "y"],
+        ["-t", "4", "-t", "2", "--help"],
+        ["-t", "4", "-t", "2"],
+        ["-3", "-t", "9", "-t", "/5"],
+    ],
+)
+def test_tab_lists_across_options_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - follows coreutils/src/expand.c getopt_long loop
+    assert_expand_parity(args, tmp_path, input_data=b"a\tb\tc\td\n")
+
+
+# The time and the stack that a tab list takes do not grow with the square of its length.
+@pytest.mark.parametrize(
+    "tabs",
+    [",".join(str(stop) for stop in range(1, 3000)), "0" * 40000 + "4", "1" + "0" * 40000],
+    ids=["many-stops", "leading-zeros", "too-large"],
+)
+def test_long_tab_list_matches_coreutils(tmp_path: Path, tabs: str) -> None:
+    # upstream: none - follows coreutils/src/expand-common.c parse_tab_stops
+    assert_expand_parity(["-t", tabs], tmp_path, input_data=b"a\tb\tc\n")
+
+
 # The expand CLI schema module verifies independently.
 @pytest.mark.dafny_verify
 def test_expand_schema_verifies() -> None:

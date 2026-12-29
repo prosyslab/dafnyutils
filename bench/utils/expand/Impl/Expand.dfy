@@ -31,7 +31,7 @@ module Expand {
 
     method EndsEarly(raw: S.ExpandCmdRaw) returns (ends: bool)
     {
-      ends := raw.mode.ModeBadTabs? && raw.mode.whileReading;
+      ends := Spec.Refuses(raw.tabLists);
     }
 
     method RunCore(raw: S.ExpandCmdRaw, io: BenchIO.IO) returns (exit: int)
