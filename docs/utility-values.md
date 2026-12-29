@@ -233,8 +233,10 @@ some height with an errno that the system gives for that operation; as in GNU it
 is the first step at that height that fails. The answers
 that count are those to requests that fit the state (`Fits`): the files and the
 name of the working directory are the real ones, and a handle or descriptor
-belongs to an open listing. Without this, a request that no state can answer with
-success would prove a failure without any call.
+belongs to an open listing. `pwd` changes no entry, so a listing request also
+carries the namespace history of the start, and the listing that it reads was
+opened at it. Without this, a request that no state can answer with success would
+prove a failure without any call.
 [`AscentPrepend` and `PathOfNames`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
 the chain and its text during the ascent, and `Called` turns each directory call
 into an answered operation. The specification also states that the file system
