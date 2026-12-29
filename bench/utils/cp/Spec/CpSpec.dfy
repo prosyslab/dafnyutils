@@ -1687,7 +1687,8 @@ module CpSpec {
   // directory `path`, the status of the source, and the permissions to give back if cp changed them.
   datatype Protection = Protection(name: string, path: Path, source: FileStatus, restore: bool, mode: bv32)
 
-  datatype ParentStep = ParentStep(after: FileSystem, parts: seq<Part>, ok: bool, missing: bool,
+  // `newParent` is GNU's answer whether the destination is missing, after this directory.
+  datatype ParentStep = ParentStep(after: FileSystem, parts: seq<Part>, ok: bool, newParent: bool,
                                    protection: seq<Protection>)
 
   // GNU reads the status of the source directory of a parent only if it makes the destination directory or
@@ -1708,9 +1709,9 @@ module CpSpec {
     settings.keepOwnership || settings.keepMode || settings.keepTimes
   }
 
-  ghost predicate AttributesFailure(name: string, err: int, fs: FileSystem, step: ParentStep)
+  ghost predicate AttributesFailure(name: string, err: int, fs: FileSystem, newParent: bool, step: ParentStep)
   {
-    step == ParentStep(fs, [Diag(Failure("cp: failed to get attributes of", name, err))], false, step.missing, [])
+    step == ParentStep(fs, [Diag(Failure("cp: failed to get attributes of", name, err))], false, newParent, [])
   }
 
   // The permissions that are withheld from a new parent directory, and those it is made with.
@@ -1730,7 +1731,7 @@ module CpSpec {
     said: bool, step: ParentStep)
   {
     hide *;
-    step.missing &&
+    step.newParent &&
     exists created: FileSystem, ok: bool, err: int ::
       C.CreateDirectorySpec(fs, context.now, context.trusted, context.umask, created, path,
                             ParentCreateMode(settings, source), ok, err) &&
@@ -1774,33 +1775,34 @@ module CpSpec {
                            if widened.ok then protection else [])
   }
 
-  // One parent directory of the destination.
+  // One parent directory of the destination. `newParent` is the answer before it: GNU keeps it when it gives up
+  // before it can tell, because the source directory cannot be read or a file is in the way.
   ghost predicate ParentMade(
     context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, name: string, fs: FileSystem,
-    step: ParentStep)
+    newParent: bool, step: ParentStep)
   {
     hide *;
     reveal FoundDirectory();
     var path := Concat(directory, name);
     exists present: Lookup ::
       Looked(context, fs, path, true, present) &&
-      step.missing == present.Unfound? &&
       var wanted := present.Unfound? || RestoresParents(settings);
       exists found: Lookup ::
         SourceWanted(context, fs, name, wanted, found) &&
         if wanted && !FoundDirectory(found) then
-          AttributesFailure(name, if found.Unfound? then found.err else Errno.ENOTDIR, fs, step)
+          AttributesFailure(name, if found.Unfound? then found.err else Errno.ENOTDIR, fs, newParent, step)
         else if present.Unfound? then
           MissingParent(context, settings, fs, name, path, found.status, raw.verbose, step)
         else if !IsDirectory(present.status) then
-          step == ParentStep(fs, [Diag("cp: " + Quoted(path) + " exists but is not a directory\n")], false, false, [])
+          step == ParentStep(fs, [Diag("cp: " + Quoted(path) + " exists but is not a directory\n")], false,
+                             newParent, [])
         else
           step == ParentStep(fs, [], true, false,
                              if wanted then [Protection(name, path, found.status, false, 0)] else [])
   }
 
-  // The parent directories of a destination. `newParent` says that the last one that cp looked at was missing;
-  // GNU then takes the destination to be missing, and keeps the answer for operands without a parent.
+  // The parent directories of a destination. `newParent` is GNU's answer whether the destination is missing: the
+  // last directory that cp could tell about says so, and an operand without a parent keeps the earlier answer.
   datatype ParentsMade = ParentsMade(after: FileSystem, parts: seq<Part>, ok: bool, newParent: bool,
                                      protections: seq<Protection>)
 
@@ -1816,20 +1818,21 @@ module CpSpec {
 
   ghost predicate StepsMade(
     context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, names: seq<string>, fs: FileSystem,
-    steps: seq<ParentStep>)
+    newParent: bool, steps: seq<ParentStep>)
   {
     |steps| <= |names| &&
     (|steps| < |names| ==> |steps| > 0 && !steps[|steps| - 1].ok) &&
     (forall i | 0 <= i < |steps| - 1 :: steps[i].ok) &&
-    forall i: nat | i < |steps| :: ParentStepMade(context, settings, raw, directory, names, fs, steps, i)
+    forall i: nat | i < |steps| :: ParentStepMade(context, settings, raw, directory, names, fs, newParent, steps, i)
   }
 
   ghost predicate ParentStepMade(
     context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, names: seq<string>, fs: FileSystem,
-    steps: seq<ParentStep>, i: nat)
+    newParent: bool, steps: seq<ParentStep>, i: nat)
     requires i < |steps| <= |names|
   {
-    ParentMade(context, settings, raw, directory, names[i], if i == 0 then fs else steps[i - 1].after, steps[i])
+    ParentMade(context, settings, raw, directory, names[i], if i == 0 then fs else steps[i - 1].after,
+               if i == 0 then newParent else steps[i - 1].newParent, steps[i])
   }
 
   ghost predicate MadeParents(
@@ -1848,10 +1851,10 @@ module CpSpec {
                               newParent, [])
         else
           exists names: seq<string>, steps: seq<ParentStep> ::
-            ParentNames(arg, names) && StepsMade(context, settings, raw, directory, names, fs, steps) &&
+            ParentNames(arg, names) && StepsMade(context, settings, raw, directory, names, fs, newParent, steps) &&
             |steps| > 0 &&
             var last := steps[|steps| - 1];
-            made == ParentsMade(last.after, StepParts(steps), last.ok, last.missing, StepProtections(steps))
+            made == ParentsMade(last.after, StepParts(steps), last.ok, last.newParent, StepProtections(steps))
   }
 
   // The attributes of one parent directory after the copy.

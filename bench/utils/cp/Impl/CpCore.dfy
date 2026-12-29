@@ -1643,11 +1643,11 @@ module CpCore {
 
   // ----- --parents -----
 
-  datatype Rung = Rung(parts: seq<Part>, ok: bool, missing: bool, protection: seq<S.Protection>)
+  datatype Rung = Rung(parts: seq<Part>, ok: bool, newParent: bool, protection: seq<S.Protection>)
 
   ghost function Runged(rung: Rung, after: FileSystem): S.ParentStep
   {
-    S.ParentStep(after, rung.parts, rung.ok, rung.missing, rung.protection)
+    S.ParentStep(after, rung.parts, rung.ok, rung.newParent, rung.protection)
   }
 
   method KeepParent(
@@ -1659,7 +1659,7 @@ module CpCore {
     ensures Current(context, io)
     ensures S.KeptParent(context, settings, old(io.fs()), name, path, source, status, verbose,
                          Runged(rung, io.fs()))
-    ensures rung.missing
+    ensures rung.newParent
   {
     hide *;
     ghost var before := io.fs();
@@ -1698,7 +1698,7 @@ module CpCore {
     modifies io.fsRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures S.MissingParent(context, settings, old(io.fs()), name, path, source, said, Runged(rung, io.fs()))
-    ensures rung.missing
+    ensures rung.newParent
   {
     hide *;
     ghost var before := io.fs();
@@ -1739,13 +1739,13 @@ module CpCore {
   }
 
   method MakeParent(
-    settings: S.Settings, raw: CpCmdRaw, directory: string, name: string, io: BenchIO.IO,
+    settings: S.Settings, raw: CpCmdRaw, directory: string, name: string, newParent: bool, io: BenchIO.IO,
     ghost context: S.Observed)
     returns (rung: Rung)
     requires Current(context, io)
     modifies io.fsRegion, io.statusObservationsRegion
     ensures Current(context, io)
-    ensures S.ParentMade(context, settings, raw, directory, name, old(io.fs()), Runged(rung, io.fs()))
+    ensures S.ParentMade(context, settings, raw, directory, name, old(io.fs()), newParent, Runged(rung, io.fs()))
   {
     hide *;
     reveal S.ParentMade, S.SourceWanted, S.FoundDirectory, S.AttributesFailure, Runged;
@@ -1761,14 +1761,14 @@ module CpCore {
     if wanted && !S.FoundDirectory(found) {
       var part := Failure("cp: failed to get attributes of", name,
                           if found.Unfound? then found.err else Errno.ENOTDIR, io);
-      return Rung([part], false, present.Unfound?, []);
+      return Rung([part], false, newParent, []);
     }
     if present.Unfound? {
       rung := MakeMissingParent(settings, name, path, found.status, raw.verbose, io, context);
       return;
     }
     if !S.IsDirectory(present.status) {
-      return Rung([Diag("cp: " + S.Quoted(path) + " exists but is not a directory\n")], false, false, []);
+      return Rung([Diag("cp: " + S.Quoted(path) + " exists but is not a directory\n")], false, newParent, []);
     }
     return Rung([], true, false, if wanted then [S.Protection(name, path, found.status, false, 0)] else []);
   }
@@ -1843,26 +1843,27 @@ module CpCore {
       invariant forall k | 0 <= k < i - 1 :: steps[k].ok
       invariant io.fs() == if i == 0 then before else steps[i - 1].after
       invariant forall k: nat | k < |steps| ::
-                  S.ParentStepMade(context, settings, raw, directory, names, before, steps, k)
+                  S.ParentStepMade(context, settings, raw, directory, names, before, newParent, steps, k)
       invariant parts == S.StepParts(steps) && protections == S.StepProtections(steps)
-      invariant i > 0 ==> ok == steps[i - 1].ok && newer == steps[i - 1].missing
+      invariant i > 0 ==> ok == steps[i - 1].ok
+      invariant newer == if i == 0 then newParent else steps[i - 1].newParent
     {
-      var rung := MakeParent(settings, raw, directory, names[i], io, context);
+      var rung := MakeParent(settings, raw, directory, names[i], newer, io, context);
       ghost var next := Runged(rung, io.fs());
       Proof.ExtendSteps(steps, next);
-      Proof.ExtendMade(context, settings, raw, directory, names, before, steps, next);
-      assert next.parts == rung.parts && next.ok == rung.ok && next.missing == rung.missing &&
+      Proof.ExtendMade(context, settings, raw, directory, names, before, newParent, steps, next);
+      assert next.parts == rung.parts && next.ok == rung.ok && next.newParent == rung.newParent &&
              next.protection == rung.protection && next.after == io.fs() by {
         reveal Runged;
       }
       steps := steps + [next];
       parts := parts + rung.parts;
       protections := protections + rung.protection;
-      ok, newer := rung.ok, rung.missing;
+      ok, newer := rung.ok, rung.newParent;
       i := i + 1;
     }
     assert |steps| > 0;
-    assert S.StepsMade(context, settings, raw, directory, names, before, steps) by {
+    assert S.StepsMade(context, settings, raw, directory, names, before, newParent, steps) by {
       reveal S.StepsMade;
     }
   }

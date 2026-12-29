@@ -442,6 +442,37 @@ def test_failed_directory_keeps_earlier_copy(
     assert_tree_parity(executables, args, tmp_path, linked_directories)
 
 
+def parents_operands(tree: Path) -> None:
+    """Operands of --parents with a source directory that is missing or a file in the way of a parent."""
+    for name in ("into", "n", "m", "m/k", "f", "f/g"):
+        (tree / name).mkdir()
+    for name, content in [("n/a", b"1"), ("m/k/a", b"2"), ("f/g/z", b"z"), ("new", b"new")]:
+        (tree / name).write_bytes(content)
+    for name, content in [("into/new", b"kept"), ("into/m", b"file"), ("into/f", b"file")]:
+        (tree / name).write_bytes(content)
+
+
+# An operand without a parent is copied as if its destination were missing or not as the directories of the
+# operands before it left the answer. A source directory that cannot be read and a file in the way leave it.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--parents", "nx/f", "new", "into"],
+        ["--parents", "-n", "nx/f", "new", "into"],
+        ["--parents", "-b", "src/child", "new", "into"],
+        ["--parents", "n/a", "nx/f", "new", "into"],
+        ["--parents", "n/a", "m/k/a", "new", "into"],
+        ["--parents", "-v", "n/a", "f/g/z", "new", "into"],
+        ["--parents", "-r", "-P", "n", "nx/f", "new", "into"],
+    ],
+)
+def test_parents_destination_answer(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: src/cp.c make_dir_parents_private new_dst.
+    assert_tree_parity(executables, args, tmp_path, parents_operands)
+
+
 # Preserve aliases across separate source operands without linking to the source.
 @pytest.mark.parametrize("option", ["-d", "--preserve=links", "--preserve=l,mode,timestamps"])
 def test_preserve_links(executables: tuple[Path, Path], tmp_path: Path, option: str) -> None:

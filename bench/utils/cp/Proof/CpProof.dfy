@@ -215,25 +215,26 @@ module CpProof {
 
   lemma ExtendMade(
     context: S.Observed, settings: S.Settings, raw: CpCmdRaw, directory: string, names: seq<string>,
-    fs: FileSystem, steps: seq<S.ParentStep>, next: S.ParentStep)
+    fs: FileSystem, newParent: bool, steps: seq<S.ParentStep>, next: S.ParentStep)
     requires |steps| < |names|
     requires forall i: nat | i < |steps| ::
-               S.ParentStepMade(context, settings, raw, directory, names, fs, steps, i)
+               S.ParentStepMade(context, settings, raw, directory, names, fs, newParent, steps, i)
     requires S.ParentMade(context, settings, raw, directory, names[|steps|],
-                          if steps == [] then fs else steps[|steps| - 1].after, next)
+                          if steps == [] then fs else steps[|steps| - 1].after,
+                          if steps == [] then newParent else steps[|steps| - 1].newParent, next)
     ensures forall i: nat | i < |steps + [next]| ::
-              S.ParentStepMade(context, settings, raw, directory, names, fs, steps + [next], i)
+              S.ParentStepMade(context, settings, raw, directory, names, fs, newParent, steps + [next], i)
   {
     hide *;
     var extended := steps + [next];
     forall i: nat | i < |extended|
-      ensures S.ParentStepMade(context, settings, raw, directory, names, fs, extended, i)
+      ensures S.ParentStepMade(context, settings, raw, directory, names, fs, newParent, extended, i)
     {
       reveal S.ParentStepMade;
       assert i > 0 ==> extended[i - 1] == steps[i - 1];
       if i < |steps| {
         assert extended[i] == steps[i];
-        assert S.ParentStepMade(context, settings, raw, directory, names, fs, steps, i);
+        assert S.ParentStepMade(context, settings, raw, directory, names, fs, newParent, steps, i);
       } else {
         assert extended[i] == next;
       }
