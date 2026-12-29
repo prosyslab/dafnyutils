@@ -81,6 +81,7 @@ def assert_parity(
     args: list[str],
     workspace: Path,
     setup: Callable[[Path], None] | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[tuple[bytes, bytes, int], dict[str, Entry]]:
     """Compare both streams, status, and every normalized filesystem entry."""
     reference_dir = workspace / "reference"
@@ -91,8 +92,8 @@ def assert_parity(
         if setup is not None:
             setup(cwd)
     reference, candidate = executables
-    expected = run_coreutils_utility(reference, UTILITY, args, reference_dir)
-    actual = run_bench_utility(candidate, args, candidate_dir)
+    expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
+    actual = run_bench_utility(candidate, args, candidate_dir, env=env)
     assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
     entries = snapshot(reference_dir)
     assert snapshot(candidate_dir) == entries
@@ -246,6 +247,22 @@ def test_parent_options(executables: tuple[Path, Path], tmp_path: Path, option: 
         (cwd / "a/b").mkdir(parents=True)
 
     result, entries = assert_parity(executables, [option, "a/b"], tmp_path, setup)
+    assert result == (b"", b"", 0)
+    assert set(entries) == {"."}
+
+
+# With POSIXLY_CORRECT the options end at the first operand, so a later --help is a directory.
+def test_posixly_correct_stops_at_first_operand(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    # upstream-reason: parity.
+    def setup(cwd: Path) -> None:
+        (cwd / "x").mkdir()
+        (cwd / "--help").mkdir()
+
+    env = parity_env() | {"POSIXLY_CORRECT": "1"}
+    result, entries = assert_parity(executables, ["x", "--help"], tmp_path, setup, env=env)
     assert result == (b"", b"", 0)
     assert set(entries) == {"."}
 
