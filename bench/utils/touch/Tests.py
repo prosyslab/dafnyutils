@@ -1505,7 +1505,8 @@ def test_standard_output_target_matches_coreutils(
     assert_same_result(results[0], results[1])
 
 
-# The obsolete time operand is left out: the benchmark refuses it instead of touching a file of that name.
+# The obsolete time operand is left out: the benchmark refuses it instead of touching a file of
+# that name.
 @pytest.mark.parametrize("version", ["199209", " -5", "+200111"])
 def test_obsolete_time_operand_is_refused(
     version: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

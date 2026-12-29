@@ -266,8 +266,8 @@ def test_help_and_version_exit_successfully() -> None:
             assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-# The list is read from left to right: blanks separate items, an item is checked where it ends, and a number
-# must be below the largest position.
+# The list is read from left to right: blanks separate items, an item is checked where it ends,
+# and a number must be below the largest position.
 @pytest.mark.parametrize(
     "value",
     [

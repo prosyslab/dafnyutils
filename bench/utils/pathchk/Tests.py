@@ -371,7 +371,8 @@ def test_pathconf_cases_are_not_supported(tmp_path: Path, name: str) -> None:
         1,
     )
     expected = (
-        f"pathchk: checking the file system limits for '{name}' is not supported by this benchmark\n"
+        f"pathchk: checking the file system limits for '{name}' is not supported by this "
+        "benchmark\n"
         "pathchk: file/x: Not a directory\n"
     )
     assert run_bench_pathchk([name, "file/x"], tmp_path) == (b"", expected.encode(), 1)

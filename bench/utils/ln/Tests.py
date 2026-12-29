@@ -404,7 +404,8 @@ def test_link_names_and_diagnostics_match_coreutils(args: list[str]) -> None:
         assert tree(bench_cwd) == tree(ref_cwd)
 
 
-# A left-out option is named as not supported, also when an operand is missing, and nothing is created.
+# A left-out option is named as not supported, also when an operand is missing, and nothing is
+# created.
 @pytest.mark.parametrize(
     ("args", "option"),
     [

@@ -267,7 +267,8 @@ def test_write_failure(executables):
     assert actual.stderr == expected.stderr
 
 
-# Warnings come between the output lines where GNU prints them; a rejected write ends the run as in GNU.
+# Warnings come between the output lines where GNU prints them; a rejected write ends the run as in
+# GNU.
 @pytest.mark.integration
 @pytest.mark.parametrize("redirect", ["", ">/dev/full", ">&-", "2>/dev/full", "2>&-"])
 @pytest.mark.parametrize(
@@ -329,7 +330,8 @@ def test_order_and_descriptors(executables, tmp_path, args, redirect):
     ],
 )
 def test_long_input(executables, tmp_path, left, right, args):
-    # upstream: coreutils/tests/join/join.pl, extended to sizes that a recursive implementation cannot take.
+    # upstream: coreutils/tests/join/join.pl, extended to sizes that a recursive implementation
+    # cannot take.
     reference, candidate = executables
     files = {
         "many": b"".join(b"%06d x %d\n" % (i, i) for i in range(20000)),

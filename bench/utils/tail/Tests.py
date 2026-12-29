@@ -627,7 +627,8 @@ def write_selection_fixture(cwd: Path) -> None:
     (cwd / "d").mkdir()
 
 
-# Counts follow gnulib: white space and a sign before the digits, the multipliers and quiet overflow.
+# Counts follow gnulib: white space and a sign before the digits, the multipliers and quiet
+# overflow.
 @pytest.mark.parametrize(
     "count",
     [
@@ -725,7 +726,8 @@ def test_directory_operands_match_coreutils(tmp_path: Path, args: list[str]) -> 
     assert_exact_parity(args, tmp_path)
 
 
-# An old form counts only as the first argument before at most one file; a digit elsewhere is refused.
+# An old form counts only as the first argument before at most one file; a digit elsewhere is
+# refused.
 @pytest.mark.parametrize(
     "args",
     [

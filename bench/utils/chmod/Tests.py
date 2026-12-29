@@ -2454,7 +2454,8 @@ def test_paths_above_path_max_match_gnu(tmp_path: Path, walk: str) -> None:
 
 def test_recursive_l_keeps_no_directory_open(tmp_path: Path) -> None:
     # upstream: none - comparison with the pinned GNU chmod
-    # 200 descriptors give the adapter 36 open directories; the -L walk needs none of 60 to stay open.
+    # 200 descriptors give the adapter 36 open directories; the -L walk needs none of 60 to stay
+    # open.
     _, _, status = _run_long_tree_parity(tmp_path, ["-RLc", "700", "d"], "d", 60, descriptors=200)
     assert status == 0
 

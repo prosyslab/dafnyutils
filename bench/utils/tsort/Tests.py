@@ -229,7 +229,8 @@ def test_full_stdout_matches_coreutils(executables: tuple[Path, Path]) -> None:
     assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
 
 
-# GNU opens a named file as the new standard input. If standard input was closed, every failed open reports EBADF.
+# GNU opens a named file as the new standard input. If standard input was closed, every failed
+# open reports EBADF.
 @pytest.mark.parametrize(
     "args",
     [

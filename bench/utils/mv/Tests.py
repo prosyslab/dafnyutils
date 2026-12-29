@@ -1155,7 +1155,8 @@ def test_symlink_parent_component_reports_same_file_without_mutation() -> None:
 
 
 def snapshot(root: Path) -> list[tuple[str, int, int, bytes, int]]:
-    """Every entry below `root`: name, mode, link count, content or link target, and hard link group."""
+    """Every entry below `root`: name, mode, link count, content or link target, and hard link
+    group."""
     groups: dict[int, int] = {}
     entries = []
     for directory, directories, files in os.walk(root):
@@ -1178,8 +1179,8 @@ def snapshot(root: Path) -> list[tuple[str, int, int, bytes, int]]:
 
 
 def make_tree(root: Path, layout: list[str]) -> None:
-    """Create entries in order: "d/" a directory, "f" a file holding its name, "f=text" a file with that
-    text, "a>b" a hard link b of a, "l->t" a symbolic link, "@2000 f" a modification time."""
+    """Create entries in order: "d/" a directory, "f" a file holding its name, "f=text" a file with
+    that text, "a>b" a hard link b of a, "l->t" a symbolic link, "@2000 f" a modification time."""
     for item in layout:
         if item.startswith("@"):
             seconds, name = item[1:].split(" ", 1)

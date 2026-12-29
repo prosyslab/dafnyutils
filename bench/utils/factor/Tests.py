@@ -295,7 +295,8 @@ def test_operand_syntax_matches_coreutils(tmp_path: Path, args: list[str]) -> No
     assert_same_result(run_system_factor(args, tmp_path), run_bench_factor(args, tmp_path))
 
 
-# From 2^128 on the GMP library reads the number: it skips white space and reads 0 if it finds another character.
+# From 2^128 on the GMP library reads the number: it skips white space and reads 0 if it finds
+# another character.
 @pytest.mark.parametrize(
     "tail",
     ["", " ", "x", " 0", "\v\f\r0", "-", "\t\n"],

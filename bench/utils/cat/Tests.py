@@ -495,7 +495,8 @@ def test_proc_cpuinfo_show_ends_placeholder() -> None:
     pytest.skip("requires procfs-specific dynamic output normalization")
 
 
-# GNU refuses an input that is the file of its standard output while it has bytes before the end of the output.
+# GNU refuses an input that is the file of its standard output while it has bytes before the end
+# of the output.
 @pytest.mark.parametrize(
     ("args", "stdin_name", "stdout_name", "stdout_mode"),
     [

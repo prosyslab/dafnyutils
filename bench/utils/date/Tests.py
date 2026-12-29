@@ -163,7 +163,8 @@ def test_iso_week_boundaries(executables: tuple[Path, Path], date: str) -> None:
     assert_parity(executables, ["--date=" + date, "+%Y %G %g %V %U %W %u %w"])
 
 
-# The short ISO year of the last days before a negative century year follows GNU, which prints 01 there.
+# The short ISO year of the last days before a negative century year follows GNU, which prints 01
+# there.
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "date", ["@-65291443200", "@-68447116800", "@-65259907200", "@-67768016973724800"]
