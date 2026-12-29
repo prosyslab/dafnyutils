@@ -343,8 +343,8 @@ module CommCore {
     modifies io.stdinRegion
     ensures PreparedSpec(raw, io, report)
   {
-    hide RunSpec, Unread;
-    if raw.mode.ModeRun? && |raw.operands| == 2 && raw.operands != ["-", "-"] {
+    hide RunSpec, Unread, Conflicting;
+    if !Conflicting(raw.delimiters) && raw.mode.ModeRun? && |raw.operands| == 2 && raw.operands != ["-", "-"] {
       report := Run(raw, io);
     } else {
       report := Unread(raw);

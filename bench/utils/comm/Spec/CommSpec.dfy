@@ -102,12 +102,19 @@ module CommSpec {
     if raw.zeroTerminated then 0 as char else '\n'
   }
 
-  // The text between two columns: a TAB, or the value of --output-delimiter. An empty value gives a NUL byte.
+  // GNU refuses a value of --output-delimiter that differs from the first one.
+  predicate Conflicting(delimiters: seq<string>)
+  {
+    exists i | 0 < i < |delimiters| :: delimiters[i] != delimiters[0]
+  }
+
+  // The text between two columns: a TAB, or the value of --output-delimiter, which is the same each time it is
+  // given in a run that reads the files. An empty value gives a NUL byte.
   function Separator(raw: CommCmdRaw): Bytes
   {
-    match raw.delimiter
-    case None => "\t"
-    case Some(value) => if value == "" then "\0" else Utf8.Encode(value)
+    if raw.delimiters == [] then "\t"
+    else if raw.delimiters[0] == "" then "\0"
+    else Utf8.Encode(raw.delimiters[0])
   }
 
   function Terminated(lines: seq<Bytes>, end: RawByte): Bytes
@@ -300,23 +307,26 @@ module CommSpec {
       io.stdin().bytes == after.bytes
   }
 
-  // The report of a run that reads no file.
+  // The report of a run that reads no file. A second delimiter that differs ends the run where GNU reads it, so it
+  // is looked at before the mode.
   function Unread(raw: CommCmdRaw): Report
   {
-    match raw.mode
-    case ModeHelp => Printed(HelpText(), 0)
-    case ModeVersion => Printed(VersionText(), 0)
-    case ModeConflict => Rejected("comm: multiple output delimiters specified\n", 1)
-    case ModeRun =>
-      if |raw.operands| < 2 then Rejected(MissingOperandText(raw.operands), 1)
-      else if |raw.operands| > 2 then Rejected(ExtraOperandText(raw.operands[2]), 1)
-      else Rejected(CliText.NotSupportedText("comm", "reading standard input twice"), 1)
+    if Conflicting(raw.delimiters) then Rejected("comm: multiple output delimiters specified\n", 1)
+    else
+      match raw.mode
+      case ModeHelp => Printed(HelpText(), 0)
+      case ModeVersion => Printed(VersionText(), 0)
+      case ModeRun =>
+        if |raw.operands| < 2 then Rejected(MissingOperandText(raw.operands), 1)
+        else if |raw.operands| > 2 then Rejected(ExtraOperandText(raw.operands[2]), 1)
+        else Rejected(CliText.NotSupportedText("comm", "reading standard input twice"), 1)
   }
 
   twostate predicate PreparedSpec(raw: CommCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    if raw.mode.ModeRun? && |raw.operands| == 2 && raw.operands != ["-", "-"] then RunSpec(raw, io, report)
+    if !Conflicting(raw.delimiters) && raw.mode.ModeRun? && |raw.operands| == 2 && raw.operands != ["-", "-"] then
+      RunSpec(raw, io, report)
     else io.stdin().bytes == old(io.stdin()).bytes && report == Unread(raw)
   }
 

@@ -32,9 +32,10 @@ module Comm {
       raw := S.Decode(parsed);
     }
 
+    // A second delimiter that differs ends the run where GNU reads it.
     method EndsEarly(raw: S.CommCmdRaw) returns (ends: bool)
     {
-      ends := raw.mode.ModeConflict?;
+      ends := CS.Conflicting(raw.delimiters);
     }
 
     method RunCore(raw: S.CommCmdRaw, io: BenchIO.IO) returns (exit: int)

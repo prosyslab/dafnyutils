@@ -3,10 +3,10 @@ include "../../../core/CliTypes.dfy"
 module CommSchema {
   import opened CliTypes
 
-  // ModeConflict: a second --output-delimiter has another value.
-  datatype CommMode = ModeRun | ModeHelp | ModeVersion | ModeConflict
+  datatype CommMode = ModeRun | ModeHelp | ModeVersion
 
-  // `hide1`, `hide2` and `hide3` are -1, -2 and -3. `delimiter` is the value of --output-delimiter.
+  // `hide1`, `hide2` and `hide3` are -1, -2 and -3. `delimiters` holds the values of --output-delimiter in
+  // command-line order, up to the first one that differs from the first value.
   datatype CommCmdRaw = CommCmdRaw(
     mode: CommMode,
     hide1: bool,
@@ -14,7 +14,7 @@ module CommSchema {
     hide3: bool,
     total: bool,
     zeroTerminated: bool,
-    delimiter: OptionalString,
+    delimiters: seq<string>,
     operands: seq<string>
   )
 
@@ -35,11 +35,11 @@ module CommSchema {
                         ]);
   }
 
-  // The reader stops at the first --help or --version. GNU stops at the first --output-delimiter whose value differs
-  // from an earlier one, before it reads any option that follows.
+  // The reader stops at the first --help or --version, and at the first --output-delimiter whose value differs from
+  // an earlier one.
   method Decode(parsed: ParsedArgs) returns (raw: CommCmdRaw)
   {
-    raw := CommCmdRaw(ModeRun, false, false, false, false, false, None, parsed.positionals);
+    raw := CommCmdRaw(ModeRun, false, false, false, false, false, [], parsed.positionals);
     for i := 0 to |parsed.options|
     {
       var value := parsed.options[i].value;
@@ -53,10 +53,10 @@ module CommSchema {
       case "comm.zero_terminated" => raw := raw.(zeroTerminated := true);
       case "comm.output_delimiter" =>
         if value.Some? {
-          if raw.delimiter.Some? && raw.delimiter.value != value.value {
-            return raw.(mode := ModeConflict);
+          raw := raw.(delimiters := raw.delimiters + [value.value]);
+          if value.value != raw.delimiters[0] {
+            return;
           }
-          raw := raw.(delimiter := value);
         }
       case _ =>
     }

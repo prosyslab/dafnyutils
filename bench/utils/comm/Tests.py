@@ -373,6 +373,7 @@ def test_unreadable_operands_match_coreutils(tmp_path: Path, args: list[str]) ->
         ["--output-delimiter=a", "--output-delimiter=b", "--help"],
         ["--output-delimiter=a", "--output-delimiter=b", "--bad"],
         ["--output-delimiter=", "--output-delimiter=,", "--check-order"],
+        ["--output-delimiter=a", "--output-delimiter=a", "--output-delimiter=b", "a", "b"],
         ["--help", "--output-delimiter=a", "--output-delimiter=b"],
         ["--output-delimiter=a", "--help", "--bad"],
         ["--help", "--bad"],
