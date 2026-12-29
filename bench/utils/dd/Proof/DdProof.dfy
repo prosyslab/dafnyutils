@@ -116,6 +116,8 @@ module DdProof {
     requires TakesNumber(name)
     ensures reading.Fits? && Least(name) <= reading.n <= Most(name)
   {
+    hide *;
+    reveal LastValue, Assigns, OperandRead, OperandAt, TakesNumber, Symbols, Least, Most, NumberFault, InvalidNumberText;
     var k: nat :| k < |operands| && Assigns(operands[k], name, value) &&
                   forall j: nat | k < j < |operands| :: !(name + "=" <= operands[j]);
     var count := counts[k];
