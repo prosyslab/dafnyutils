@@ -1,319 +1,234 @@
 include "../../../core/CliTypes.dfy"
-include "../Impl/CliSupport.dfy"
+include "../../../core/CliText.dfy"
 
 module CpSchema {
-  // Keep CLI-only normalization unavailable to candidate runtime code.
-  export
-    provides CliTypes, CliModel, CliExtern
-    provides Schema, ParserConfig, ParseArgs, Decode
-    reveals CpMode, CpError, BackupSettings, CreationPolicy, CopyPolicy, CpCmdRaw, ArgumentMatch
-    reveals ChildCommand, MatchingArguments, ExactArgument, MatchArgument
-    reveals PreserveArguments, UpdateArguments, BackupArguments, BackupMeanings, BackupControl
+  import opened CliTypes
+  import CliText
 
-  import CliTypes
-  import CliModel
-  import opened CliExtern
+  datatype Update = UpdateAll | UpdateNone | UpdateNoneFail | UpdateOlder
 
-  datatype CpMode = Run | Help | Version
-  datatype CpError = NoError | TargetConflict | MultipleTargets | LinkConflict |
-                     InvalidPreserve(value: string, enable: bool, ambiguous: bool) | InvalidUpdate(value: string, ambiguous: bool) |
-                     InvalidBackup(value: string, ambiguous: bool, environment: bool) | BackupConflict
-  datatype BackupSettings = BackupSettings(enabled: bool, control: CliTypes.OptionalString, suffix: CliTypes.OptionalString)
-  datatype CreationPolicy = CreationPolicy(defaultMode: bool, preserveLinks: bool, parents: bool, backup: BackupSettings, writeDangling: bool)
-  datatype CopyPolicy = CopyPolicy(
-    recursive: bool, dereference: bool, force: bool, skip: bool, verbose: bool,
-    remove: bool, hard: bool, symbolic: bool, attributesOnly: bool,
-    preserveMode: bool, preserveTimes: bool, update: string,
-    commandLineDereference: bool, oneFileSystem: bool, keepDirectorySymlink: bool, creation: CreationPolicy)
+  // What the last --update or -u said.
+  datatype UpdateChoice = UpdateNotGiven | UpdateWithoutValue | UpdateValue(update: Update)
+
+  datatype Attribute = AttrMode | AttrTimestamps | AttrOwnership | AttrLinks | AttrContext | AttrXattr | AttrAll
+
+  // The options that change which attributes are kept, in command-line order.
+  datatype Preservation =
+    | PreserveDefault                              // --preserve without a value
+    | Preserve(attributes: seq<Attribute>)
+    | NoPreserve(attributes: seq<Attribute>)
+    | PreserveLinksOnly                            // -d
+
+  // Which symbolic links in a SOURCE are followed. DerefUnsaid: no option said.
+  datatype Dereference = DerefUnsaid | DerefNever | DerefCommandLine | DerefAlways
+
+  datatype CpMode =
+    | ModeRun
+    | ModeHelp
+    | ModeVersion
+    | ModeManyTargets                              // a second -t
+    | ModeInvalidUpdate(text: string)
+    | ModeInvalidPreserve(text: string)
+    | ModeInvalidNoPreserve(text: string)
+    | ModeInvalidSparse(text: string)
+    | ModeInvalidReflink(text: string)
+    | ModeUnsupported(option: string)              // --sparse or --reflink with a value that GNU accepts
+
   datatype CpCmdRaw = CpCmdRaw(
-    mode: CpMode, operands: seq<string>, target: CliTypes.OptionalString,
-    noTarget: bool, policy: CopyPolicy, error: CpError)
+    mode: CpMode,
+    operands: seq<string>,
+    targetDirectory: OptionalString,
+    noTargetDirectory: bool,
+    recursive: bool,
+    dereference: Dereference,
+    force: bool,
+    noClobber: bool,
+    verbose: bool,
+    removeDestination: bool,
+    link: bool,
+    symbolicLink: bool,
+    attributesOnly: bool,
+    copyContents: bool,
+    parents: bool,
+    oneFileSystem: bool,
+    keepDirectorySymlink: bool,
+    stripTrailingSlashes: bool,
+    preservations: seq<Preservation>,
+    update: UpdateChoice,
+    backup: bool,
+    backupControl: OptionalString,
+    suffix: OptionalString)
 
-  method Schema() returns (schema: CliTypes.CliSchema) {
-    schema := CliTypes.CliSchema([
-                                   CliTypes.OptionDecl("help", [], ["help"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("version", [], ["version"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("force", ['f'], ["force"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("skip", ['n'], ["no-clobber"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("verbose", ['v'], ["verbose"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("target", ['t'], ["target-directory"], CliTypes.ReqArg),
-                                   CliTypes.OptionDecl("noTarget", ['T'], ["no-target-directory"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("recursive", ['r', 'R'], ["recursive"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("follow", ['L'], ["dereference"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("commandFollow", ['H'], [], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("oneFileSystem", ['x'], ["one-file-system"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("keepDirectorySymlink", [], ["keep-directory-symlink"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("copyContents", [], ["copy-contents"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("strip", [], ["strip-trailing-slashes"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("noFollow", ['P'], ["no-dereference"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("preserveLinks", ['d'], [], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("hard", ['l'], ["link"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("symbolic", ['s'], ["symbolic-link"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("remove", [], ["remove-destination"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("attributes", [], ["attributes-only"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("preserve", [], ["preserve"], CliTypes.OptArg),
-                                   CliTypes.OptionDecl("noPreserve", [], ["no-preserve"], CliTypes.ReqArg),
-                                   CliTypes.OptionDecl("parents", [], ["parents"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("backup", [], ["backup"], CliTypes.OptArg),
-                                   CliTypes.OptionDecl("backupShort", ['b'], [], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("suffix", ['S'], ["suffix"], CliTypes.ReqArg),
-                                   CliTypes.OptionDecl("older", ['u'], [], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("update", [], ["update"], CliTypes.OptArg)
-                                 ], true);
+  function UpdateWords(): seq<(string, Update)>
+  {
+    [("all", UpdateAll), ("none", UpdateNone), ("none-fail", UpdateNoneFail), ("older", UpdateOlder)]
   }
 
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig) {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
+  function AttributeWords(): seq<(string, Attribute)>
+  {
+    [("mode", AttrMode), ("timestamps", AttrTimestamps), ("ownership", AttrOwnership), ("links", AttrLinks),
+     ("context", AttrContext), ("xattr", AttrXattr), ("all", AttrAll)]
   }
 
-  function ChildCommand(raw: CpCmdRaw): CpCmdRaw {
-    raw.(policy := raw.policy.(dereference := raw.policy.dereference && !raw.policy.commandLineDereference,
-                                              commandLineDereference := false))
+  function SparseWords(): seq<(string, int)>
+  {
+    [("never", 0), ("auto", 1), ("always", 2)]
   }
 
-  // Optional GNU long-option arguments are attached with '='. Keep a bare
-  // occurrence bare in ParsedArgs while preventing the shared parser from
-  // consuming the following file operand. Required option values are skipped.
-  method ParseArgs(argv: seq<string>) returns (result: CliTypes.ParseResult) {
-    var schema := Schema();
-    var config := ParserConfig();
-    var normalized := argv;
-    var bare: set<int> := {};
-    var i := 1;
-    var options := true;
-    while i < |argv|
-      invariant 0 <= i <= |argv|+1
-      invariant |normalized| == |argv|
-      decreases |argv|-i
+  function ReflinkWords(): seq<(string, int)>
+  {
+    [("auto", 0), ("always", 1), ("never", 2)]
+  }
+
+  method Schema() returns (schema: CliSchema)
+  {
+    schema := CliSchema([
+                          UnsupportedOption(['a'], ["archive"], NoArg),
+                          OptionDecl("cp.attributes-only", [], ["attributes-only"], NoArg),
+                          OptionDecl("cp.backup", [], ["backup"], OptArg),
+                          OptionDecl("cp.b", ['b'], [], NoArg),
+                          OptionDecl("cp.copy-contents", [], ["copy-contents"], NoArg),
+                          UnsupportedOption([], ["debug"], NoArg),
+                          OptionDecl("cp.d", ['d'], [], NoArg),
+                          OptionDecl("cp.dereference", ['L'], ["dereference"], NoArg),
+                          OptionDecl("cp.force", ['f'], ["force"], NoArg),
+                          UnsupportedOption(['i'], ["interactive"], NoArg),
+                          OptionDecl("cp.H", ['H'], [], NoArg),
+                          OptionDecl("cp.link", ['l'], ["link"], NoArg),
+                          OptionDecl("cp.no-clobber", ['n'], ["no-clobber"], NoArg),
+                          OptionDecl("cp.no-dereference", ['P'], ["no-dereference"], NoArg),
+                          OptionDecl("cp.no-preserve", [], ["no-preserve"], ReqArg),
+                          OptionDecl("cp.no-target-directory", ['T'], ["no-target-directory"], NoArg),
+                          OptionDecl("cp.one-file-system", ['x'], ["one-file-system"], NoArg),
+                          OptionDecl("cp.parents", [], ["parents", "path"], NoArg),
+                          UnsupportedOption(['p'], [], NoArg),
+                          OptionDecl("cp.preserve", [], ["preserve"], OptArg),
+                          OptionDecl("cp.recursive", ['R', 'r'], ["recursive"], NoArg),
+                          OptionDecl("cp.remove-destination", [], ["remove-destination"], NoArg),
+                          OptionDecl("cp.sparse", [], ["sparse"], ReqArg),
+                          OptionDecl("cp.reflink", [], ["reflink"], OptArg),
+                          OptionDecl("cp.strip-trailing-slashes", [], ["strip-trailing-slashes"], NoArg),
+                          OptionDecl("cp.suffix", ['S'], ["suffix"], ReqArg),
+                          OptionDecl("cp.symbolic-link", ['s'], ["symbolic-link"], NoArg),
+                          OptionDecl("cp.target-directory", ['t'], ["target-directory"], ReqArg),
+                          OptionDecl("cp.update", [], ["update"], OptArg),
+                          OptionDecl("cp.u", ['u'], [], NoArg),
+                          OptionDecl("cp.verbose", ['v'], ["verbose"], NoArg),
+                          OptionDecl("cp.keep-directory-symlink", [], ["keep-directory-symlink"], NoArg),
+                          UnsupportedOption([], ["context"], OptArg),
+                          UnsupportedOption(['Z'], [], NoArg),
+                          OptionDecl("cp.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("cp.version", [], ["version"], NoArg, Exits)
+                        ]);
+  }
+
+  // The words of a comma-separated attribute list up to the first one that is not an attribute.
+  // `invalid` is that word.
+  method ReadAttributes(list: string) returns (attributes: seq<Attribute>, invalid: OptionalString)
+  {
+    attributes := [];
+    var start := 0;
+    var end := 0;
+    while end <= |list|
+      invariant 0 <= start <= end <= |list| + 1
+      decreases |list| + 1 - end
     {
-      var token := argv[i];
-      if token == "--" { options := false; }
-      else if options && |token| > 2 && CliModel.HasPrefix(token,"--") {
-        var suffix := token[2..];
-        var equal := CliModel.FindChar(suffix,'=');
-        var name := if equal >= 0 then suffix[..equal] else suffix;
-        var found := CliModel.FindLongOption(schema.options,name,true);
-        if found.LongFound? && equal < 0 {
-          if found.decl.arity == CliTypes.OptArg {
-            normalized := normalized[i := token+"="];
-            bare := bare+{i};
-          } else if found.decl.arity == CliTypes.ReqArg && i+1 < |argv| { i := i+1; }
+      if end == |list| || list[end] == ',' {
+        var word := list[start..end];
+        var matched := CliText.MatchWord(word, AttributeWords());
+        if !matched.WordMatched? {
+          return attributes, Some(word);
         }
-      } else if options && |token| > 1 && token[0] == '-' {
-        var short := CliModel.ParseShortFrom(argv,schema.options,i,token,1,[]);
-        if short.ShortParsed? && short.consumesNext { i := i+1; }
+        attributes := attributes + [matched.meaning];
+        start := end + 1;
+        end := end + 1;
+      } else {
+        end := end + 1;
       }
-      i := i+1;
     }
-    result := Cli.Parse(normalized,schema,config);
-    if result.ParseSuccess? {
-      var parsed := result.parsed;
-      var occurrences := parsed.options;
-      i := 0;
-      while i < |occurrences|
-        invariant 0 <= i <= |occurrences|
-        invariant |occurrences| == |parsed.options|
-        decreases |occurrences|-i
-      {
-        var occurrence := occurrences[i];
-        if occurrence.tokenIndex in bare && 0 <= occurrence.tokenIndex < |argv| {
-          occurrences := occurrences[i := occurrence.(value := CliTypes.None, rawToken := argv[occurrence.tokenIndex])];
-        }
-        i := i+1;
-      }
-      result := CliTypes.ParseSuccess(parsed.(options := occurrences));
-    }
+    invalid := None;
   }
 
-  datatype ArgumentMatch = Matched(value: string) | Unmatched(ambiguous: bool)
-
-  function MatchingArguments(value: string, names: seq<string>, meanings: seq<string>): seq<string>
-    requires |names| == |meanings|
-    decreases |names|
+  // The options are read in order. A second -t and a value that GNU rejects while it reads the options end
+  // the reading; so do --help and --version, which are the last recorded options.
+  method Decode(parsed: ParsedArgs) returns (raw: CpCmdRaw)
   {
-    if |names| == 0 then []
-    else (if CliModel.HasPrefix(names[0],value) then [meanings[0]] else []) + MatchingArguments(value,names[1..],meanings[1..])
-  }
-
-  function ExactArgument(value: string, names: seq<string>, meanings: seq<string>): CliTypes.OptionalString
-    requires |names| == |meanings|
-    decreases |names|
-  {
-    if |names| == 0 then CliTypes.None
-    else if names[0] == value then CliTypes.Some(meanings[0])
-    else ExactArgument(value,names[1..],meanings[1..])
-  }
-
-  function MatchArgument(value: string, names: seq<string>, meanings: seq<string>): ArgumentMatch
-    requires |names| == |meanings|
-  {
-    var exact := ExactArgument(value,names,meanings);
-    var matches := MatchingArguments(value,names,meanings);
-    if exact.Some? then Matched(exact.value)
-    else if |matches| > 0 && (forall i | 0 <= i < |matches| :: matches[i] == matches[0]) then Matched(matches[0])
-    else Unmatched(|matches| > 0)
-  }
-
-  function PreserveArguments(): seq<string> { ["mode","timestamps","ownership","links","context","xattr","all"] }
-  function UpdateArguments(): seq<string> { ["all","none","none-fail","older"] }
-  function BackupArguments(): seq<string> { ["none","off","simple","never","existing","nil","numbered","t"] }
-  function BackupMeanings(): seq<string> { ["off","off","simple","simple","existing","existing","numbered","numbered"] }
-  function BackupControl(value: string): ArgumentMatch {
-    MatchArgument(value,BackupArguments(),BackupMeanings())
-  }
-
-  // CLI normalization is fixed with Decode. Runtime Path helpers are separate
-  // candidate-owned declarations and never call this decoder-only routine.
-  ghost predicate TrimmedForDecode(path: string, trimmed: string)
-  {
-    if |path| == 0 then
-      trimmed == ""
-    else if forall i :: 0 <= i < |path| ==> path[i] == '/' then
-      trimmed == "/"
-    else
-      exists end: int ::
-        0 < end <= |path| &&
-        trimmed == path[..end] &&
-        path[end - 1] != '/' &&
-        forall i :: end <= i < |path| ==> path[i] == '/'
-  }
-
-  method TrimForDecode(path: string) returns (trimmed: string)
-    ensures TrimmedForDecode(path, trimmed)
-  {
-    if |path| == 0 {
-      trimmed := "";
-      return;
-    }
-
-    var allSlash := true;
-    var i := 0;
-    while i < |path|
-      invariant 0 <= i <= |path|
-      invariant allSlash ==> forall j :: 0 <= j < i ==> path[j] == '/'
-      invariant !allSlash ==> exists j :: 0 <= j < i && path[j] != '/'
-      decreases |path| - i
-    {
-      if path[i] != '/' {
-        allSlash := false;
-      }
-      i := i + 1;
-    }
-
-    if allSlash {
-      trimmed := "/";
-      return;
-    }
-
-    var end := |path|;
-    while 0 < end && path[end - 1] == '/'
-      invariant 0 < end <= |path|
-      invariant forall j :: end <= j < |path| ==> path[j] == '/'
-      invariant exists j :: 0 <= j < end && path[j] != '/'
-      decreases end
-    {
-      end := end - 1;
-    }
-
-    trimmed := path[..end];
-  }
-
-  method Decode(parsed: CliTypes.ParsedArgs) returns (raw: CpCmdRaw) {
-    var mode := Run;
-    var target := CliTypes.None;
-    var noTarget, recursive, explicitFollow := false, false, false;
-    var follow, force, skip, verbose, remove := true, false, false, false, false;
-    var hard, symbolic, attributes, preserveMode, preserveTimes := false, false, false, false, false;
-    var commandFollow, oneFileSystem, keepDirectorySymlink, strip := false,false,false,false;
-    var update := "all";
-    var defaultMode,preserveLinks,parents := false,false,false;
-    var backupEnabled := false;
-    var backupControl,backupSuffix := CliTypes.None,CliTypes.None;
-    var error := NoError;
-    var i := 0;
-    while i < |parsed.options|
-      decreases |parsed.options| - i
+    raw := CpCmdRaw(ModeRun, parsed.positionals, None, false, false, DerefUnsaid, false, false, false, false,
+                    false, false, false, false, false, false, false, false, [], UpdateNotGiven, false, None, None);
+    var leftOut: OptionalString := None;
+    for i := 0 to |parsed.options|
     {
       var option := parsed.options[i];
-      if option.key == "help" { mode := Help; break; }
-      if option.key == "version" { mode := Version; break; }
-      if option.key == "target" && option.value.Some? {
-        if target.Some? { error := MultipleTargets; }
-        target := option.value;
+      var value := if option.value.Some? then option.value.value else "";
+      if option.key == "cp.help" { raw := raw.(mode := ModeHelp); return; }
+      if option.key == "cp.version" { raw := raw.(mode := ModeVersion); return; }
+      if option.key == "cp.attributes-only" { raw := raw.(attributesOnly := true); }
+      if option.key == "cp.backup" || option.key == "cp.b" { raw := raw.(backup := true); }
+      if option.key == "cp.backup" && option.value.Some? { raw := raw.(backupControl := option.value); }
+      if option.key == "cp.copy-contents" { raw := raw.(copyContents := true); }
+      if option.key == "cp.d" {
+        raw := raw.(dereference := DerefNever, preservations := raw.preservations + [PreserveLinksOnly]);
       }
-      if option.key == "noTarget" { noTarget := true; }
-      if option.key == "recursive" { recursive := true; }
-      if option.key == "follow" { follow := true; explicitFollow := true; commandFollow := false; }
-      if option.key == "commandFollow" { follow := true; explicitFollow := true; commandFollow := true; }
-      if option.key == "oneFileSystem" { oneFileSystem := true; }
-      if option.key == "keepDirectorySymlink" { keepDirectorySymlink := true; }
-      if option.key == "strip" { strip := true; }
-      if option.key == "noFollow" { follow := false; explicitFollow := true; commandFollow := false; }
-      if option.key == "force" { force := true; }
-      if option.key == "skip" { skip := true; }
-      if option.key == "verbose" { verbose := true; }
-      if option.key == "remove" { remove := true; }
-      if option.key == "preserveLinks" { preserveLinks := true; follow := false; explicitFollow := true; commandFollow := false; }
-      if option.key == "hard" { hard := true; }
-      if option.key == "symbolic" { symbolic := true; }
-      if option.key == "attributes" { attributes := true; }
-      if option.key == "parents" { parents := true; }
-      if option.key == "backup" || option.key == "backupShort" { backupEnabled := true; }
-      if option.key == "backup" && option.value.Some? { backupControl := option.value; }
-      if option.key == "suffix" { backupEnabled := true; backupSuffix := option.value; }
-      if option.key == "older" { update := "older"; }
-      if option.key == "update" {
-        var value := if option.value.Some? then option.value.value else "older";
-        var matched := MatchArgument(value,UpdateArguments(),UpdateArguments());
-        if matched.Unmatched? { error := InvalidUpdate(value,matched.ambiguous); break; }
-        update := matched.value;
+      if option.key == "cp.dereference" { raw := raw.(dereference := DerefAlways); }
+      if option.key == "cp.force" { raw := raw.(force := true); }
+      if option.key == "cp.H" { raw := raw.(dereference := DerefCommandLine); }
+      if option.key == "cp.link" { raw := raw.(link := true); }
+      if option.key == "cp.no-clobber" { raw := raw.(noClobber := true); }
+      if option.key == "cp.no-dereference" { raw := raw.(dereference := DerefNever); }
+      if option.key == "cp.no-preserve" {
+        var attributes, invalid := ReadAttributes(value);
+        if invalid.Some? { raw := raw.(mode := ModeInvalidNoPreserve(invalid.value)); return; }
+        raw := raw.(preservations := raw.preservations + [NoPreserve(attributes)]);
       }
-      if option.key == "preserve" || option.key == "noPreserve" {
-        var value := if option.value.Some? then option.value.value else "mode,timestamps,ownership";
-        var enable := option.key == "preserve";
-        var remaining := value;
-        var more := true;
-        while more
-          decreases |remaining|, if more then 1 else 0
-        {
-          var comma := CliModel.FindChar(remaining,',');
-          var word := if comma < 0 then remaining else remaining[..comma];
-          var matched := MatchArgument(word,PreserveArguments(),PreserveArguments());
-          if matched.Unmatched? { error := InvalidPreserve(word,enable,matched.ambiguous); break; }
-          if matched.value == "mode" || matched.value == "all" { preserveMode := enable; defaultMode := !enable; }
-          if matched.value == "timestamps" || matched.value == "all" { preserveTimes := enable; }
-          if matched.value == "links" || matched.value == "all" { preserveLinks := enable; }
-          // Ownership, xattrs and security contexts have no faithful setters in
-          // this IO model. Their preservation remains outside the input domain;
-          // disabling them is fully representable and needs no filesystem call.
-          if comma < 0 { more := false; }
-          else { remaining := remaining[comma+1..]; }
+      if option.key == "cp.no-target-directory" { raw := raw.(noTargetDirectory := true); }
+      if option.key == "cp.one-file-system" { raw := raw.(oneFileSystem := true); }
+      if option.key == "cp.parents" { raw := raw.(parents := true); }
+      if option.key == "cp.preserve" {
+        if option.value.None? {
+          raw := raw.(preservations := raw.preservations + [PreserveDefault]);
+        } else {
+          var attributes, invalid := ReadAttributes(value);
+          if invalid.Some? { raw := raw.(mode := ModeInvalidPreserve(invalid.value)); return; }
+          raw := raw.(preservations := raw.preservations + [Preserve(attributes)]);
         }
-        if error != NoError { break; }
       }
-      i := i + 1;
-    }
-    if error == NoError && noTarget && target.Some? { error := TargetConflict; }
-    if error == NoError && hard && symbolic { error := LinkConflict; }
-    if skip { update := "none"; }
-    if error == NoError && backupEnabled && (skip || update == "none" || update == "none-fail") { error := BackupConflict; }
-    if recursive && !explicitFollow && !hard { follow := false; }
-    var operands := parsed.positionals;
-    if strip {
-      var normalized: seq<string> := [];
-      var j := 0;
-      while j < |operands|
-        decreases |operands| - j
-      {
-        if target.Some? || j+1 < |operands| {
-          var value := TrimForDecode(operands[j]);
-          normalized := normalized + [value];
-        } else { normalized := normalized + [operands[j]]; }
-        j := j+1;
+      if option.key == "cp.recursive" { raw := raw.(recursive := true); }
+      if option.key == "cp.remove-destination" { raw := raw.(removeDestination := true); }
+      if option.key == "cp.sparse" {
+        if !CliText.MatchWord(value, SparseWords()).WordMatched? {
+          raw := raw.(mode := ModeInvalidSparse(value));
+          return;
+        }
+        if leftOut.None? { leftOut := Some("--sparse"); }
       }
-      operands := normalized;
+      if option.key == "cp.reflink" {
+        if option.value.Some? && !CliText.MatchWord(value, ReflinkWords()).WordMatched? {
+          raw := raw.(mode := ModeInvalidReflink(value));
+          return;
+        }
+        if leftOut.None? { leftOut := Some("--reflink"); }
+      }
+      if option.key == "cp.strip-trailing-slashes" { raw := raw.(stripTrailingSlashes := true); }
+      if option.key == "cp.suffix" { raw := raw.(backup := true, suffix := option.value); }
+      if option.key == "cp.symbolic-link" { raw := raw.(symbolicLink := true); }
+      if option.key == "cp.target-directory" {
+        if raw.targetDirectory.Some? { raw := raw.(mode := ModeManyTargets); return; }
+        raw := raw.(targetDirectory := option.value);
+      }
+      if option.key == "cp.update" {
+        if option.value.None? {
+          raw := raw.(update := UpdateWithoutValue);
+        } else {
+          var matched := CliText.MatchWord(value, UpdateWords());
+          if !matched.WordMatched? { raw := raw.(mode := ModeInvalidUpdate(value)); return; }
+          raw := raw.(update := UpdateValue(matched.meaning));
+        }
+      }
+      if option.key == "cp.u" { raw := raw.(update := UpdateWithoutValue); }
+      if option.key == "cp.verbose" { raw := raw.(verbose := true); }
+      if option.key == "cp.keep-directory-symlink" { raw := raw.(keepDirectorySymlink := true); }
     }
-    raw := CpCmdRaw(mode, operands, target, noTarget,
-                    CopyPolicy(recursive,follow,force,skip,verbose,remove,hard,symbolic,attributes,preserveMode,preserveTimes,update,commandFollow,oneFileSystem,keepDirectorySymlink,CreationPolicy(defaultMode,preserveLinks,parents,BackupSettings(backupEnabled,backupControl,backupSuffix),false)),error);
+    // A left-out option is reported only when the options end.
+    if leftOut.Some? { raw := raw.(mode := ModeUnsupported(leftOut.value)); }
   }
 }

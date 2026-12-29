@@ -35,32 +35,25 @@ its identity to the set of its ancestors and a mode change adds no identity
 
 ### Implementation
 
-[CpCore.Discover](../bench/utils/cp/Impl/CpCore.dfy#L303) builds a source tree from
-metadata and directory observations, checking recursion, ancestor identities,
-symlink policy, and filesystem boundaries. Copying then distinguishes data,
-links, and directories. Directories are prepared before their children and receive
-final attributes afterward. [CopyOperand](../bench/utils/cp/Impl/CpCore.dfy#L2058)
-combines parent preparation, duplicate and destination guards, copying, and parent
-attribute restoration. [CopyBatch](../bench/utils/cp/Impl/CpCore.dfy#L2115) carries
-hard-link and previous-destination information between operands. Data copying
-retains read and write failure stages, including committed bytes; force and backup
-policies may perform additional filesystem operations after an initial failure.
+[`Run`](../bench/utils/cp/Impl/CpCore.dfy) takes the operands as GNU's `do_copy` does, and `Copy`
+takes one source as `copy_internal` does: it looks at the source and the destination, decides
+whether the two are the same file, whether the destination is skipped, backed up or removed, and
+then copies data, makes a link, or makes a directory and copies its entries. A directory is listed
+completely and closed before anything below it is copied, as gnulib's `savedir` does, and its
+entries are taken in the order of their inode numbers. A memory of copied files links later names
+of a file, and finds a directory that is copied into itself. `MakeParents` and `Reprotect` carry
+`--parents`. The recursion is bounded by the number of directories above a source.
 
 ### Proof idea
 
-[CpSpec.SourceTreeFields](../bench/utils/cp/Spec/CpSpec.dfy#L1337) characterizes the
-observed source hierarchy, including omitted, cyclic, and failed sources.
-[CopyTree](../bench/utils/cp/Spec/CpSpec.dfy#L1425) and
-[ChildrenFields](../bench/utils/cp/Spec/CpSpec.dfy#L1570) relate recursive effects through
-intermediate filesystems and ordered output fragments. They preserve partial
-progress and permit a child sequence to stop when self-copy is detected.
-[BatchOutcome](../bench/utils/cp/Spec/CpSpec.dfy#L1767) requires one operand relation per
-source, connected filesystem and link-map states, and success exactly when every
-operand succeeds. Most proof work lives in the Core methods' contracts and loop
-invariants. [RunCore](../bench/utils/cp/Impl/CpCore.dfy#L2318) directly assembles the
-command relation and stream publication into `Spec`; the separate
-[CpProof.CoreSummaryImpliesSpec](../bench/utils/cp/Proof/CpProof.dfy#L10) merely exposes
-that already-established result. Failed copies do not imply rollback.
+[`PreparedSpec`](../bench/utils/cp/Spec/CpSpec.dfy) states the run. `Configure` gives the settings
+that GNU derives from the options and the environment, and `Ran` the operands. `Copied` states one
+source: `SameFileCheck` and `Prepared` say what happens to an existing destination, `Delivered` and
+`Tabulated` which of the copies are made, `Entries` the copies of the entries of a directory one
+after another, and `Reprotected` the permissions that `--parents` gives back. Each call is bound to
+its contract in the shared IO model, so partial effects of a failed run are stated too. Each method
+of the Core ensures the relation of the same step; `CpProof` holds the lemmas about backup numbers
+and about the chains of copies.
 
 ## du
 

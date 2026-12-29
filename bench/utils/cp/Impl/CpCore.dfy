@@ -1,2373 +1,2245 @@
-include "../../../core/Utf8.dfy"
-include "../Spec/CpPathSpec.dfy"
 include "../Spec/CpSpec.dfy"
-include "../Proof/CpPathProof.dfy"
-include "CpPathCore.dfy"
-include "../Proof/CpPathBridge.dfy"
+include "../Proof/CpProof.dfy"
 
 module CpCore {
-  import Text = CpSpec
   import BenchIO
-  import BW = BenchWorld
   import C = IOContract
-  import S = CpSchema
-  import Spec = CpSpec
-  import Proof = CpPathProof
-  import Paths = CpPathCore
-  import PathProof = CpPathBridge
-  import PathSpec = CpPathSpec
-  import Results
-  import CliModel
+  import Errno = Errnos
+  import CliText
   import Utf8 = Utf8Semantics
+  import Quote = StringEscaping
+  import PathNames
+  import S = CpSpec
+  import Proof = CpProof
+  import opened CliTypes
+  import opened BenchWorld
+  import opened Emission
+  import opened CpSchema
 
-  method Metadata(path: string, follow: bool, io: BenchIO.IO) returns (meta: Spec.Metadata)
-    ensures Spec.MetadataFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,follow,meta)
+  // `context` holds the observations of this run.
+  ghost predicate Current(context: S.Observed, io: BenchIO.IO)
+    reads io.nowRegion, io.umaskRegion, io.credentialsRegion, io.trustedFilesystemRegion, io.trustedStreamsRegion,
+          io.stdinRegion, io.trustedNativeFailuresRegion, io.statusObservationsRegion, io.dirHandlesRegion
   {
-    hide C.GetFileTimesSpec;
-    var result := io.GetFileTimes(path,follow);
-    meta := Spec.Metadata(result.Ok?,C.ResultErrno(result),
-                          C.ResultValue(result,BW.FileTimeStatus(0,0,0,0,false,false,0,0,0)));
+    hide *;
+    context.now == io.now() && context.umask == io.umask() && context.credentials == io.credentials() &&
+    context.trusted == io.trustedFilesystem() && context.streams == io.trustedStreams() &&
+    context.input.bytes == io.stdin().bytes && context.failures == io.trustedNativeFailures() &&
+    context.statuses == io.statusObservations() && context.handles == io.dirHandles()
   }
 
-  method Quoted(path: string, io: BenchIO.IO) returns (value: BW.Bytes)
-    ensures value == Spec.Q(path)
-  { value := io.QuoteafPath(path); }
+  // ----- Diagnostics -----
 
-  method Reason(err: int, io: BenchIO.IO) returns (value: string)
-    ensures value == Spec.E(err)
-  { value := io.GetCLocaleErrnoText(err); }
-
-  method NameConcat(directory: string, base: string) returns (value: string)
-    ensures Spec.NameConcat(directory,base,value)
+  method Reason(err: int, io: BenchIO.IO) returns (text: Bytes)
+    ensures text == S.Reason(err)
   {
-    var trimmed := Paths.TrimTrailingSlashes(directory);
-    Proof.TrimmedSummaryGivesRelation(directory,trimmed);
-    value := Spec.JoinTrimmed(trimmed,base);
+    var message := io.GetCLocaleErrnoText(err);
+    text := Utf8.Encode(message);
   }
 
-  method Target(directory: string, source: string) returns (value: string)
-    ensures Spec.TargetFields(directory,source,value)
+  method Failure(what: Bytes, path: Path, err: int, io: BenchIO.IO) returns (part: Part)
+    ensures part == Diag(S.Failure(what, path, err))
   {
-    var base := Paths.ComputeBasenameValue(source);
-    PathProof.BasenameValueSummaryGivesRelation(source,base);
-    value := NameConcat(directory,if base == ".." then "." else base);
+    var reason := Reason(err, io);
+    part := Diag(what + " " + S.Quoted(path) + ": " + reason + "\n");
   }
 
-  method ParentsTarget(directory: string, source: string) returns (value: string)
-    ensures Spec.ParentsTargetFields(directory,source,value)
+  method LinkFailure(what: Bytes, path: Path, source: Path, err: int, io: BenchIO.IO) returns (part: Part)
+    ensures part == Diag(S.LinkFailure(what, path, source, err))
   {
-    var trimmed := Paths.TrimTrailingSlashes(source);
-    Proof.TrimmedSummaryGivesRelation(source,trimmed);
-    value := NameConcat(directory,trimmed);
+    var reason := Reason(err, io);
+    part := Diag(what + " " + S.Quoted(path) + " to " + S.Quoted(source) + ": " + reason + "\n");
   }
 
-  lemma MetadataIdentityInFilesystem(fs: BW.FileSystem, provider: Spec.FilesystemProvider,
-                                     path: string, follow: bool, meta: Spec.Metadata)
-    requires Spec.MetadataFields(fs,provider,path,follow,meta)
-    requires meta.ok
-    ensures Spec.Identity(meta) in Spec.Identities(fs)
+  // ----- Observations -----
+
+  method Stat(path: Path, follow: bool, io: BenchIO.IO, ghost context: S.Observed) returns (found: S.Lookup)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Looked(context, io.fs(), path, follow, found)
   {
-    var request := BW.FilesystemQuery(fs,path,follow);
-    var observation := provider.filesystem(request);
-    var target := C.ResolvePathForMetadataFields(fs,path,follow).v;
-    var id := BW.FsIdAt(fs,target);
-    assert id in fs.inodes;
-    assert Spec.Identity(meta) == (fs.inodes[id].hostKey.device,fs.inodes[id].hostKey.inode);
+    ghost var ordinal := io.statusCursor();
+    var result := io.GetFileStatus(path, follow);
+    if result.Ok? {
+      found := S.Found(result.v);
+    } else {
+      found := S.Unfound(C.ResultErrno(result));
+    }
+    assert S.Looked(context, io.fs(), path, follow, found) by {
+      reveal S.Looked(), C.GetFileStatusSpec();
+    }
   }
 
-  method {:isolate_assertions} Enumerate(path: string, io: BenchIO.IO) returns (entries: seq<Spec.DirectoryName>, err: int, wasOpened: bool)
+  method ReadListing(path: Path, io: BenchIO.IO, ghost context: S.Observed)
+    returns (entries: seq<S.Entry>, err: int)
+    requires Current(context, io)
     modifies io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.Enumeration(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err)
-    ensures Spec.EnumerationWithOpen(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err,wasOpened)
+    ensures Current(context, io)
+    ensures S.Listed(context, io.fs(), path, entries, err)
   {
-    reveal Spec.Enumeration(), Spec.EnumerationWithOpen();
-    ghost var initial := io.dirHandles();
-    var result := io.OpenDir(path,false);
-    wasOpened := result.Ok?;
-    entries := [];
-    err := C.ResultErrno(result);
-    ghost var openedHandles := io.dirHandles();
+    hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
+    ghost var handles := io.dirHandles();
+    var result := io.OpenDir(path, false);
+    entries, err := [], 0;
     if result.Err? {
-      assert Spec.EnumerationWithOpen(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err,wasOpened) by {
-        hide *;
-        reveal Spec.EnumerationWithOpen();
+      err := C.ResultErrno(result);
+      assert err != 0 by {
+        reveal C.OpenDirSpec, C.OpenDirContractFields, C.OpenDirOutcomeFields, Errno.EINVAL;
       }
-      assert Spec.Enumeration(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err) by {
-        hide *;
-        reveal Spec.Enumeration();
-      }
+      assert C.OpenDirSpec(io.fs(), context.handles, context.failures, io.dirHandles(), path, false, false, 0, err);
       return;
     }
     var handle := result.v;
-    assert C.OpenDirSpec(io.fs(),initial,io.trustedNativeFailures(),openedHandles,path,false,true,handle,0) by {
-      hide *;
-      reveal C.ResultValue(), C.ResultErrno();
+    ghost var first := io.dirHandles();
+    assert C.OpenDirSpec(io.fs(), context.handles, context.failures, first, path, false, true, handle, 0);
+    assert handle !in handles && handle in first && first == handles[handle := first[handle]] by {
+      reveal C.OpenDirSpec, C.OpenDirContractFields;
     }
-    assert handle !in initial && openedHandles.Keys == initial.Keys + {handle} by {
-      hide *;
-      reveal C.OpenDirSpec(), C.OpenDirContractFields();
-    }
-    ghost var states := [io.dirHandles()];
-    ghost var kinds: seq<BW.DirectoryEntryKind> := [];
+    ghost var states: seq<map<int, DirHandleState>> := [first];
+    ghost var last := first;
+    ghost var lastKind := UnknownDirentKind;
     while true
-      invariant handle in io.dirHandles()
-      invariant io.dirHandles().Keys == openedHandles.Keys
-      invariant forall other | other in initial :: io.dirHandles()[other] == initial[other]
-      invariant |states| == |entries| + 1 && |kinds| == |entries|
-      invariant states[0] == openedHandles && states[|entries|] == io.dirHandles()
-      invariant forall i | 0 <= i < |entries| ::
-                  C.ReadDirSpec(io.fs(),states[i],io.trustedNativeFailures(),states[i+1],handle,true,entries[i].name,kinds[i],0) &&
-                  C.ReadDirInodeFields(io.fs(),states[i],handle,entries[i].name,true,entries[i].inode)
-      decreases |io.dirHandles()[handle].remaining|
+      invariant Current(context.(handles := io.dirHandles()), io)
+      invariant handle in io.dirHandles() && io.dirHandles() == handles[handle := io.dirHandles()[handle]]
+      invariant C.OpenDirectoryUnchangedFields(io.fs(), io.dirHandles(), io.directoryOrigins(), handle)
+      invariant |states| == |entries| + 1 && states[0] == first && states[|entries|] == io.dirHandles()
+      invariant forall k | 0 <= k < |entries| :: S.Gave(context, io.fs(), handle, states[k], entries[k], states[k + 1])
+      invariant err == 0
+      decreases io.dirHandles()[handle].remaining
     {
       ghost var before := io.dirHandles();
-      var item := io.ReadDir(handle);
-      if item.Err? || item.v.DirectoryEnd? {
-        err := C.ResultErrno(item);
-        assert io.dirHandles() == before by {
-          hide *;
-          reveal C.ReadDirSpec(), C.ReadDirContractFields();
+      var entry := io.ReadDir(handle);
+      if entry.Err? || entry.v.DirectoryEnd? {
+        err := C.ResultErrno(entry);
+        last := io.dirHandles();
+        assert C.ReadDirSpec(io.fs(), before, context.failures, last, handle, false, "", lastKind, err);
+        assert last == before by {
+          reveal C.ReadDirSpec, C.ReadDirContractFields;
         }
-        assert C.ReadDirSpec(io.fs(),states[|entries|],io.trustedNativeFailures(),states[|entries|],handle,false,"",BW.UnknownDirentKind,err);
         break;
       }
-      assert C.ReadDirSpec(io.fs(),before,io.trustedNativeFailures(),io.dirHandles(),handle,true,item.v.name,item.v.kind,0) by {
-        hide *;
-        assert item.Ok? && item.v.DirectoryItem? && C.ResultErrno(item) == 0;
+      assert C.ReadDirSpec(io.fs(), before, context.failures, io.dirHandles(), handle, true, entry.v.name,
+                           entry.v.kind, 0);
+      assert handle in io.dirHandles() && io.dirHandles()[handle].remaining < before[handle].remaining &&
+             io.dirHandles() == handles[handle := io.dirHandles()[handle]] by {
+        reveal C.ReadDirSpec, C.ReadDirContractFields;
       }
-      assert C.ReadDirInodeFields(io.fs(),before,handle,item.v.name,true,item.v.inode);
-      ghost var previousEntries, previousKinds, previousStates := entries,kinds,states;
-      entries := entries + [Spec.DirectoryName(item.v.name,item.v.inode)];
-      kinds := kinds + [item.v.kind];
+      var item := S.Entry(entry.v.name, entry.v.inode);
+      assert S.Gave(context, io.fs(), handle, before, item, io.dirHandles()) by {
+        reveal S.Gave();
+      }
+      entries := entries + [item];
       states := states + [io.dirHandles()];
-      assert forall j | 0 <= j < |entries| ::
-          C.ReadDirSpec(io.fs(),states[j],io.trustedNativeFailures(),states[j+1],handle,true,entries[j].name,kinds[j],0) &&
-          C.ReadDirInodeFields(io.fs(),states[j],handle,entries[j].name,true,entries[j].inode) by {
-        hide *;
-        forall j | 0 <= j < |entries|
-          ensures C.ReadDirSpec(io.fs(),states[j],io.trustedNativeFailures(),states[j+1],handle,true,entries[j].name,kinds[j],0)
-          ensures C.ReadDirInodeFields(io.fs(),states[j],handle,entries[j].name,true,entries[j].inode)
-        {
-          if j < |previousEntries| {
-            assert entries[j] == previousEntries[j] && kinds[j] == previousKinds[j];
-            assert states[j] == previousStates[j] && states[j+1] == previousStates[j+1];
-          } else {
-            assert j == |previousEntries|;
-            assert states[j] == before;
-          }
-        }
-      }
     }
-    ghost var finalHandles := io.dirHandles();
-    assert finalHandles.Keys == openedHandles.Keys;
-    assert forall other | other in initial :: finalHandles[other] == initial[other];
-    ghost var readErr := err;
-    var closeResult := io.CloseDir(handle);
-    if err == 0 { err := C.ResultErrno(closeResult); }
-    assert io.dirHandles() == initial by {
-      hide *;
-      reveal C.CloseDirSpec(), C.CloseDirContractFields();
-      assert io.dirHandles() == finalHandles - {handle};
-      assert io.dirHandles().Keys == initial.Keys;
-      forall other | other in initial
-        ensures io.dirHandles()[other] == initial[other]
+    ghost var end := states[|entries|];
+    var closed := io.CloseDir(handle);
+    assert C.CloseDirSpec(last, context.failures, context.handles, handle, closed.Ok?, C.ResultErrno(closed)) &&
+           io.dirHandles() == handles by {
+      reveal C.CloseDirSpec, C.CloseDirContractFields;
+    }
+    assert C.ReadDirSpec(io.fs(), end, context.failures, last, handle, false, "", lastKind, err);
+    assert S.Listed(context, io.fs(), path, entries, err) by {
+      reveal S.Listed();
+    }
+  }
+
+  // Entries in the order of their inode numbers.
+  method SortByInode(entries: seq<S.Entry>) returns (ordered: seq<S.Entry>)
+    ensures S.InodeOrder(entries, ordered)
+  {
+    ordered := [];
+    for i := 0 to |entries|
+      invariant multiset(ordered) == multiset(entries[..i])
+      invariant forall j, l | 0 <= j < l < |ordered| :: ordered[j].inode <= ordered[l].inode
+    {
+      var k := 0;
+      while k < |ordered| && ordered[k].inode <= entries[i].inode
+        invariant 0 <= k <= |ordered|
+        invariant forall j | 0 <= j < k :: ordered[j].inode <= entries[i].inode
       {
-        assert other != handle;
+        k := k + 1;
       }
+      assert ordered == ordered[..k] + ordered[k..];
+      assert entries[..i + 1] == entries[..i] + [entries[i]];
+      ordered := ordered[..k] + [entries[i]] + ordered[k..];
     }
-    assert Spec.EnumerationWithOpen(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err,wasOpened) by {
-      hide *;
-      reveal Spec.EnumerationWithOpen();
-    }
-    assert Spec.Enumeration(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err) by {
-      hide *;
-      reveal Spec.Enumeration();
-    }
-
+    assert entries[..|entries|] == entries;
   }
 
-  method InsertEntry(entries: seq<Spec.DirectoryName>, entry: Spec.DirectoryName)
-    returns (result: seq<Spec.DirectoryName>)
-    requires Spec.SortedEntries(entries)
-    ensures Spec.SortedEntries(result)
-    ensures multiset(result) == multiset(entries) + multiset{entry}
-  {
-    var i := 0;
-    while i < |entries| && entries[i].inode <= entry.inode
-      invariant 0 <= i <= |entries|
-      invariant forall j | 0 <= j < i :: entries[j].inode <= entry.inode
-      decreases |entries|-i
-    { i := i+1; }
-    result := entries[..i] + [entry] + entries[i..];
-    assert entries == entries[..i] + entries[i..];
-    assert multiset([entry]) == multiset{entry};
-    forall j,k | 0 <= j < k < |result|
-      ensures result[j].inode <= result[k].inode
-    {
-      if j < i && k < i { assert result[j] == entries[j] && result[k] == entries[k]; }
-      else if j < i && k == i { assert result[k] == entry; }
-      else if j < i { assert result[j] == entries[j] && result[k] == entries[k-1]; }
-      else if j == i { assert result[j] == entry && result[k] == entries[k-1]; }
-      else { assert result[j] == entries[j-1] && result[k] == entries[k-1]; }
-    }
-  }
-
-  method SortEntries(entries: seq<Spec.DirectoryName>) returns (result: seq<Spec.DirectoryName>)
-    ensures Spec.SortedEntries(result)
-    ensures multiset(result) == multiset(entries)
-  {
-    result := [];
-    var i := 0;
-    while i < |entries|
-      invariant 0 <= i <= |entries|
-      invariant Spec.SortedEntries(result)
-      invariant multiset(result) == multiset(entries[..i])
-      decreases |entries|-i
-    {
-      result := InsertEntry(result,entries[i]);
-      assert entries[..i+1] == entries[..i] + [entries[i]];
-      i := i+1;
-    }
-    assert entries[..i] == entries;
-  }
-
-  lemma LookupBoundaryContains(fs: BW.FileSystem, path: string)
-    ensures C.TerminalNoFollowResultFields(fs,path).Ok? ==> BW.FsContainsPath(fs,path)
-    ensures C.DirectNoFollowResultFields(fs,path).Ok? ==> BW.FsContainsPath(fs,path)
-  {
-  }
-
-  lemma FollowedRawResultIsNotSymlink(fs: BW.FileSystem, segments: seq<string>, i: nat,
-                                      current: string, seen: set<string>, fuel: nat, directory: bool)
-    requires i <= |segments|
-    ensures var result := C.ResolveRawSymlinkSegmentsFields(fs,segments,i,current,seen,fuel,true,false,directory);
-            result.Ok? ==> !BW.FsNodeAt(fs,result.v).Symlink?
-    decreases fuel, |segments|-i
+  method SameName(a: Path, aHeld: bool, b: Path, bHeld: bool, io: BenchIO.IO, ghost context: S.Observed)
+    returns (same: bool)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.SameName(context, io.fs(), a, aHeld, b, bHeld, same)
   {
     hide *;
-    reveal C.ResolveRawSymlinkSegmentsFields(), C.TerminalNoFollowResultFields(), C.DirectNoFollowResultFields();
-    LookupBoundaryContains(fs,current);
-    if i == |segments| {
-      if C.TerminalNoFollowResultFields(fs,current).Ok? && BW.FsNodeAt(fs,current).Symlink? {
-        var target := BW.FsNodeAt(fs,current).target;
-        if target != "" && fuel > 0 {
-          FollowedRawResultIsNotSymlink(fs,C.RawPathSegmentsFields(target),0,
-                                        if BW.IsAbsolutePath(target) then "/" else BW.ParentPath(current),seen + {current},fuel-1,
-                                        directory || C.HasTrailingSlash(target));
+    reveal S.SameName;
+    if S.BaseName(a) != S.BaseName(b) {
+      return false;
+    }
+    var first := Stat(S.DirName(a), aHeld, io, context);
+    var second := Stat(S.DirName(b), bHeld, io, context);
+    same := first.Found? && second.Found? && first.status.hostKey == second.status.hostKey;
+  }
+
+  method Seen(entries: seq<S.Remembered>, path: Path, key: HostInodeKey, io: BenchIO.IO, ghost context: S.Observed)
+    returns (seen: bool)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Seen(context, io.fs(), entries, path, key, seen)
+  {
+    hide *;
+    for i := 0 to |entries|
+      invariant Current(context, io)
+      invariant forall j | 0 <= j < i && entries[j].key == key ::
+          S.SameName(context, io.fs(), entries[j].path, false, path, false, false)
+    {
+      if entries[i].key == key {
+        var same := SameName(entries[i].path, false, path, false, io, context);
+        if same {
+          assert S.Seen(context, io.fs(), entries, path, key, true) by {
+            reveal S.Seen();
+          }
+          return true;
         }
       }
-    } else if BW.FsContainsPath(fs,current) && BW.FsNodeAt(fs,current).Directory? &&
-              !BW.FixtureOwnerCanSearch(BW.FsNodeAt(fs,current)) {
-    } else if segments[i] == "." || segments[i] == ".." {
-      if C.TerminalNoFollowResultFields(fs,current).Ok? {
-        if BW.FsNodeAt(fs,current).Directory? {
-          FollowedRawResultIsNotSymlink(fs,segments,i+1,
-                                        if segments[i] == ".." then BW.ParentPath(current) else current,seen,fuel,directory);
-        } else if BW.FsNodeAt(fs,current).Symlink? {
-          var target := BW.FsNodeAt(fs,current).target;
-          if target != "" && fuel > 0 {
-            FollowedRawResultIsNotSymlink(fs,C.RawPathSegmentsFields(target)+segments[i..],0,
-                                          if BW.IsAbsolutePath(target) then "/" else BW.ParentPath(current),seen + {current},fuel-1,directory);
-          }
+    }
+    assert S.Seen(context, io.fs(), entries, path, key, false) by {
+      reveal S.Seen();
+    }
+    return false;
+  }
+
+  // ----- The destination -----
+
+  method Destined(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, source: FileStatus, io: BenchIO.IO, ghost context: S.Observed)
+    returns (destination: S.Destination)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Destined(context, settings, raw, job, io.fs(), source, destination)
+  {
+    hide *;
+    reveal S.Destined;
+    if job.vacant || (job.unopened && !S.LooksAtLink(settings, raw, source)) {
+      return S.Absent;
+    }
+    var follow := S.FollowsDestination(settings, raw, source);
+    var result := Stat(job.dst, follow, io, context);
+    if result.Found? {
+      destination := S.Present(result.status);
+    } else if result.err == Errno.ENOENT {
+      destination := S.Absent;
+    } else if result.err == Errno.ELOOP && follow && raw.force {
+      destination := S.Looping;
+    } else {
+      destination := S.Unreadable(result.err);
+    }
+  }
+
+  method Referent(path: Path, status: FileStatus, io: BenchIO.IO, ghost context: S.Observed)
+    returns (referent: S.Lookup)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Referent(context, io.fs(), path, status, referent)
+  {
+    hide *;
+    reveal S.Referent;
+    referent := S.Found(status);
+    if S.IsSymlink(status) {
+      referent := Stat(path, true, io, context);
+    }
+  }
+
+  method Judged(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, source: FileStatus, target: FileStatus, sameLink: bool,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (verdict: S.Verdict)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Judged(context, settings, raw, job, io.fs(), source, target, sameLink, verdict)
+  {
+    hide *;
+    reveal S.Judged;
+    var follows := S.Follows(settings, job);
+    if settings.backup != S.NoBackups {
+      if !sameLink {
+        return if follows && S.IsSymlink(source) && !S.IsSymlink(target) then S.SameFile else S.Proceed;
+      }
+      var same := SameName(job.src, false, job.dst, S.HeldEntry(settings, job.dst), io, context);
+      return if same then S.SameFile else S.Proceed;
+    }
+    if raw.removeDestination && S.IsSymlink(target) {
+      return S.Proceed;
+    }
+    var same := SameName(job.src, false, job.dst, S.HeldEntry(settings, job.dst), io, context);
+    if raw.removeDestination && sameLink && target.linkCount > 1 && !same {
+      return S.Proceed;
+    }
+    if !S.IsSymlink(source) && !S.IsSymlink(target) && source.hostKey != target.hostKey {
+      return S.Proceed;
+    }
+    if raw.symbolicLink && S.IsSymlink(target) {
+      return S.Proceed;
+    }
+    if follows {
+      return S.SameFile;
+    }
+    var first := Referent(job.src, source, io, context);
+    var second := Referent(job.dst, target, io, context);
+    if first.Unfound? || second.Unfound? || first.status.hostKey != second.status.hostKey {
+      verdict := S.Proceed;
+    } else if raw.link {
+      verdict := if S.IsSymlink(target) then S.Proceed else S.Nothing;
+    } else {
+      verdict := S.SameFile;
+    }
+  }
+
+  method Check(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, source: FileStatus, target: FileStatus, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (verdict: S.Verdict)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Checked(context, settings, raw, job, io.fs(), source, target, verdict)
+  {
+    hide *;
+    reveal S.Checked, S.SameFileCheck;
+    if !S.Overwrites(settings) {
+      return S.Proceed;
+    }
+    var same := source.hostKey == target.hostKey;
+    if same && raw.link {
+      return S.Nothing;
+    }
+    if !S.Follows(settings, job) {
+      if S.IsSymlink(source) && S.IsSymlink(target) {
+        var names := SameName(job.src, false, job.dst, S.HeldEntry(settings, job.dst), io, context);
+        return if names then S.SameFile else if settings.backup != S.NoBackups || !same then S.Proceed
+          else S.Nothing;
+      }
+      verdict := Judged(settings, raw, job, source, target, same, io, context);
+      return;
+    }
+    if !same {
+      return S.Proceed;
+    }
+    var first := Stat(job.dst, false, io, context);
+    var second := Stat(job.src, false, io, context);
+    if first.Unfound? || second.Unfound? {
+      return S.Proceed;
+    }
+    if S.IsSymlink(second.status) && S.IsSymlink(first.status) && raw.removeDestination {
+      return S.Proceed;
+    }
+    verdict := Judged(settings, raw, job, second.status, first.status,
+                      second.status.hostKey == first.status.hostKey, io, context);
+  }
+
+  // ----- Backups -----
+
+  // The number of `name` if it is a numbered backup of `base`, 0 if it is not.
+  method ParseVersion(base: string, name: string) returns (version: nat)
+    ensures version > 0 ==> S.NumberedName(base, name, version)
+    ensures forall other: nat | S.NumberedName(base, name, other) :: other == version
+  {
+    forall other: nat | S.NumberedName(base, name, other)
+      ensures |name| >= |base| + 4 && name[..|base| + 2] == base + ".~" && name[|name| - 1] == '~'
+      ensures Proof.Digits(name[|base| + 2..|name| - 1]) && name[|base| + 2] != '0'
+      ensures Proof.Value(name[|base| + 2..|name| - 1]) == other
+    {
+      Proof.NumberedParts(base, name, other);
+    }
+    if |name| < |base| + 4 || name[..|base| + 2] != base + ".~" || name[|name| - 1] != '~' {
+      return 0;
+    }
+    var digits := name[|base| + 2..|name| - 1];
+    if digits[0] == '0' {
+      return 0;
+    }
+    var value: nat := 0;
+    for i := 0 to |digits|
+      invariant Proof.Digits(digits[..i])
+      invariant value == Proof.Value(digits[..i])
+    {
+      if !Proof.Digit(digits[i]) {
+        return 0;
+      }
+      assert digits[..i + 1][..i] == digits[..i];
+      value := value * 10 + (digits[i] as int - '0' as int);
+    }
+    assert digits[..|digits|] == digits;
+    Proof.ValueText(digits);
+    version := value;
+    assert name == name[..|base| + 2] + digits + [name[|name| - 1]];
+  }
+
+  method Highest(base: string, entries: seq<S.Entry>) returns (highest: nat)
+    ensures S.HighestBackup(base, entries, highest)
+  {
+    hide *;
+    reveal S.HighestBackup;
+    highest := 0;
+    for i := 0 to |entries|
+      invariant highest == 0 || exists j | 0 <= j < i :: S.NumberedName(base, entries[j].name, highest)
+      invariant forall j, version: nat | 0 <= j < i && S.NumberedName(base, entries[j].name, version) ::
+          version <= highest
+    {
+      var version := ParseVersion(base, entries[i].name);
+      if version > highest {
+        highest := version;
+      }
+    }
+  }
+
+  method BackupName(
+    kind: S.BackupKind, suffix: string, path: Path, io: BenchIO.IO, ghost context: S.Observed)
+    returns (name: Path)
+    requires Current(context, io) && kind != S.NoBackups
+    modifies io.dirHandlesRegion
+    ensures Current(context, io)
+    ensures S.BackupName(context, kind, suffix, io.fs(), path, name)
+  {
+    hide *;
+    reveal S.BackupName;
+    if kind == S.SimpleBackups {
+      return path + suffix;
+    }
+    var entries, err := ReadListing(S.DirName(path), io, context);
+    var highest := Highest(S.BaseName(path), entries);
+    if kind == S.ExistingBackups && highest == 0 {
+      name := path + suffix;
+    } else {
+      name := PathNames.NumberedBackupPath(path, highest + 1);
+    }
+  }
+
+  method SourceIsBackup(
+    settings: S.Settings, job: S.Job, source: FileStatus, io: BenchIO.IO, ghost context: S.Observed)
+    returns (holds: bool)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.SourceIsBackup(context, settings, job, io.fs(), source, holds)
+  {
+    hide *;
+    reveal S.SourceIsBackup;
+    if settings.backup == S.NumberedBackups || S.LastPart(job.src) != S.LastPart(job.dst) + settings.suffix {
+      return false;
+    }
+    var result := Stat(job.dst + settings.suffix, true, io, context);
+    holds := result.Found? && result.status.hostKey == source.hostKey;
+  }
+
+  // ----- Before the copy -----
+
+  // How a source that is done with before the copy, or one for which the way is free, leaves the run.
+  datatype Prep =
+    | Halt(memory: S.Memory, parts: seq<Part>, ok: bool)
+    | Go(vacant: bool, backup: OptionalString, parts: seq<Part>)
+
+  ghost function Readied(prep: Prep, after: FileSystem): S.Readiness
+  {
+    match prep
+    case Halt(memory, parts, ok) => S.Stopped(after, memory, parts, ok)
+    case Go(vacant, backup, parts) => S.Ready(after, vacant, backup, parts)
+  }
+
+  method Alias(
+    settings: S.Settings, job: S.Job, path: Path, io: BenchIO.IO, ghost context: S.Observed)
+    returns (parts: seq<Part>, ok: bool)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Aliased(context, settings, job, old(io.fs()), path, io.fs(), parts, ok)
+  {
+    hide *;
+    reveal Current, S.Aliased;
+    var result := io.CreateHardLink(path, job.dst, S.Follows(settings, job));
+    ok := result.Ok?;
+    var err := C.ResultErrno(result);
+    parts := [];
+    if !ok {
+      if err == Errno.EEXIST {
+        parts := [Diag(S.LinkReplacement())];
+      } else {
+        var part := LinkFailure("cp: cannot create hard link", job.dst, path, err, io);
+        parts := [part];
+      }
+    }
+  }
+
+  method LeaveNewer(
+    settings: S.Settings, job: S.Job, memory: S.Memory, source: FileStatus, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.LeftNewer(context, settings, job, old(io.fs()), memory, source, Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal S.LeftNewer, Readied;
+    if source.hostKey !in memory.copies {
+      return Halt(S.WithCopy(memory, source.hostKey, job.dst), [], true);
+    }
+    var parts, ok := Alias(settings, job, memory.copies[source.hostKey], io, context);
+    prep := Halt(memory, parts, ok);
+  }
+
+  method BackUp(
+    settings: S.Settings, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io) && settings.backup != S.NoBackups
+    modifies io.fsRegion, io.dirHandlesRegion
+    ensures Current(context, io)
+    ensures S.BackedUp(context, settings, job, old(io.fs()), memory, Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal Current, S.BackedUp, Readied;
+    var name := BackupName(settings.backup, settings.suffix, job.dst, io, context);
+    var result := io.RenamePath(job.dst, name);
+    var err := C.ResultErrno(result);
+    if result.Ok? {
+      prep := Go(true, Some(name), []);
+    } else if err == Errno.ENOENT {
+      prep := Go(true, None, []);
+    } else if err == Errno.ENAMETOOLONG {
+      prep := Halt(memory, [Diag(CliText.NotSupportedText("cp", "a backup name that must be shortened"))], false);
+    } else {
+      var part := Failure("cp: cannot backup", job.dst, err, io);
+      prep := Halt(memory, [part], false);
+    }
+  }
+
+  method Unlink(raw: CpCmdRaw, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Unlinked(context, raw, job, old(io.fs()), memory, Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal Current, S.Unlinked, Readied;
+    var result := io.UnlinkPath(job.dst);
+    var err := C.ResultErrno(result);
+    if !result.Ok? && err != Errno.ENOENT {
+      var part := Failure("cp: cannot remove", job.dst, err, io);
+      prep := Halt(memory, [part], false);
+    } else {
+      prep := Go(true, None, if raw.verbose then [Out(S.Removed(job.dst))] else []);
+    }
+  }
+
+  method Clear(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus, target: FileStatus,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Cleared(context, settings, raw, job, old(io.fs()), memory, source, target, Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal S.Cleared, Readied;
+    if S.NeedsNode(raw, source) {
+      return Halt(memory, [Diag(S.SpecialText(job.src))], false);
+    }
+    if settings.backup != S.NoBackups && S.LastPart(job.src) != "." && S.LastPart(job.src) != ".." &&
+       !S.IsDirectory(target) {
+      var holds := SourceIsBackup(settings, job, source, io, context);
+      if holds {
+        return Halt(memory,
+                    [Diag("cp: backing up " + S.Quoted(job.dst) + " might destroy source;  " + S.Quoted(job.src) +
+                          " not copied\n")], false);
+      }
+      prep := BackUp(settings, job, memory, io, context);
+    } else if !S.IsDirectory(target) &&
+              (raw.removeDestination ||
+               (!raw.attributesOnly &&
+                ((settings.keepLinks && target.linkCount > 1) ||
+                 (!S.Follows(settings, job) && source.kind != RegularKind)))) {
+      prep := Unlink(raw, job, memory, io, context);
+    } else {
+      return Go(false, None, []);
+    }
+  }
+
+  method Overwrite(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus, target: FileStatus,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Overwritten(context, settings, raw, job, old(io.fs()), memory, source, target,
+                          Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal S.Overwritten, Readied;
+    if S.IsDirectory(source) != S.IsDirectory(target) && settings.backup == S.NoBackups {
+      var text := if S.IsDirectory(source) then
+        "cp: cannot overwrite non-directory " + S.Quoted(job.dst) + " with directory " +
+        S.Quoted(job.src) + "\n"
+      else
+        "cp: cannot overwrite directory " + S.Quoted(job.dst) + " with non-directory " +
+        S.Quoted(job.src) + "\n";
+      return Halt(memory, [Diag(text)], false);
+    }
+    var seen := false;
+    if !S.IsDirectory(target) && job.ancestors == [] && settings.backup != S.NumberedBackups && settings.several {
+      seen := Seen(memory.made, job.dst, target.hostKey, io, context);
+    }
+    assert S.JustCreated(context, settings, job, io.fs(), memory, target, seen) by {
+      reveal S.JustCreated;
+    }
+    if seen {
+      return Halt(memory,
+                  [Diag("cp: will not overwrite just-created " + S.Quoted(job.dst) + " with " + S.Quoted(job.src) +
+                        "\n")], false);
+    }
+    prep := Clear(settings, raw, job, memory, source, target, io, context);
+  }
+
+  method Prepare(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io) && !destination.Unreadable?
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Prepared(context, settings, raw, job, old(io.fs()), memory, source, destination,
+                       Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal S.Prepared, Readied;
+    match destination {
+      case Absent =>
+        if S.NeedsNode(raw, source) {
+          return Halt(memory, [Diag(S.SpecialText(job.src))], false);
         }
+        return Go(true, None, []);
+      case Looping =>
+        return Go(false, None, []);
+      case Present(target) =>
+        var verdict := Check(settings, raw, job, source, target, io, context);
+        if verdict == S.SameFile {
+          return Halt(memory,
+                      [Diag("cp: " + S.Quoted(job.src) + " and " + S.Quoted(job.dst) + " are the same file\n")],
+                      false);
+        }
+        if settings.update == UpdateOlder && !S.IsDirectory(source) && S.NotOlder(target, source) {
+          prep := LeaveNewer(settings, job, memory, source, io, context);
+          return;
+        }
+        if !S.IsDirectory(source) && !S.Overwrites(settings) {
+          if settings.update == UpdateNone {
+            return Halt(memory, [], true);
+          }
+          return Halt(memory, [Diag("cp: not replacing " + S.Quoted(job.dst) + "\n")], false);
+        }
+        if verdict == S.Nothing {
+          return Halt(memory, [], true);
+        }
+        prep := Overwrite(settings, raw, job, memory, source, target, io, context);
+    }
+  }
+
+  // ----- Making the copy -----
+
+  // What one step printed, and whether it succeeded.
+  datatype Outcome = Outcome(parts: seq<Part>, ok: bool)
+
+  ghost function Stepped(outcome: Outcome, after: FileSystem): S.Step
+  {
+    S.Step(after, outcome.parts, outcome.ok)
+  }
+
+  // What the copy of one source did.
+  datatype Done = Done(memory: S.Memory, parts: seq<Part>, ok: bool, intoSelf: bool)
+
+  ghost function Visited(done: Done, after: FileSystem, children: seq<S.Visit>): S.Visit
+  {
+    S.Visit(after, done.memory, done.parts, done.ok, done.intoSelf, children)
+  }
+
+  method Undo(
+    raw: CpCmdRaw, job: S.Job, memory: S.Memory, backup: OptionalString, parts: seq<Part>, intoSelf: bool,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Undone(context, raw, job, old(io.fs()), memory, backup, parts, intoSelf, Visited(done, io.fs(), []))
+  {
+    hide *;
+    reveal Current, S.Undone, Visited;
+    if backup.None? {
+      return Done(memory, parts, false, intoSelf);
+    }
+    var result := io.RenamePath(backup.value, job.dst);
+    var said: seq<Part> := [];
+    if !result.Ok? {
+      var part := Failure("cp: cannot un-backup", job.dst, C.ResultErrno(result), io);
+      said := [part];
+    } else if raw.verbose {
+      said := [Out(S.Quoted(backup.value) + " -> " + S.Quoted(job.dst) + " (unbackup)\n")];
+    }
+    done := Done(memory, parts + said, false, intoSelf);
+  }
+
+  method Record(
+    settings: S.Settings, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (recorded: S.Memory)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Recorded(context, settings, job, io.fs(), memory, recorded)
+  {
+    hide *;
+    reveal S.Recorded;
+    recorded := memory;
+    if job.ancestors == [] && settings.several {
+      var present := Stat(job.dst, false, io, context);
+      if present.Found? {
+        recorded := memory.(made := memory.made + [S.Remembered(job.dst, present.status.hostKey)]);
+      }
+    }
+  }
+
+  method Read(path: Path, contents: bool, io: BenchIO.IO, ghost context: S.Observed)
+    returns (data: Bytes, err: int, stage: FileReadStage)
+    requires Current(context, io)
+    modifies io.stdinRegion
+    ensures Current(context, io)
+    ensures S.SourceRead(context, io.fs(), path, contents, data, err, stage)
+  {
+    hide *;
+    reveal Current, C.InputAfterFileRead;
+    ghost var moment := io.stdin().moment;
+    assert io.stdin() == context.input.(moment := moment);
+    var result: IOResult<Bytes>;
+    if contents {
+      result := io.ReadFile(path);
+    } else {
+      result := io.ProbeReadFile(path);
+    }
+    data, err, stage := C.ReadResultData(result), C.ResultErrno(result), C.ReadResultStage(result);
+    assert S.SourceRead(context, io.fs(), path, contents, data, err, stage) by {
+      reveal S.SourceRead();
+    }
+  }
+
+  method WriteText(path: Path, err: int, stage: FileWriteStage, io: BenchIO.IO) returns (parts: seq<Part>)
+    requires stage != WriteSucceeded
+    ensures parts == [Diag(S.WriteText(path, err, stage))]
+  {
+    var part: Part;
+    match stage {
+      case WriteOpenFailed =>
+        var reason := if err == Errno.EISDIR && |path| > 0 && path[|path| - 1] == '/' then Errno.ENOTDIR else err;
+        part := Failure("cp: cannot create regular file", path, reason, io);
+      case WriteFailed =>
+        part := Failure("cp: error writing", path, err, io);
+      case WriteCloseFailed =>
+        part := Failure("cp: failed to close", path, err, io);
+    }
+    parts := [part];
+  }
+
+  // A new destination file.
+  method Create(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, data: Bytes, createMode: bv32, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io) && createMode & 511 == createMode
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Created(context, settings, raw, job, old(io.fs()), data, createMode, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.Created, Stepped;
+    var present := Stat(job.dst, false, io, context);
+    if present.Found? && S.IsSymlink(present.status) && !settings.posixly {
+      return Outcome([Diag("cp: not writing through dangling symlink " + S.Quoted(job.dst) + "\n")], false);
+    } else if present.Found? && !S.IsSymlink(present.status) {
+      var part := Failure("cp: cannot create regular file", job.dst, Errno.EEXIST, io);
+      return Outcome([part], false);
+    } else if present.Unfound? && present.err != Errno.ENOENT {
+      var part := Failure("cp: cannot create regular file", job.dst, present.err, io);
+      return Outcome([part], false);
+    }
+    var result := io.WriteFile(job.dst, data, createMode);
+    assert result.Ok? || C.WriteResultStage(result) != WriteSucceeded by {
+      reveal C.WriteFileSpec, C.WriteFileOutcomeFields, C.ValidFilesystemObservation, C.WriteResultStage;
+    }
+    var parts: seq<Part> := [];
+    if !result.Ok? {
+      parts := WriteText(job.dst, C.ResultErrno(result), C.WriteResultStage(result), io);
+    }
+    outcome := Outcome(parts, result.Ok?);
+  }
+
+  // One write of `data` over the file that is there, or of nothing for --attributes-only.
+  method Write(raw: CpCmdRaw, path: Path, data: Bytes, createMode: bv32, io: BenchIO.IO, ghost context: S.Observed)
+    returns (ok: bool, err: int, stage: FileWriteStage)
+    requires Current(context, io) && createMode & 511 == createMode
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Wrote(context, raw, old(io.fs()), path, data, createMode, io.fs(), ok, err, stage)
+    ensures !ok ==> stage != WriteSucceeded
+  {
+    hide *;
+    reveal Current, S.Wrote;
+    var result: IOResult<WriteReceipt>;
+    if raw.attributesOnly {
+      result := io.AppendFile(path, []);
+      assert result.Ok? || C.WriteResultStage(result) != WriteSucceeded by {
+        reveal C.AppendFileSpec, C.WriteFileOutcomeFields, C.ValidFilesystemObservation, C.WriteResultStage;
       }
     } else {
-      var next := BW.AppendPath(current,segments[i]);
-      LookupBoundaryContains(fs,next);
-      if C.DirectNoFollowResultFields(fs,next).Ok? {
-        if BW.FsNodeAt(fs,next).Directory? {
-          FollowedRawResultIsNotSymlink(fs,segments,i+1,next,seen,fuel,directory);
-        } else if BW.FsNodeAt(fs,next).Symlink? {
-          var target := BW.FsNodeAt(fs,next).target;
-          if target != "" && fuel > 0 {
-            var remaining := segments[i+1..];
-            FollowedRawResultIsNotSymlink(fs,C.RawPathSegmentsFields(target)+remaining,0,
-                                          if BW.IsAbsolutePath(target) then "/" else BW.ParentPath(next),seen + {next},fuel-1,
-                                          directory || (|remaining| == 0 && C.HasTrailingSlash(target)));
-          }
+      result := io.WriteFile(path, data, createMode);
+      assert result.Ok? || C.WriteResultStage(result) != WriteSucceeded by {
+        reveal C.WriteFileSpec, C.WriteFileOutcomeFields, C.ValidFilesystemObservation, C.WriteResultStage;
+      }
+    }
+    ok, err, stage := result.Ok?, C.ResultErrno(result), C.WriteResultStage(result);
+  }
+
+  method Store(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, vacant: bool, data: Bytes, createMode: bv32, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome, made: bool)
+    requires Current(context, io) && createMode & 511 == createMode
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Stored(context, settings, raw, job, old(io.fs()), vacant, data, createMode, Stepped(outcome, io.fs()),
+                     made)
+  {
+    hide *;
+    reveal Current, S.Stored, Stepped;
+    if vacant {
+      outcome := Create(settings, raw, job, data, createMode, io, context);
+      return outcome, true;
+    }
+    var ok, err, stage := Write(raw, job.dst, data, createMode, io, context);
+    if stage == WriteOpenFailed && err != Errno.ENOENT && raw.force {
+      var removed := io.UnlinkPath(job.dst);
+      var unlinkError := C.ResultErrno(removed);
+      if !removed.Ok? && unlinkError != Errno.ENOENT {
+        var part := Failure("cp: cannot remove", job.dst, unlinkError, io);
+        return Outcome([part], false), true;
+      }
+      var rest := Create(settings, raw, job, data, createMode, io, context);
+      var said := if removed.Ok? && raw.verbose then [Out(S.Removed(job.dst))] else [];
+      return Outcome(said + rest.parts, rest.ok), true;
+    }
+    var parts: seq<Part> := [];
+    if !ok {
+      parts := WriteText(job.dst, err, stage, io);
+    }
+    return Outcome(parts, ok), false;
+  }
+
+  method SetTimes(
+    settings: S.Settings, path: Path, follow: bool, source: FileStatus, what: Bytes, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Timed(context, settings, old(io.fs()), path, follow, source, what, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.Timed, Stepped;
+    if !settings.keepTimes {
+      return Outcome([], true);
+    }
+    var result := io.SetFileTimes(path, follow, source.times.atimeSec, source.times.atimeNsec,
+                                  source.times.mtimeSec, source.times.mtimeNsec);
+    var parts: seq<Part> := [];
+    if !result.Ok? {
+      var part := Failure(what, path, C.ResultErrno(result), io);
+      parts := [part];
+    }
+    outcome := Outcome(parts, result.Ok?);
+  }
+
+  method SetMode(path: Path, mode: bv32, what: Bytes, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.ModeSet(context, old(io.fs()), path, mode, what, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.ModeSet, Stepped;
+    var result := io.SetFileMode(path, true, mode);
+    var parts: seq<Part> := [];
+    if !result.Ok? {
+      var part := Failure(what, path, C.ResultErrno(result), io);
+      parts := [part];
+    }
+    outcome := Outcome(parts, result.Ok?);
+  }
+
+  method SetFileAttributes(
+    settings: S.Settings, job: S.Job, source: FileStatus, made: bool, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.FileAttributes(context, settings, job, old(io.fs()), source, made, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal S.FileAttributes, S.FileMode, Stepped;
+    var times := SetTimes(settings, job.dst, true, source, "cp: preserving times for", io, context);
+    if !times.ok {
+      return times;
+    }
+    ghost var timed := io.fs();
+    var mask := io.GetUmask();
+    assert mask == context.umask by {
+      reveal Current, C.GetUmaskSpec();
+    }
+    var mode := Outcome([], true);
+    if settings.keepMode {
+      mode := SetMode(job.dst, source.mode, "cp: preserving permissions for", io, context);
+    } else if settings.defaultMode && made {
+      mode := SetMode(job.dst, S.Without(438, mask), "cp: setting permissions for", io, context);
+    } else if made && !S.Has(mask, S.Withheld(settings, source)) {
+      mode := SetMode(job.dst, S.Without(source.mode & 511, mask), "cp: preserving permissions for", io, context);
+    }
+    assert S.FileMode(context, settings, job, timed, source, made, Stepped(mode, io.fs()));
+    outcome := Outcome(times.parts + mode.parts, mode.ok);
+  }
+
+  method CopyData(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, source: FileStatus, vacant: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DataCopied(context, settings, raw, job, old(io.fs()), source, vacant, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal S.DataCopied, Stepped, S.ReadsData;
+    var data, readError, readStage := Read(job.src, S.ReadsData(raw), io, context);
+    if readStage == OpenFailed {
+      var reason := Reason(readError, io);
+      return Outcome([Diag("cp: cannot open " + S.Quoted(job.src) + " for reading: " + reason + "\n")], false);
+    }
+    var createMode := S.CreateMode(settings, source);
+    assert createMode & 511 == createMode by {
+      reveal S.CreateMode;
+    }
+    var stored, made := Store(settings, raw, job, vacant, data, createMode, io, context);
+    if !stored.ok {
+      return stored;
+    }
+    if readStage == ReadFailed {
+      var part := Failure("cp: error reading", job.src, readError, io);
+      return Outcome(stored.parts + [part], false);
+    }
+    var attributes := SetFileAttributes(settings, job, source, made, io, context);
+    if readStage == CloseFailed {
+      var part := Failure("cp: failed to close", job.src, readError, io);
+      return Outcome(stored.parts + attributes.parts + [part], false);
+    }
+    outcome := Outcome(stored.parts + attributes.parts, attributes.ok);
+  }
+
+  method CopyLink(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, destination: S.Destination, vacant: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.LinkCopied(context, settings, raw, job, old(io.fs()), destination, vacant, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.LinkCopied, S.AlreadyLinked, Stepped;
+    var content := io.ReadLink(job.src);
+    if content.Err? {
+      var part := Failure("cp: cannot read symbolic link", job.src, C.IOErrorErrno(content.e), io);
+      return Outcome([part], false);
+    }
+    var result := io.CreateSymlink(job.dst, content.v);
+    var err := C.ResultErrno(result);
+    if err == Errno.EEXIST && raw.force {
+      return Outcome([Diag(S.LinkReplacement())], false);
+    }
+    var untouched := false;
+    if !result.Ok? && settings.update == UpdateOlder && !vacant && destination.Present? &&
+       S.IsSymlink(destination.status) {
+      var previous := io.ReadLink(job.dst);
+      untouched := previous.Ok? && previous.v == content.v;
+    }
+    assert S.AlreadyLinked(context, settings, job, io.fs(), destination, vacant, result.Ok?, content.v, untouched);
+    var ok := result.Ok? || untouched;
+    var parts: seq<Part> := [];
+    if !ok {
+      var part := Failure("cp: cannot create symbolic link", job.dst, err, io);
+      parts := [part];
+    }
+    outcome := Outcome(parts, ok);
+  }
+
+  method SymbolicLink(raw: CpCmdRaw, job: S.Job, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.SymbolicCopy(context, raw, job, old(io.fs()), Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.SymbolicCopy, S.InPlace, Stepped;
+    ghost var before := io.fs();
+    var here := true;
+    if !S.Rooted(job.src) {
+      var dot := Stat(".", true, io, context);
+      var parent := Stat(S.DirName(job.dst), true, io, context);
+      here := !(dot.Found? && parent.Found? && dot.status.hostKey != parent.status.hostKey);
+    }
+    assert S.InPlace(context, job, before, here);
+    if !here {
+      return Outcome([Diag("cp: " + Quote.SpecQuoteFBytes(Utf8.Encode(job.dst)) +
+                           ": can make relative symbolic links only in current directory\n")], false);
+    }
+    var result := io.CreateSymlink(job.dst, job.src);
+    var err := C.ResultErrno(result);
+    var parts: seq<Part> := [];
+    if !result.Ok? {
+      if err == Errno.EEXIST && raw.force {
+        parts := [Diag(S.LinkReplacement())];
+      } else {
+        var part := LinkFailure("cp: cannot create symbolic link", job.dst, job.src, err, io);
+        parts := [part];
+      }
+    }
+    outcome := Outcome(parts, result.Ok?);
+  }
+
+  method HardLink(settings: S.Settings, raw: CpCmdRaw, job: S.Job, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.HardCopy(context, settings, raw, job, old(io.fs()), Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal Current, S.HardCopy, Stepped;
+    var result := io.CreateHardLink(job.src, job.dst, S.Follows(settings, job));
+    var err := C.ResultErrno(result);
+    var parts: seq<Part> := [];
+    if !result.Ok? {
+      if err == Errno.EEXIST && raw.force {
+        parts := [Diag(S.LinkReplacement())];
+      } else {
+        var part := LinkFailure("cp: cannot create hard link", job.dst, job.src, err, io);
+        parts := [part];
+      }
+    }
+    outcome := Outcome(parts, result.Ok?);
+  }
+
+  // The copy of a source that is not a directory.
+  method CopyFile(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, prep: Prep, parts: seq<Part>, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done)
+    requires Current(context, io) && prep.Go?
+    modifies io.fsRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.FileCopied(context, settings, raw, job, old(io.fs()), memory, source, destination,
+                         Readied(prep, old(io.fs())), parts, Visited(done, io.fs(), []))
+  {
+    hide *;
+    reveal S.FileCopied, S.FileMade, S.LinkTimed, Readied, Stepped, Visited;
+    var copied: Outcome;
+    if raw.symbolicLink {
+      copied := SymbolicLink(raw, job, io, context);
+    } else if raw.link {
+      copied := HardLink(settings, raw, job, io, context);
+    } else if S.CopiesData(raw, source) {
+      copied := CopyData(settings, raw, job, source, prep.vacant, io, context);
+    } else {
+      copied := CopyLink(settings, raw, job, destination, prep.vacant, io, context);
+    }
+    ghost var after := io.fs();
+    assert S.FileMade(context, settings, raw, job, old(io.fs()), source, destination, prep.vacant,
+                      Stepped(copied, after));
+    if !copied.ok {
+      done := Undo(raw, job, S.WithoutCopy(memory, source.hostKey), prep.backup, parts + copied.parts, false, io,
+                   context);
+      return;
+    }
+    var recorded := Record(settings, job, memory, io, context);
+    var times := Outcome([], true);
+    if raw.symbolicLink || (!raw.link && !S.CopiesData(raw, source)) {
+      times := SetTimes(settings, job.dst, false, source, "cp: preserving times for", io, context);
+    }
+    assert S.LinkTimed(context, settings, raw, job, after, source, Stepped(times, io.fs()));
+    done := Done(recorded, parts + copied.parts + times.parts, times.ok, false);
+  }
+
+  // ----- Directories -----
+
+  datatype Dir =
+    | NoDir(parts: seq<Part>)
+    | Dir(memory: S.Memory, parts: seq<Part>, made: bool, covered: bool, status: S.Lookup, restore: bool)
+
+  ghost function Directed(dir: Dir, after: FileSystem): S.DirectoryReady
+  {
+    match dir
+    case NoDir(parts) => S.NoDirectory(after, parts)
+    case Dir(memory, parts, made, covered, status, restore) =>
+      S.DirectoryAt(after, memory, parts, made, covered, status, restore)
+  }
+
+  method OpenDirectory(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, status: FileStatus, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (dir: Dir)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryOpened(context, settings, raw, job, old(io.fs()), memory, status, Directed(dir, io.fs()))
+    ensures dir.Dir? ==> dir.status == S.Found(status)
+  {
+    hide *;
+    ghost var before := io.fs();
+    var recorded := if job.covered then memory else S.WithCopy(memory, status.hostKey, job.dst);
+    var said := if raw.verbose then [Out(S.CopiedText(job.src, job.dst, None))] else [];
+    if S.OwnerFull(status.mode) {
+      dir := Dir(recorded, said, true, true, S.Found(status), false);
+      assert S.DirectoryOpened(context, settings, raw, job, before, memory, status, Directed(dir, before)) by {
+        reveal S.DirectoryOpened, Directed;
+      }
+      return;
+    }
+    var widened := SetMode(job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", io, context);
+    ghost var step := Stepped(widened, io.fs());
+    assert step == S.Step(io.fs(), widened.parts, widened.ok) by {
+      reveal Stepped;
+    }
+    if !widened.ok {
+      dir := NoDir(widened.parts);
+    } else {
+      dir := Dir(recorded, said + widened.parts, true, true, S.Found(status), true);
+    }
+    assert S.DirectoryOpened(context, settings, raw, job, before, memory, status, Directed(dir, io.fs())) by {
+      reveal S.DirectoryOpened, Directed;
+      assert S.ModeSet(context, before, job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", step);
+    }
+  }
+
+  method MakeDirectory(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (dir: Dir)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryMade(context, settings, raw, job, old(io.fs()), memory, source, Directed(dir, io.fs()))
+    ensures dir.Dir? ==> dir.status.Found?
+  {
+    hide *;
+    ghost var before := io.fs();
+    var mode := S.DirectoryCreateMode(settings, source);
+    var result := io.CreateDirectory(job.dst, mode);
+    ghost var created := io.fs();
+    var ok, err := result.Ok?, C.ResultErrno(result);
+    assert Current(context, io) &&
+           C.CreateDirectorySpec(before, context.now, context.trusted, context.umask, created, job.dst, mode, ok, err)
+    by {
+      reveal Current;
+    }
+    if !ok {
+      var part := Failure("cp: cannot create directory", job.dst, err, io);
+      dir := NoDir([part]);
+      assert S.DirectoryMade(context, settings, raw, job, before, memory, source, Directed(dir, created)) by {
+        reveal S.DirectoryMade, Directed;
+      }
+      return;
+    }
+    var status := Stat(job.dst, false, io, context);
+    if status.Unfound? {
+      var part := Failure("cp: cannot stat", job.dst, status.err, io);
+      dir := NoDir([part]);
+      assert S.DirectoryMade(context, settings, raw, job, before, memory, source, Directed(dir, created)) by {
+        reveal S.DirectoryMade, Directed;
+      }
+      return;
+    }
+    dir := OpenDirectory(settings, raw, job, memory, status.status, io, context);
+    assert S.DirectoryMade(context, settings, raw, job, before, memory, source, Directed(dir, io.fs())) by {
+      reveal S.DirectoryMade;
+    }
+  }
+
+  method PrepareDirectory(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, prep: Prep, io: BenchIO.IO, ghost context: S.Observed)
+    returns (dir: Dir)
+    requires Current(context, io) && prep.Go?
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryPrepared(context, settings, raw, job, memory, source, destination,
+                                Readied(prep, old(io.fs())), Directed(dir, io.fs()))
+    ensures dir.Dir? ==> dir.status.Found?
+  {
+    hide *;
+    reveal S.DirectoryPrepared, Directed, Readied;
+    if !prep.vacant && destination.Present? && S.IsDirectory(destination.status) {
+      return Dir(memory, [], false, job.covered, S.Found(destination.status), false);
+    }
+    dir := MakeDirectory(settings, raw, job, memory, source, io, context);
+  }
+
+  method Restore(
+    settings: S.Settings, job: S.Job, mode: bv32, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.Restored(context, settings, job, old(io.fs()), mode, Stepped(outcome, io.fs()))
+  {
+    hide *;
+    reveal S.Restored, Stepped;
+    var restored := SetMode(job.dst, mode, "cp: preserving permissions for", io, context);
+    outcome := Outcome(restored.parts, restored.ok || !settings.strict);
+  }
+
+  method RestoreWithheld(
+    settings: S.Settings, job: S.Job, source: FileStatus, status: FileStatus, restore: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.WithheldRestored(context, settings, job, old(io.fs()), source, status, restore,
+                               Stepped(outcome, io.fs()))
+  {
+    hide *;
+    ghost var before := io.fs();
+    var mask := io.GetUmask();
+    assert mask == context.umask by {
+      reveal Current, C.GetUmaskSpec();
+    }
+    var withheld := S.Without(S.Withheld(settings, source), mask);
+    if restore {
+      outcome := Restore(settings, job, S.Union(status.mode, withheld), io, context);
+      assert S.WithheldRestored(context, settings, job, before, source, status, restore, Stepped(outcome, io.fs()))
+      by {
+        reveal S.WithheldRestored;
+      }
+    } else if withheld == 0 {
+      outcome := Outcome([], true);
+      assert S.WithheldRestored(context, settings, job, before, source, status, restore, Stepped(outcome, before)) by {
+        reveal S.WithheldRestored, Stepped;
+      }
+    } else {
+      var present := Stat(job.dst, false, io, context);
+      if present.Unfound? {
+        var part := Failure("cp: cannot stat", job.dst, present.err, io);
+        outcome := Outcome([part], false);
+        assert S.WithheldRestored(context, settings, job, before, source, status, restore, Stepped(outcome, before))
+        by {
+          reveal S.WithheldRestored, Stepped;
+        }
+      } else if S.Has(present.status.mode, withheld) {
+        outcome := Outcome([], true);
+        assert S.WithheldRestored(context, settings, job, before, source, status, restore, Stepped(outcome, before))
+        by {
+          reveal S.WithheldRestored, Stepped;
+        }
+      } else {
+        outcome := Restore(settings, job, S.Union(present.status.mode, withheld), io, context);
+        assert S.WithheldRestored(context, settings, job, before, source, status, restore, Stepped(outcome, io.fs()))
+        by {
+          reveal S.WithheldRestored;
         }
       }
     }
   }
 
-  lemma FollowedMetadataIsNotSymlink(fs: BW.FileSystem, path: string)
-    ensures var result := C.ResolvePathForMetadataFields(fs,path,true);
-            result.Ok? ==> !BW.FsNodeAt(fs,result.v).Symlink?
+  method SetDirectoryMode(
+    settings: S.Settings, job: S.Job, source: FileStatus, made: bool, status: S.Lookup, restore: bool,
+    io: BenchIO.IO, ghost context: S.Observed, ghost directory: S.DirectoryReady)
+    returns (outcome: Outcome)
+    requires Current(context, io) && status.Found?
+    requires directory.DirectoryAt? && directory.made == made && directory.status == status &&
+             directory.restore == restore
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryMode(context, settings, job, old(io.fs()), source, directory, Stepped(outcome, io.fs()))
   {
-    FollowedRawResultIsNotSymlink(fs,C.RawPathSegmentsFields(path),0,
-                                  if BW.IsAbsolutePath(path) then "/" else "",{},BW.SYMLINK_MAX_DEPTH,C.HasTrailingSlash(path));
+    hide *;
+    reveal S.DirectoryMode, Stepped;
+    if settings.keepMode {
+      outcome := SetMode(job.dst, source.mode, "cp: preserving permissions for", io, context);
+    } else if !made {
+      outcome := Outcome([], true);
+    } else if settings.defaultMode {
+      var mask := io.GetUmask();
+      assert mask == context.umask by {
+        reveal Current, C.GetUmaskSpec();
+      }
+      outcome := SetMode(job.dst, S.Without(S.NewDirectoryMode(status.status), mask), "cp: setting permissions for",
+                         io, context);
+    } else {
+      outcome := RestoreWithheld(settings, job, source, status.status, restore, io, context);
+    }
   }
 
-  method {:isolate_assertions} Discover(raw: S.CpCmdRaw, path: string, ancestors: set<(int,int)>, parentDevice: int, io: BenchIO.IO)
-    returns (tree: Spec.SourceTree)
-    modifies io.dirHandlesRegion
-    ensures tree.path == path
-    ensures Spec.SourceTreeFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors,parentDevice,tree)
-    ensures io.dirHandles() == old(io.dirHandles())
-    decreases Spec.Identities(io.fs()) - ancestors
+  method SetDirectoryAttributes(
+    settings: S.Settings, job: S.Job, source: FileStatus, made: bool, status: S.Lookup, restore: bool,
+    io: BenchIO.IO, ghost context: S.Observed, ghost directory: S.DirectoryReady)
+    returns (outcome: Outcome)
+    requires Current(context, io) && status.Found?
+    requires directory.DirectoryAt? && directory.made == made && directory.status == status &&
+             directory.restore == restore
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryAttributes(context, settings, job, old(io.fs()), source, directory,
+                                  Stepped(outcome, io.fs()))
   {
-    reveal Spec.SourceTreeFields();
-    var meta := Metadata(path,raw.policy.dereference,io);
-    if !meta.ok { return Spec.MissingSource(path,meta); }
-    if meta.value.isDir && !raw.policy.recursive { return Spec.OmittedSource(path,meta); }
-    if meta.value.isDir && Spec.Identity(meta) in ancestors { return Spec.CyclicSource(path,meta); }
-    var modeResult := io.GetFileMode(path,raw.policy.dereference);
-    if modeResult.Err? {
-      return Spec.ModeFailureSource(path,meta,C.ResultErrno(modeResult));
+    hide *;
+    reveal S.DirectoryAttributes, Stepped;
+    var times := SetTimes(settings, job.dst, true, source, "cp: preserving times for", io, context);
+    if !times.ok {
+      return times;
     }
-    var mode := modeResult.v;
-    assert C.GetFileModeSpec(io.fs(),io.trustedNativeFailures(),path,raw.policy.dereference,true,mode,0);
-    if !meta.value.isDir {
-      var linkTarget := path;
-      if meta.value.isSymlink && !raw.policy.hard && !raw.policy.symbolic {
-        if raw.policy.dereference { FollowedMetadataIsNotSymlink(io.fs(),path); }
-        assert !raw.policy.dereference;
-        assert C.ResolvePathForMetadataFields(io.fs(),path,false).Ok?;
-        assert BW.FsNodeAt(io.fs(),C.ResolvePathForMetadataFields(io.fs(),path,false).v).Symlink?;
-        var link := io.ReadLink(path);
-        if link.Err? {
-          return Spec.LinkFailureSource(path,meta,mode,link.e);
-        }
-        linkTarget := link.v;
+    var mode := SetDirectoryMode(settings, job, source, made, status, restore, io, context, directory);
+    outcome := Outcome(times.parts + mode.parts, mode.ok);
+  }
+
+  // The copies of the entries of a source directory.
+  method CopyEntries(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, source: FileStatus, vacant: bool, covered: bool,
+    memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done, ghost visit: S.Visit)
+    requires Current(context, io) && |job.ancestors| < S.DepthLimit
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Entries(context, settings, raw, job, source, vacant, covered, old(io.fs()), memory, visit,
+                      S.Gathered(io.fs(), done.memory, done.parts, done.ok, done.intoSelf))
+    decreases S.DepthLimit - |job.ancestors|, 1
+  {
+    hide *;
+    ghost var before := io.fs();
+    if S.Crosses(raw, job, source) {
+      done := Done(memory, [], true, false);
+      visit := S.Visit(before, memory, [], true, false, []);
+      assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
+                       S.Gathered(before, memory, [], true, false)) by {
+        reveal S.Entries;
       }
-      assert Spec.SourceTreeFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors,parentDevice,
-                                   Spec.FileSource(path,meta,mode,linkTarget)) by {
-        hide *;
-        reveal Spec.SourceTreeFields();
-      }
-      return Spec.FileSource(path,meta,mode,linkTarget);
+      return;
     }
-    if raw.policy.oneFileSystem && |ancestors| != 0 && meta.value.device != parentDevice {
-      assert Spec.SourceTreeFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors,parentDevice,
-                                   Spec.DirectorySource(path,meta,mode,[],0)) by {
-        hide *;
-        reveal Spec.SourceTreeFields();
+    var listed, err := ReadListing(job.src, io, context);
+    if err != 0 {
+      var part := Failure("cp: cannot access", job.src, err, io);
+      done := Done(memory, [part], false, false);
+      visit := S.Visit(before, memory, [], true, false, []);
+      assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
+                       S.Gathered(before, memory, [part], false, false)) by {
+        reveal S.Entries;
+        assert S.Listed(context, before, job.src, listed, err);
       }
-      return Spec.DirectorySource(path,meta,mode,[],0);
+      return;
     }
-    MetadataIdentityInFilesystem(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,raw.policy.dereference,meta);
-    var nativeEntries, err, wasOpened := Enumerate(path,io);
-    var entries: seq<Spec.DirectoryName> := [];
-    if err == 0 { entries := SortEntries(nativeEntries); }
-    reveal Spec.OrderedEnumeration();
-    assert Spec.OrderedEnumeration(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),path,entries,err);
-    var children: seq<Spec.SourceTree> := [];
+    var names := SortByInode(listed);
+    ghost var children: seq<S.Visit> := [];
+    var current := memory;
+    var parts: seq<Part> := [];
+    var ok, intoSelf := true, false;
     var i := 0;
-    while i < |entries|
-      invariant 0 <= i <= |entries|
-      invariant |children| == i
-      invariant (forall j | 0 <= j < i ::
-                   Spec.NameConcat(path,entries[j].name,children[j].path) &&
-                   Spec.SourceTreeFields(S.ChildCommand(raw),io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors + {Spec.Identity(meta)},meta.value.device,children[j]))
-      invariant io.dirHandles() == old(io.dirHandles())
-      decreases |entries| - i
+    Proof.NoChildren();
+    while i < |names| && !intoSelf
+      invariant Current(context, io)
+      invariant 0 <= i <= |names| && |children| == i
+      invariant intoSelf ==> i > 0 && children[i - 1].intoSelf
+      invariant forall k | 0 <= k < i - 1 :: !children[k].intoSelf
+      invariant i > 0 && children[i - 1].intoSelf ==> intoSelf
+      invariant current == if i == 0 then memory else children[i - 1].memory
+      invariant io.fs() == if i == 0 then before else children[i - 1].after
+      invariant forall k: nat | k < |children| ::
+                  S.EntryCopied(
+                    context, settings, raw, job, source, names, vacant, covered, before, memory, children, k)
+      invariant parts == S.ChildParts(children)
+      invariant ok == S.AllSucceeded(children)
+      invariant intoSelf == S.AnyIntoSelf(children)
     {
-      var childPath := NameConcat(path,entries[i].name);
-      var child := Discover(S.ChildCommand(raw),childPath,ancestors + {Spec.Identity(meta)},meta.value.device,io);
-      ghost var previousChildren := children;
-      children := children + [child];
-      assert forall j | 0 <= j < |children| ::
-          Spec.NameConcat(path,entries[j].name,children[j].path) &&
-          Spec.SourceTreeFields(S.ChildCommand(raw),io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors + {Spec.Identity(meta)},meta.value.device,children[j]) by {
-        hide *;
-        forall j | 0 <= j < |children|
-          ensures Spec.NameConcat(path,entries[j].name,children[j].path)
-          ensures Spec.SourceTreeFields(S.ChildCommand(raw),io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors + {Spec.Identity(meta)},meta.value.device,children[j])
+      var child := S.Child(job, source, names[i].name, vacant, covered);
+      assert |child.ancestors| == |job.ancestors| + 1 by {
+        reveal S.Child;
+      }
+      var copied, inner := Copy(settings, raw, child, current, io, context);
+      ghost var next := Visited(copied, io.fs(), inner);
+      assert next.memory == copied.memory && next.ok == copied.ok && next.intoSelf == copied.intoSelf &&
+             next.parts == copied.parts && next.after == io.fs() by {
+        reveal Visited;
+      }
+      Proof.ExtendChildren(children, next);
+      Proof.ExtendCopied(context, settings, raw, job, source, names, vacant, covered, before, memory, children,
+                         next);
+      children := children + [next];
+      current := copied.memory;
+      parts := parts + copied.parts;
+      ok := ok && copied.ok;
+      intoSelf := copied.intoSelf;
+      assert children[i] == next;
+      i := i + 1;
+    }
+    done := Done(current, parts, ok, intoSelf);
+    visit := S.Visit(io.fs(), current, parts, ok, intoSelf, children);
+    assert S.Traversed(context, settings, raw, job, source, names, vacant, covered, before, memory, visit) by {
+      reveal S.Traversed;
+    }
+    assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
+                     S.Gathered(io.fs(), current, parts, ok, intoSelf)) by {
+      reveal S.Entries;
+      assert S.Listed(context, before, job.src, listed, 0);
+      assert S.InodeOrder(listed, names);
+    }
+  }
+
+  method CopyDirectory(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, prep: Prep, parts: seq<Part>, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done, ghost children: seq<S.Visit>)
+    requires Current(context, io) && prep.Go? && |job.ancestors| < S.DepthLimit
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.DirectoryCopied(context, settings, raw, job, old(io.fs()), memory, source, destination,
+                              Readied(prep, old(io.fs())), parts, Visited(done, io.fs(), children))
+    decreases S.DepthLimit - |job.ancestors|, 2
+  {
+    hide *;
+    reveal S.DirectoryCopied, Readied, Visited, Directed;
+    children := [];
+    if source.hostKey in job.ancestors {
+      done := Undo(raw, job, S.WithoutCopy(memory, source.hostKey), prep.backup,
+                   parts + [Diag("cp: cannot copy cyclic symbolic link " + S.Quoted(job.src) + "\n")], false, io,
+                   context);
+      return;
+    }
+    ghost var before := io.fs();
+    var dir := PrepareDirectory(settings, raw, job, memory, source, destination, prep, io, context);
+    ghost var directory := Directed(dir, io.fs());
+    if dir.NoDir? {
+      done := Undo(raw, job, S.WithoutCopy(memory, source.hostKey), prep.backup, parts + dir.parts, false, io,
+                   context);
+      return;
+    }
+    var gathered, entries := CopyEntries(settings, raw, job, source, dir.made, dir.covered, dir.memory, io, context);
+    children := entries.children;
+    ghost var listed := io.fs();
+    ghost var summary := S.Gathered(listed, gathered.memory, gathered.parts, gathered.ok, gathered.intoSelf);
+    var recorded := Record(settings, job, gathered.memory, io, context);
+    var attributes := SetDirectoryAttributes(settings, job, source, dir.made, dir.status, dir.restore, io, context,
+                                             directory);
+    done := Done(recorded, parts + dir.parts + gathered.parts + attributes.parts, gathered.ok && attributes.ok,
+                 gathered.intoSelf);
+    ghost var visit := Visited(done, io.fs(), children);
+    assert visit.children == children && visit.after == io.fs() && visit.memory == recorded &&
+           visit.parts == done.parts && visit.ok == done.ok && visit.intoSelf == done.intoSelf by {
+      reveal Visited;
+    }
+    Proof.SameEntries(context, settings, raw, job, source, dir.made, dir.covered, directory.after,
+                      directory.memory, entries, visit, summary);
+    assert S.DirectoryCopied(context, settings, raw, job, before, memory, source, destination,
+                             Readied(prep, before), parts, visit) by {
+      reveal S.DirectoryCopied;
+      assert S.DirectoryPrepared(context, settings, raw, job, memory, source, destination, Readied(prep, before),
+                                 directory);
+      assert directory.memory == dir.memory &&
+             directory.parts == dir.parts && directory.made == dir.made && directory.covered == dir.covered by {
+        reveal Directed;
+      }
+      assert S.Recorded(context, settings, job, summary.after, summary.memory, recorded);
+      assert S.DirectoryAttributes(context, settings, job, summary.after, source, directory,
+                                   S.Step(io.fs(), attributes.parts, attributes.ok)) by {
+        reveal Stepped;
+      }
+    }
+  }
+
+  method Tabulate(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, prep: Prep, parts: seq<Part>, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done, ghost children: seq<S.Visit>)
+    requires Current(context, io) && prep.Go? && |job.ancestors| < S.DepthLimit
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Tabulated(context, settings, raw, job, old(io.fs()), memory, source, destination,
+                        Readied(prep, old(io.fs())), parts, Visited(done, io.fs(), children))
+    decreases S.DepthLimit - |job.ancestors|, 3
+  {
+    hide *;
+    reveal S.Tabulated, Readied, Visited;
+    children := [];
+    var remembers := S.Remembers(settings, raw, job, source);
+    if (S.IsDirectory(source) || remembers) && source.hostKey in memory.copies {
+      var earlier := memory.copies[source.hostKey];
+      if S.IsDirectory(source) {
+        var itself := SameName(job.src, false, earlier, S.HeldEntry(settings, earlier), io, context);
+        if itself {
+          done := Undo(raw, job, memory, prep.backup,
+                       parts + [Diag("cp: cannot copy a directory, " + S.Quoted(job.topSrc) + ", into itself, " +
+                                     S.Quoted(job.topDst) + "\n")], true, io, context);
+          return;
+        }
+        var repeated := SameName(job.dst, S.HeldEntry(settings, job.dst), earlier, S.HeldEntry(settings, earlier), io,
+                                 context);
+        if repeated {
+          done := Done(memory, parts + [Diag("cp: warning: source directory " + S.Quoted(job.topSrc) +
+                                             " specified more than once\n")], true, false);
+          return;
+        }
+        if S.Follows(settings, job) {
+          done, children := CopyDirectory(settings, raw, job, memory, source, destination, prep, parts, io, context);
+          return;
+        }
+        done := Undo(raw, job, memory, prep.backup,
+                     parts + [Diag("cp: will not create hard link " + S.Quoted(job.dst) + " to directory " +
+                                   S.Quoted(earlier) + "\n")], false, io, context);
+        return;
+      }
+      var linked, ok := Alias(settings, job, earlier, io, context);
+      if ok {
+        done := Done(memory, parts + linked, true, false);
+        return;
+      }
+      done := Undo(raw, job, memory, prep.backup, parts + linked, false, io, context);
+      return;
+    }
+    var table := if remembers then S.WithCopy(memory, source.hostKey, job.dst) else memory;
+    if S.IsDirectory(source) {
+      done, children := CopyDirectory(settings, raw, job, table, source, destination, prep, parts, io, context);
+    } else {
+      done := CopyFile(settings, raw, job, table, source, destination, prep, parts, io, context);
+    }
+  }
+
+  method ThroughMadeLink(
+    settings: S.Settings, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (through: bool)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.ThroughMadeLink(context, settings, job, io.fs(), memory, through)
+  {
+    hide *;
+    reveal S.ThroughMadeLink;
+    through := false;
+    if job.ancestors == [] && settings.several && settings.backup == S.NoBackups {
+      var present := Stat(job.dst, false, io, context);
+      if present.Found? && S.IsSymlink(present.status) {
+        through := Seen(memory.made, job.dst, present.status.hostKey, io, context);
+      }
+    }
+  }
+
+  method Deliver(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, source: FileStatus,
+    destination: S.Destination, prep: Prep, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done, ghost children: seq<S.Visit>)
+    requires Current(context, io) && prep.Go? && |job.ancestors| < S.DepthLimit
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Delivered(context, settings, raw, job, memory, source, destination, Readied(prep, old(io.fs())),
+                        Visited(done, io.fs(), children))
+    decreases S.DepthLimit - |job.ancestors|, 4
+  {
+    hide *;
+    reveal S.Delivered, Readied, Visited;
+    children := [];
+    var through := ThroughMadeLink(settings, job, memory, io, context);
+    if through {
+      done := Done(memory, prep.parts + [Diag("cp: will not copy " + S.Quoted(job.src) +
+                                              " through just-created symlink " + S.Quoted(job.dst) + "\n")],
+                   false, false);
+      return;
+    }
+    var said := if raw.verbose && !S.IsDirectory(source) then [Out(S.CopiedText(job.src, job.dst, prep.backup))]
+    else [];
+    done, children := Tabulate(settings, raw, job, memory, source, destination, prep, prep.parts + said, io, context);
+  }
+
+  method Copy(
+    settings: S.Settings, raw: CpCmdRaw, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (done: Done, ghost children: seq<S.Visit>)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Copied(context, settings, raw, job, old(io.fs()), memory, Visited(done, io.fs(), children))
+    decreases S.DepthLimit - |job.ancestors|, 5
+  {
+    hide *;
+    reveal S.Copied, S.Repeated, Visited, Readied;
+    children := [];
+    if |job.ancestors| >= S.DepthLimit {
+      var part := Failure("cp: cannot stat", job.src, Errno.ENAMETOOLONG, io);
+      done := Done(memory, [part], false, false);
+      return;
+    }
+    var found := Stat(job.src, S.Follows(settings, job), io, context);
+    if found.Unfound? {
+      var part := Failure("cp: cannot stat", job.src, found.err, io);
+      done := Done(memory, [part], false, false);
+      return;
+    }
+    var source := found.status;
+    if S.IsDirectory(source) && !raw.recursive {
+      done := Done(memory, [Diag("cp: -r not specified; omitting directory " + S.Quoted(job.src) + "\n")], false,
+                   false);
+      return;
+    }
+    var tracked := job.ancestors == [] && settings.several;
+    var seen := false;
+    ghost var before := io.fs();
+    if tracked && !S.IsDirectory(source) && settings.backup == S.NoBackups {
+      seen := Seen(memory.sources, job.src, source.hostKey, io, context);
+    }
+    assert S.Repeated(context, settings, job, before, memory, source, seen);
+    if seen {
+      done := Done(memory, [Diag("cp: warning: source file " + S.Quoted(job.src) + " specified more than once\n")],
+                   true, false);
+      return;
+    }
+    var noted := if tracked then memory.(sources := memory.sources + [S.Remembered(job.src, source.hostKey)])
+    else memory;
+    var destination := Destined(settings, raw, job, source, io, context);
+    if destination.Unreadable? {
+      var part := Failure("cp: cannot stat", job.dst, destination.err, io);
+      done := Done(noted, [part], false, false);
+      return;
+    }
+    var prep := Prepare(settings, raw, job, noted, source, destination, io, context);
+    ghost var ready := Readied(prep, io.fs());
+    assert S.Prepared(context, settings, raw, job, before, noted, source, destination, ready);
+    if prep.Halt? {
+      done := Done(prep.memory, prep.parts, prep.ok, false);
+      return;
+    }
+    done, children := Deliver(settings, raw, job, noted, source, destination, prep, io, context);
+    assert S.Delivered(context, settings, raw, job, noted, source, destination, ready,
+                       Visited(done, io.fs(), children));
+  }
+
+  // ----- --parents -----
+
+  datatype Rung = Rung(parts: seq<Part>, ok: bool, missing: bool, protection: seq<S.Protection>)
+
+  ghost function Runged(rung: Rung, after: FileSystem): S.ParentStep
+  {
+    S.ParentStep(after, rung.parts, rung.ok, rung.missing, rung.protection)
+  }
+
+  method KeepParent(
+    settings: S.Settings, name: string, path: Path, source: FileStatus, status: FileStatus, verbose: seq<Part>,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (rung: Rung)
+    requires Current(context, io)
+    modifies io.fsRegion
+    ensures Current(context, io)
+    ensures S.KeptParent(context, settings, old(io.fs()), name, path, source, status, verbose,
+                         Runged(rung, io.fs()))
+    ensures rung.missing
+  {
+    hide *;
+    ghost var before := io.fs();
+    var withheld := S.ParentWithheld(settings, source);
+    var mask := io.GetUmask();
+    assert mask == context.umask by {
+      reveal Current, C.GetUmaskSpec();
+    }
+    var back := if S.Has(status.mode, withheld) then withheld else S.Without(withheld, mask);
+    var restore := !settings.keepMode && (!S.Has(status.mode, back) || !S.OwnerFull(status.mode));
+    var protection := [S.Protection(name, path, source, restore, S.Union(status.mode, back))];
+    if S.OwnerFull(status.mode) {
+      rung := Rung(verbose, true, true, protection);
+      assert S.KeptParent(context, settings, before, name, path, source, status, verbose, Runged(rung, before)) by {
+        reveal S.KeptParent, Runged;
+      }
+      return;
+    }
+    var widened := SetMode(path, S.WithOwnerFull(status.mode), "cp: setting permissions for", io, context);
+    ghost var step := Stepped(widened, io.fs());
+    assert step == S.Step(io.fs(), widened.parts, widened.ok) by {
+      reveal Stepped;
+    }
+    rung := Rung(verbose + widened.parts, widened.ok, true, if widened.ok then protection else []);
+    assert S.KeptParent(context, settings, before, name, path, source, status, verbose, Runged(rung, io.fs())) by {
+      reveal S.KeptParent, Runged;
+      assert S.ModeSet(context, before, path, S.WithOwnerFull(status.mode), "cp: setting permissions for", step);
+    }
+  }
+
+  method MakeMissingParent(
+    settings: S.Settings, name: string, path: Path, source: FileStatus, said: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (rung: Rung)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.MissingParent(context, settings, old(io.fs()), name, path, source, said, Runged(rung, io.fs()))
+    ensures rung.missing
+  {
+    hide *;
+    ghost var before := io.fs();
+    var mode := S.ParentCreateMode(settings, source);
+    var result := io.CreateDirectory(path, mode);
+    ghost var created := io.fs();
+    var ok, err := result.Ok?, C.ResultErrno(result);
+    assert Current(context, io) &&
+           C.CreateDirectorySpec(before, context.now, context.trusted, context.umask, created, path, mode, ok, err)
+    by {
+      reveal Current;
+    }
+    if !ok {
+      var part := Failure("cp: cannot make directory", path, err, io);
+      rung := Rung([part], false, true, []);
+      assert S.MissingParent(context, settings, before, name, path, source, said, Runged(rung, created)) by {
+        reveal S.MissingParent, Runged;
+      }
+      return;
+    }
+    var verbose := if said then [Out(name + " -> " + path + "\n")] else [];
+    var made := Stat(path, false, io, context);
+    if made.Unfound? {
+      var part := Failure("cp: failed to get attributes of", path, made.err, io);
+      rung := Rung(verbose + [part], false, true, []);
+      assert S.CreatedParent(context, settings, created, name, path, source, said, Runged(rung, created)) by {
+        reveal S.CreatedParent, Runged;
+      }
+    } else {
+      rung := KeepParent(settings, name, path, source, made.status, verbose, io, context);
+      assert S.CreatedParent(context, settings, created, name, path, source, said, Runged(rung, io.fs())) by {
+        reveal S.CreatedParent;
+      }
+    }
+    assert S.MissingParent(context, settings, before, name, path, source, said, Runged(rung, io.fs())) by {
+      reveal S.MissingParent, Runged;
+    }
+  }
+
+  method MakeParent(
+    settings: S.Settings, raw: CpCmdRaw, directory: string, name: string, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (rung: Rung)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.ParentMade(context, settings, raw, directory, name, old(io.fs()), Runged(rung, io.fs()))
+  {
+    hide *;
+    reveal S.ParentMade, S.SourceWanted, S.FoundDirectory, S.AttributesFailure, Runged;
+    ghost var before := io.fs();
+    var path := S.Concat(directory, name);
+    var present := Stat(path, true, io, context);
+    var wanted := present.Unfound? || S.RestoresParents(settings);
+    var found := S.Unfound(0);
+    if wanted {
+      found := Stat(name, true, io, context);
+    }
+    assert S.SourceWanted(context, before, name, wanted, found);
+    if wanted && !S.FoundDirectory(found) {
+      var part := Failure("cp: failed to get attributes of", name,
+                          if found.Unfound? then found.err else Errno.ENOTDIR, io);
+      return Rung([part], false, present.Unfound?, []);
+    }
+    if present.Unfound? {
+      rung := MakeMissingParent(settings, name, path, found.status, raw.verbose, io, context);
+      return;
+    }
+    if !S.IsDirectory(present.status) {
+      return Rung([Diag("cp: " + S.Quoted(path) + " exists but is not a directory\n")], false, false, []);
+    }
+    return Rung([], true, false, if wanted then [S.Protection(name, path, found.status, false, 0)] else []);
+  }
+
+  method ParentPrefixes(arg: string) returns (names: seq<string>)
+    ensures S.ParentNames(arg, names)
+    ensures names == [] <==> forall i: nat :: !S.Boundary(arg, i)
+  {
+    hide *;
+    reveal S.ParentNames, S.Boundary;
+    names := [];
+    var i: nat := 0;
+    while i < |arg|
+      invariant i <= |arg|
+      invariant forall k | 0 <= k < |names| ::
+                  |names[k]| < i && S.Boundary(arg, |names[k]|) && names[k] == arg[..|names[k]|]
+      invariant forall k, l | 0 <= k < l < |names| :: |names[k]| < |names[l]|
+      invariant forall j: nat | j < i && S.Boundary(arg, j) :: exists k | 0 <= k < |names| :: |names[k]| == j
+    {
+      if S.Boundary(arg, i) {
+        ghost var previous := names;
+        names := names + [arg[..i]];
+        assert |names[|previous|]| == i;
+        forall j: nat | j < i && S.Boundary(arg, j)
+          ensures exists k | 0 <= k < |names| :: |names[k]| == j
         {
-          if j < i {
-            assert children[j] == previousChildren[j];
-          } else {
-            assert j == i && children[j] == child;
-          }
+          var k :| 0 <= k < |previous| && |previous[k]| == j;
+          assert names[k] == previous[k];
         }
       }
       i := i + 1;
     }
-    tree := Spec.DirectorySource(path,meta,mode,children,err);
-    assert Spec.SourceTreeFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ancestors,parentDevice,tree) by {
-      hide *;
-      reveal Spec.SourceTreeFields();
+    if names != [] {
+      assert S.Boundary(arg, |names[0]|);
     }
   }
 
-  method Attributes(raw: S.CpCmdRaw, meta: Spec.Metadata, mode: bv32, target: string, follow: bool,
-                    io: BenchIO.IO) returns (err: BW.Bytes, ok: bool)
-    modifies io.fsRegion
-    ensures Spec.Attributes(raw,meta,mode,target,follow,old(io.fs()),io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok)
+  method MakeParents(
+    settings: S.Settings, raw: CpCmdRaw, directory: string, arg: string, newParent: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (parts: seq<Part>, ok: bool, newer: bool, protections: seq<S.Protection>)
+    requires Current(context, io)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.MadeParents(context, settings, raw, directory, arg, old(io.fs()), newParent,
+                          S.ParentsMade(io.fs(), parts, ok, newer, protections))
   {
     hide *;
-    reveal Spec.Attributes();
+    reveal S.MadeParents;
     ghost var before := io.fs();
-    ghost var now := io.now();
-    ghost var provider := Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures());
-    err, ok := [], true;
-    var timeOK, timeErr := true, 0;
-    if raw.policy.preserveTimes {
-      var result := io.SetFileTimes(target,follow,meta.value.atimeSec,meta.value.atimeNsec,
-                                    meta.value.mtimeSec,meta.value.mtimeNsec);
-      assert C.SetFileTimesSpec(before,now,provider.filesystem,io.fs(),target,follow,
-                                meta.value.atimeSec,meta.value.atimeNsec,meta.value.mtimeSec,meta.value.mtimeNsec,result.Ok?,C.ResultErrno(result));
-      timeOK, timeErr := result.Ok?, C.ResultErrno(result);
-      if !timeOK {
-        var q := Quoted(target,io);
-        var reason := Reason(timeErr,io);
-        err := Text.TimeError(q,reason);
-        ok := false;
-      }
+    var names := ParentPrefixes(arg);
+    if names == [] {
+      return [], true, newParent, [];
     }
-    ghost var middle := io.fs();
-    assert (if raw.policy.preserveTimes then
-              C.SetFileTimesSpec(before,now,provider.filesystem,middle,target,follow,
-                                 meta.value.atimeSec,meta.value.atimeNsec,meta.value.mtimeSec,meta.value.mtimeNsec,timeOK,timeErr)
-            else middle == before && timeOK && timeErr == 0);
-    var modeOK, modeErr := true, 0;
-    if raw.policy.preserveMode && follow {
-      var result := io.SetFileMode(target,follow,mode);
-      modeOK, modeErr := result.Ok?,C.ResultErrno(result);
-      if !modeOK {
-        var q := Quoted(target,io);
-        var reason := Reason(modeErr,io);
-        err := err + Text.ModeError(q,reason);
-        ok := false;
-      }
+    var above := S.DirName(S.Concat(directory, arg));
+    var present := Stat(above, true, io, context);
+    if present.Found? && S.IsDirectory(present.status) {
+      return [], true, false, [];
     }
-    assert (if raw.policy.preserveTimes then
-              C.SetFileTimesSpec(before,now,provider.filesystem,middle,target,follow,
-                                 meta.value.atimeSec,meta.value.atimeNsec,meta.value.mtimeSec,meta.value.mtimeNsec,timeOK,timeErr)
-            else middle == before && timeOK && timeErr == 0);
-    assert (if raw.policy.preserveMode && follow then
-              C.SetFileModeSpec(middle,io.now(),io.trustedNativeFailures(),io.fs(),target,follow,mode,modeOK,modeErr)
-            else io.fs() == middle && modeOK && modeErr == 0);
-    assert err == (if timeOK then [] else Spec.TimeError(Spec.Q(target),Spec.E(timeErr))) +
-                  (if modeOK then [] else Spec.ModeError(Spec.Q(target),Spec.E(modeErr)));
-    assert ok == (timeOK && modeOK);
-    reveal Spec.AttributeOutcome();
-    assert Spec.AttributeOutcome(raw,meta,mode,target,follow,before,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok,
-                                 (middle,(timeOK,timeErr),(modeOK,modeErr)));
-
+    if present.Found? {
+      return [Diag("cp: " + S.Quoted(above) + " exists but is not a directory\n")], false, newParent, [];
+    }
+    ghost var steps: seq<S.ParentStep> := [];
+    parts, ok, newer, protections := [], true, newParent, [];
+    var i := 0;
+    Proof.NoSteps();
+    while i < |names| && ok
+      invariant Current(context, io)
+      invariant 0 <= i <= |names| && |steps| == i
+      invariant ok ==> forall k | 0 <= k < i :: steps[k].ok
+      invariant !ok ==> i > 0 && !steps[i - 1].ok
+      invariant forall k | 0 <= k < i - 1 :: steps[k].ok
+      invariant io.fs() == if i == 0 then before else steps[i - 1].after
+      invariant forall k: nat | k < |steps| ::
+                  S.ParentStepMade(context, settings, raw, directory, names, before, steps, k)
+      invariant parts == S.StepParts(steps) && protections == S.StepProtections(steps)
+      invariant i > 0 ==> ok == steps[i - 1].ok && newer == steps[i - 1].missing
+    {
+      var rung := MakeParent(settings, raw, directory, names[i], io, context);
+      ghost var next := Runged(rung, io.fs());
+      Proof.ExtendSteps(steps, next);
+      Proof.ExtendMade(context, settings, raw, directory, names, before, steps, next);
+      assert next.parts == rung.parts && next.ok == rung.ok && next.missing == rung.missing &&
+             next.protection == rung.protection && next.after == io.fs() by {
+        reveal Runged;
+      }
+      steps := steps + [next];
+      parts := parts + rung.parts;
+      protections := protections + rung.protection;
+      ok, newer := rung.ok, rung.missing;
+      i := i + 1;
+    }
+    assert |steps| > 0;
+    assert S.StepsMade(context, settings, raw, directory, names, before, steps) by {
+      reveal S.StepsMade;
+    }
   }
 
-  method {:isolate_assertions} WritePayload(raw: S.CpCmdRaw, target: string, data: BW.Bytes, mode: bv32, io: BenchIO.IO)
-    returns (result: BW.IOResult<BW.WriteReceipt>, removeFailed: bool, didRemove: bool)
+  method Protect(
+    settings: S.Settings, protection: S.Protection, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
     modifies io.fsRegion
-    ensures Spec.PayloadWrite(raw,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),
-                              Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,data,mode,result.Ok?,C.ResultErrno(result),C.WriteResultCommitted(result),C.WriteResultStage(result),removeFailed,didRemove)
+    ensures Current(context, io)
+    ensures S.Protected(context, settings, old(io.fs()), protection, Stepped(outcome, io.fs()))
   {
     hide *;
-    reveal Spec.PayloadWrite();
-    reveal C.IOErrorErrno(), C.ResultErrno(), C.WriteResultCommitted(), C.WriteResultStage(), C.ReadResultData(), C.ReadResultStage();
-    ghost var before := io.fs();
-    var targetMeta := Metadata(target,true,io);
-    if raw.policy.attributesOnly && targetMeta.ok { result := io.AppendFile(target,[]); }
-    else { result := io.WriteFile(target,data,Spec.CreationMode(raw,mode)); }
-    ghost var first := io.fs();
-    ghost var firstResult := result;
-    removeFailed,didRemove := false,false;
-    if raw.policy.force && targetMeta.ok && C.WriteResultStage(result) == BW.WriteOpenFailed {
-      var removed := io.UnlinkPath(target);
-      ghost var removedFs := io.fs();
-      if removed.Err? {
-        removeFailed := true;
-        result := Results.Err(BW.WriteFailure(C.ResultErrno(removed),"",0,BW.WriteOpenFailed));
-      } else {
-        didRemove := true;
-        result := io.WriteFile(target,data,Spec.CreationMode(raw,mode));
-      }
+    reveal S.Protected, S.ProtectedMode, Stepped;
+    var times := SetTimes(settings, protection.path, true, protection.source, "cp: failed to preserve times for", io,
+                          context);
+    if !times.ok {
+      return times;
     }
-    reveal Spec.PayloadOutcome();
-    assert Spec.PayloadOutcome(raw,before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),
-                               target,data,mode,result.Ok?,C.ResultErrno(result),C.WriteResultCommitted(result),C.WriteResultStage(result),(removeFailed,didRemove),
-                               (first,firstResult.Ok?,C.ResultErrno(firstResult),C.WriteResultCommitted(firstResult),C.WriteResultStage(firstResult),targetMeta));
+    ghost var timed := io.fs();
+    var mode := Outcome([], true);
+    if settings.keepMode {
+      mode := SetMode(protection.path, protection.source.mode, "cp: preserving permissions for", io, context);
+    } else if protection.restore {
+      mode := SetMode(protection.path, protection.mode, "cp: failed to preserve permissions for", io, context);
+    }
+    assert S.ProtectedMode(context, settings, timed, protection, Stepped(mode, io.fs()));
+    outcome := Outcome(times.parts + mode.parts, mode.ok);
   }
 
-  method CopyData(raw: S.CpCmdRaw, source: string, target: string,
-                  meta: Spec.Metadata, mode: bv32, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool)
+  method Reprotect(
+    settings: S.Settings, protections: seq<S.Protection>, io: BenchIO.IO, ghost context: S.Observed)
+    returns (outcome: Outcome)
+    requires Current(context, io)
     modifies io.fsRegion
-    ensures Spec.DataCopy(raw,source,target,meta,mode,old(io.fs()),io.fs(),io.props(),io.now(),
-                          io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
+    ensures Current(context, io)
+    ensures S.Reprotected(context, settings, old(io.fs()), protections, Stepped(outcome, io.fs()))
+    decreases |protections|
   {
     hide *;
-    reveal Spec.DataCopy(), Spec.DataOutcome();
-    reveal C.IOErrorErrno(), C.ResultErrno(), C.WriteResultCommitted(), C.WriteResultStage(), C.ReadResultData(), C.ReadResultStage();
+    reveal S.Reprotected, Stepped;
+    if protections == [] {
+      return Outcome([], true);
+    }
+    var first := Protect(settings, protections[|protections| - 1], io, context);
+    if !first.ok {
+      return first;
+    }
+    var rest := Reprotect(settings, protections[..|protections| - 1], io, context);
+    outcome := Outcome(first.parts + rest.parts, rest.ok);
+  }
+
+  // ----- The operands -----
+
+  method CopyInto(
+    settings: S.Settings, raw: CpCmdRaw, directory: string, arg: string, memory: S.Memory, newParent: bool,
+    io: BenchIO.IO, ghost context: S.Observed)
+    returns (next: S.Memory, newer: bool, parts: seq<Part>, ok: bool)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.CopiedInto(context, settings, raw, directory, arg, old(io.fs()), memory, newParent,
+                         S.Operand(io.fs(), next, newer, parts, ok))
+  {
+    hide *;
     ghost var before := io.fs();
-    var read: BW.IOResult<BW.Bytes>;
-    if raw.policy.attributesOnly { read := io.ProbeReadFile(source); }
-    else { read := io.ReadFile(source); }
-    var data, readErr, readStage := C.ReadResultData(read), C.ResultErrno(read), C.ReadResultStage(read);
-    var qs := Quoted(source,io);
-    var qt := Quoted(target,io);
-    out := [];
-    if readStage == BW.OpenFailed {
-      var reason := Reason(readErr,io);
-      assert Spec.DataOutcome(raw,source,target,meta,mode,before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                              [],Spec.CannotOpen(qs,reason),false,(data,readErr,readStage,meta,meta,(before,true,0,0,BW.WriteSucceeded,false,[],true,meta,false)));
-      return [],Text.CannotOpen(qs,reason),false;
-    }
-    var targetMetadata := Metadata(target,true,io);
-    var entryMetadata := Metadata(target,false,io);
-    if !targetMetadata.ok && entryMetadata.ok && entryMetadata.value.isSymlink && !raw.policy.creation.writeDangling {
-      assert Spec.DataOutcome(raw,source,target,meta,mode,before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                              [],Spec.Dangling(qt),false,(data,readErr,readStage,targetMetadata,entryMetadata,(before,true,0,0,BW.WriteSucceeded,false,[],true,meta,false)));
-      return [],Spec.Dangling(qt),false;
-    }
-    var write: BW.IOResult<BW.WriteReceipt>;
-    ghost var attributeTargetMetadata := meta;
-    var removeFailed,didRemove := false,false;
-    if raw.policy.attributesOnly {
-      var targetMeta := Metadata(target,true,io);
-      attributeTargetMetadata := targetMeta;
-      write,removeFailed,didRemove := WritePayload(raw,target,[],mode,io);
-    } else { write,removeFailed,didRemove := WritePayload(raw,target,data,mode,io); }
-    ghost var written := io.fs();
-    var attributesErr: BW.Bytes := [];
-    var attributesOK := true;
-    if (write.Ok? || C.WriteResultStage(write) == BW.WriteCloseFailed) && (readErr == 0 || readStage == BW.CloseFailed) {
-      attributesErr, attributesOK := Attributes(raw,meta,mode,target,true,io);
-    }
-    out := if raw.policy.verbose && didRemove then Spec.Removed(qt) else [];
-    err := attributesErr;
-    if write.Err? {
-      var reason := Reason(C.ResultErrno(write),io);
-      err := err + (if removeFailed then Text.CannotRemove(qt,reason)
-                    else if C.WriteResultStage(write) == BW.WriteOpenFailed then Text.CannotCreate(qt,reason)
-                    else if C.WriteResultStage(write) == BW.WriteCloseFailed then Text.CloseError(qt,reason)
-                    else Text.WriteError(qt,reason));
-    }
-    if readErr != 0 && C.WriteResultStage(write) != BW.WriteOpenFailed && C.WriteResultStage(write) != BW.WriteFailed {
-      var reason := Reason(readErr,io);
-      err := err + (if readStage == BW.CloseFailed then Text.CloseError(qs,reason) else Text.ReadError(qs,reason));
-    }
-    ok := write.Ok? && readErr == 0 && attributesOK;
-    assert Spec.DataOutcome(raw,source,target,meta,mode,before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,
-                            (data,readErr,readStage,targetMetadata,entryMetadata,
-                             (written,write.Ok?,C.ResultErrno(write),C.WriteResultCommitted(write),C.WriteResultStage(write),removeFailed,attributesErr,attributesOK,attributeTargetMetadata,didRemove)));
-  }
-
-  method {:isolate_assertions} RelativeLinkAllowed(source: string, target: string, io: BenchIO.IO) returns (allowed: bool)
-    ensures Spec.RelativeLinkAllowed(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),source,target,allowed)
-  {
-    hide *;
-    reveal Spec.RelativeLinkAllowed();
-    if |source| > 0 && source[0] == '/' { return true; }
-    var parent := Paths.ComputeDirnameValue(target);
-    PathProof.DirnameValueSummaryGivesRelation(target,parent);
-    if parent == "." { return true; }
-    var dot := Metadata(".",true,io);
-    var destination := Metadata(parent,true,io);
-    allowed := !dot.ok || !destination.ok || Spec.Identity(dot) == Spec.Identity(destination);
-  }
-
-  method RecordDestination(target: string, io: BenchIO.IO) returns (record: Spec.DestinationRecord)
-    ensures Spec.DestinationRecordFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,record)
-  {
-    reveal Spec.DestinationRecordFields();
-    var metadata := Metadata(target,false,io);
-    record := if metadata.ok then Spec.RecordedDestination(metadata) else Spec.NoDestinationRecord;
-  }
-
-  method CopyLeaf(raw: S.CpCmdRaw, source: string, target: string,
-                  sm: Spec.Metadata, tm: Spec.Metadata, mode: bv32, linkTarget: string, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, receipt: Spec.CopyReceipt)
-    modifies io.fsRegion
-    ensures Spec.LeafCopy(raw,source,target,sm,tm,(mode,linkTarget),old(io.fs()),io.fs(),io.props(),io.now(),
-                          io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
-    ensures Spec.LeafResult(raw,source,target,sm,tm,(mode,linkTarget),old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt))
-  {
-    hide *;
-    reveal Spec.LeafCopy(), Spec.LeafResult(), Spec.LeafOutcome();
-    receipt := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    ghost var before := io.fs();
-    var qs := Quoted(source,io);
-    var qt := Quoted(target,io);
-    var removeOK,removeErr := true,0;
-    var preUnlink := Spec.PreUnlink(raw,sm,tm);
-    if preUnlink {
-      var result := io.UnlinkPath(target);
-      removeOK,removeErr := result.Ok?,C.ResultErrno(result);
-      if !removeOK && removeErr != 2 {
-        var reason := Reason(removeErr,io);
-        assert Spec.LeafOutcome(raw,source,target,sm,tm,(mode,linkTarget),before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                                ([],Spec.CannotRemove(qt,reason),false,receipt),(io.fs(),removeOK,removeErr,true,0,true,io.fs(),[],true,[]));
-        return [],Text.CannotRemove(qt,reason),false,receipt;
-      }
-    }
-    ghost var ready := io.fs();
-    out := (if raw.policy.verbose && preUnlink then Spec.Removed(qt) else []) +
-    (if raw.policy.verbose then Spec.Verbose(qs,qt) else []);
-    var linkOK,linkErr,relativeOK := true,0,true;
-    ghost var linked := ready;
-    var attributeErr: BW.Bytes := [];
-    var attributeOK := true;
-    var dataOut: BW.Bytes := [];
-    if raw.policy.symbolic || sm.value.isSymlink || raw.policy.hard {
-      if raw.policy.symbolic { relativeOK := RelativeLinkAllowed(source,target,io); }
-      if !relativeOK { err,ok := Text.RelativeSymlinkError(target),false; }
-      else {
-        var result: BW.IOResult<BW.Unit>;
-        if raw.policy.hard { result := io.CreateHardLink(linkTarget,target,raw.policy.dereference); }
-        else { result := io.CreateSymlink(target,linkTarget); }
-        linkOK,linkErr := result.Ok?,C.ResultErrno(result);
-        linked := io.fs();
-        if linkOK {
-          var record := RecordDestination(target,io);
-          receipt := Spec.CopyReceipt(record,true,false);
+    var source := if raw.stripTrailingSlashes then S.Stripped(arg) else arg;
+    if raw.parents {
+      var trimmed := S.Stripped(source);
+      var said, made, missing, protections := MakeParents(settings, raw, directory, trimmed, newParent, io, context);
+      ghost var parents := S.ParentsMade(io.fs(), said, made, missing, protections);
+      assert S.MadeParents(context, settings, raw, directory, trimmed, before, newParent, parents);
+      if !made {
+        next, newer, parts, ok := memory, missing, said, false;
+        assert S.CopiedInto(context, settings, raw, directory, arg, before, memory, newParent,
+                            S.Operand(io.fs(), next, newer, parts, ok)) by {
+          reveal S.CopiedInto;
         }
-        if linkOK && !raw.policy.hard {
-          attributeErr,attributeOK := Attributes(raw,sm,mode,target,false,io);
-        }
-        ok := linkOK && attributeOK;
-        err := attributeErr;
-        if !linkOK {
-          var reason := Reason(linkErr,io);
-          var qLinkSource := Quoted(if raw.policy.hard then linkTarget else source,io);
-          err := if raw.policy.hard || raw.policy.symbolic then Text.LinkError(qLinkSource,qt,reason,!raw.policy.hard)
-          else Text.CopiedSymlinkError(qt,reason);
-        }
+        return;
       }
-    } else {
-      dataOut,err,ok := CopyData(raw,source,target,sm,mode,io);
-      out := out+dataOut;
-      if ok {
-        var record := RecordDestination(target,io);
-        receipt := Spec.CopyReceipt(record,true,false);
+      var job := S.OperandJob(source, S.Concat(directory, trimmed), missing, false);
+      var done, children := Copy(settings, raw, job, memory, io, context);
+      ghost var visit := Visited(done, io.fs(), children);
+      assert S.Copied(context, settings, raw, job, parents.after, memory, visit);
+      assert visit.after == io.fs() && visit.memory == done.memory && visit.parts == done.parts &&
+             visit.ok == done.ok by {
+        reveal Visited;
       }
-    }
-    assert Spec.LeafOutcome(raw,source,target,sm,tm,(mode,linkTarget),before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                            (out,err,ok,receipt),(ready,removeOK,removeErr,linkOK,linkErr,relativeOK,linked,attributeErr,attributeOK,dataOut)) by {
-      hide *;
-      reveal Spec.LeafOutcome();
-    }
-  }
-
-  method SameEntry(source: string, target: string, io: BenchIO.IO) returns (result: bool)
-    ensures Spec.SameEntryFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),source,target,result)
-  {
-    hide *;
-    reveal Spec.SameEntryFields();
-    if source == target { return true; }
-    var sourceParent := Paths.ComputeDirnameValue(source);
-    var targetParent := Paths.ComputeDirnameValue(target);
-    var sourceBase := Paths.ComputeBasenameValue(source);
-    var targetBase := Paths.ComputeBasenameValue(target);
-    PathProof.DirnameValueSummaryGivesRelation(source,sourceParent);
-    PathProof.DirnameValueSummaryGivesRelation(target,targetParent);
-    PathProof.BasenameValueSummaryGivesRelation(source,sourceBase);
-    PathProof.BasenameValueSummaryGivesRelation(target,targetBase);
-    var sm := Metadata(sourceParent,false,io);
-    var tm := Metadata(targetParent,false,io);
-    result := sm.ok && tm.ok && Spec.Identity(sm) == Spec.Identity(tm) && sourceBase == targetBase;
-  }
-
-  function SameFileValue(raw: S.CpCmdRaw, source: Spec.Metadata, target: Spec.Metadata, observed: Spec.SameFileObservation): (result: (bool,bool))
-    ensures Spec.SameFileDecisionFields(raw,source,target,observed,result.0,result.1)
-  {
-    var sl,tl,sf,tf,sameEntry := observed.sourceEntry,observed.targetEntry,observed.sourceFollow,observed.targetFollow,observed.sameEntry;
-    var same := Spec.Identity(source) == Spec.Identity(target);
-    var sameLink := Spec.Identity(sl) == Spec.Identity(tl);
-    var bothLinks := sl.value.isSymlink && tl.value.isSymlink;
-    var backup := Spec.BackupMode(raw) != "off";
-    if same && raw.policy.hard then (true,true)
-    else if raw.policy.dereference && (!same || !tl.ok || !sl.ok) then (true,false)
-    else if !raw.policy.dereference && bothLinks then (!sameEntry,!sameEntry && !backup && sameLink)
-    else if raw.policy.dereference && bothLinks && raw.policy.remove then (true,false)
-    else if backup then ((if sameLink then !sameEntry else !(raw.policy.dereference && sl.value.isSymlink && !tl.value.isSymlink)),false)
-    else if raw.policy.remove && (tl.value.isSymlink || (sameLink && tl.value.linkCount > 1 && !sameEntry)) then (true,false)
-    else if !sl.value.isSymlink && !tl.value.isSymlink then (!sameLink || raw.policy.hard,sameLink && raw.policy.hard)
-    else if raw.policy.symbolic && tl.value.isSymlink then (true,false)
-    else if !raw.policy.dereference then
-      var different := !sf.ok || !tf.ok || Spec.Identity(sf) != Spec.Identity(tf);
-      (different || raw.policy.hard,!different && raw.policy.hard && !tl.value.isSymlink)
-    else (false,false)
-  }
-
-  method SameFileEligibility(raw: S.CpCmdRaw, source: string, target: string, sm: Spec.Metadata, tm: Spec.Metadata, io: BenchIO.IO)
-    returns (allowed: bool, returnNow: bool)
-    ensures Spec.SameFileEligibility(raw,source,target,sm,tm,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),allowed,returnNow)
-  {
-    hide *;
-    var sl,tl := sm,tm;
-    var same := Spec.Identity(sm) == Spec.Identity(tm);
-    if raw.policy.dereference && same && !raw.policy.hard {
-      tl := Metadata(target,false,io);
-      if tl.ok { sl := Metadata(source,false,io); }
-    }
-    var sameLink := Spec.Identity(sl) == Spec.Identity(tl);
-    var bothLinks := sl.value.isSymlink && tl.value.isSymlink;
-    var backup := Spec.BackupMode(raw) != "off";
-    var active := !(same && raw.policy.hard) && !(raw.policy.dereference && (!same || !tl.ok || !sl.ok));
-    var askEntry := active && ((!raw.policy.dereference && bothLinks) ||
-                               (!(raw.policy.dereference && bothLinks && raw.policy.remove) &&
-                                ((backup && sameLink) || (!backup && raw.policy.remove && !tl.value.isSymlink && sameLink && tl.value.linkCount > 1))));
-    var sameEntry := false;
-    if askEntry { sameEntry := SameEntry(source,target,io); }
-    var askFollow := active && !raw.policy.dereference && !bothLinks && !backup &&
-                     !(raw.policy.remove && (tl.value.isSymlink || (sameLink && tl.value.linkCount > 1 && !sameEntry))) &&
-                     !(!sl.value.isSymlink && !tl.value.isSymlink) && !(raw.policy.symbolic && tl.value.isSymlink);
-    var sf,tf := sl,tl;
-    if askFollow && sl.value.isSymlink { sf := Metadata(source,true,io); }
-    if askFollow && sf.ok && tl.value.isSymlink { tf := Metadata(target,true,io); }
-    var observed := Spec.SameFileObservation(sl,tl,sf,tf,sameEntry);
-    var result := SameFileValue(raw,sm,tm,observed);
-    allowed,returnNow := result.0,result.1;
-    assert Spec.SameFileObservationFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),source,target,sm,tm,observed) by {
-      hide *;
-      reveal Spec.SameFileObservationFields();
-    }
-    assert Spec.SameFileEligibility(raw,source,target,sm,tm,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),allowed,returnNow) by {
-      hide *;
-      reveal Spec.SameFileEligibility();
-    }
-  }
-
-  method ParseBackupVersion(base: string, name: string) returns (version: nat)
-    ensures Spec.BackupVersion(base,name,version)
-  {
-    hide *;
-    version := 0;
-    if |name| < |base|+4 || !CliModel.HasPrefix(name,base+".~") || name[|name|-1] != '~' || !('1' <= name[|base|+2] <= '9') {
-      Proof.RejectBackupLayout(base,name);
+      var restored := Reprotect(settings, protections, io, context);
+      ghost var protected := Stepped(restored, io.fs());
+      assert protected.after == io.fs() && protected.parts == restored.parts && protected.ok == restored.ok by {
+        reveal Stepped;
+      }
+      assert S.Reprotected(context, settings, visit.after, parents.protections, protected);
+      next, newer, parts, ok := done.memory, missing, said + done.parts + restored.parts, done.ok && restored.ok;
+      assert S.CopiedInto(context, settings, raw, directory, arg, before, memory, newParent,
+                          S.Operand(io.fs(), next, newer, parts, ok)) by {
+        reveal S.CopiedInto;
+      }
       return;
     }
-    var start,stop := |base|+2,|name|-1;
-    var i := start;
-    while i < stop
-      invariant start == |base|+2 && stop == |name|-1
-      invariant start <= i <= stop
-      invariant i == start ==> version == 0
-      invariant i > start ==> version > 0 && PathSpec.DecimalNatSpec(version) == name[start..i]
-      modifies {}
-      decreases stop-i
-    {
-      if !('0' <= name[i] <= '9') {
-        Proof.RejectBackupDigit(base,name,i);
-        return 0;
-      }
-      var digit := ((name[i] as int)-('0' as int)) as nat;
-      Proof.DigitCharacter(digit);
-      assert PathSpec.DigitCharSpec(digit) == name[i];
-      if i == start {
-        version := digit;
-        assert version > 0;
-        assert PathSpec.DecimalNatSpec(version) == [name[i]] by { reveal PathSpec.DecimalNatSpec(); }
-      } else {
-        Proof.DecimalAppend(version,digit);
-        version := version*10+digit;
-      }
-      assert name[start..i+1] == name[start..i]+[name[i]];
-      i := i+1;
+    var base := S.BaseName(source);
+    var name := if base == ".." then "." else base;
+    var job := S.OperandJob(source, S.Concat(directory, name), newParent, false);
+    var done, children := Copy(settings, raw, job, memory, io, context);
+    ghost var visit := Visited(done, io.fs(), children);
+    assert S.Copied(context, settings, raw, job, before, memory, visit);
+    assert visit.after == io.fs() && visit.memory == done.memory && visit.parts == done.parts &&
+           visit.ok == done.ok by {
+      reveal Visited;
     }
-    assert name[..start] == base+".~" by { reveal CliModel.HasPrefix(); }
-    assert name == base+".~"+name[start..stop]+"~";
-    reveal Spec.BackupVersion(), Spec.NumberedVersion();
+    next, newer, parts, ok := done.memory, newParent, done.parts, done.ok;
+    assert S.CopiedInto(context, settings, raw, directory, arg, before, memory, newParent,
+                        S.Operand(io.fs(), next, newer, parts, ok)) by {
+      reveal S.CopiedInto;
+    }
   }
 
-  method BackupName(target: string, mode: string, suffix: string, io: BenchIO.IO) returns (path: string, err: int)
-    modifies io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.BackupSelection(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,mode,suffix,path,err)
+  method CopyAll(
+    settings: S.Settings, raw: CpCmdRaw, directory: string, sources: seq<string>, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (report: Report)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.CopiedAll(context, settings, raw, directory, sources, old(io.fs()), io.fs(), report)
   {
     hide *;
-    reveal Spec.BackupSelection();
-    var parent,base := "","";
-    var entries: seq<Spec.DirectoryName> := [];
-    var scanErr,wasOpened := 0,false;
-    ghost var chosenMaximum: nat := 0;
-    if mode == "simple" {
-      path := PathSpec.SimpleBackupPathSpec(target,suffix);
-      err := 0;
+    ghost var before := io.fs();
+    ghost var operands: seq<S.Operand> := [];
+    var memory := S.NoMemory;
+    var newParent := false;
+    var parts: seq<Part> := [];
+    var ok := true;
+    var local := settings.(several := |sources| >= 2, held := Some(directory));
+    Proof.NoOperands();
+    for i := 0 to |sources|
+      invariant Current(context, io)
+      invariant |operands| == i
+      invariant io.fs() == if i == 0 then before else operands[i - 1].after
+      invariant memory == if i == 0 then S.NoMemory else operands[i - 1].memory
+      invariant newParent == (i > 0 && operands[i - 1].newParent)
+      invariant forall k: nat | k < |operands| ::
+          S.OperandCopied(context, local, raw, directory, sources, before, operands, k)
+      invariant parts == S.OperandParts(operands)
+      invariant ok == S.AllOperandsCopied(operands)
+    {
+      var after, missing, said, copied := CopyInto(local, raw, directory, sources[i], memory, newParent, io, context);
+      ghost var next := S.Operand(io.fs(), after, missing, said, copied);
+      Proof.ExtendOperands(operands, next);
+      Proof.ExtendOperandsEach(context, local, raw, directory, sources, before, operands, next);
+      operands := operands + [next];
+      parts := parts + said;
+      ok := ok && copied;
+      memory, newParent := after, missing;
+    }
+    report := Report(parts, if ok then 0 else 1);
+    assert S.CopiedAll(context, settings, raw, directory, sources, before, io.fs(), report) by {
+      reveal S.CopiedAll;
+    }
+  }
+
+  method CopyOnto(
+    settings: S.Settings, raw: CpCmdRaw, source: string, dest: string, newDst: bool, io: BenchIO.IO,
+    ghost context: S.Observed)
+    returns (report: Report)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.CopiedOnto(context, settings, raw, source, dest, newDst, old(io.fs()), io.fs(), report)
+  {
+    hide *;
+    reveal S.CopiedOnto, S.Redirected, Visited, S.OperandJob;
+    if raw.parents {
+      return Rejected(S.UsageText("cp: with --parents, the destination must be a directory"), 1);
+    }
+    ghost var before := io.fs();
+    var target, kind := dest, settings.backup;
+    if raw.force && settings.backup != S.NoBackups && source == dest && !newDst {
+      var present := Stat(dest, true, io, context);
+      if present.Found? && present.status.kind == RegularKind {
+        target := BackupName(settings.backup, settings.suffix, dest, io, context);
+        kind := S.NoBackups;
+      }
+    }
+    assert S.Redirected(context, settings, raw, source, dest, newDst, before, target, kind);
+    var job := S.OperandJob(source, target, false, newDst);
+    var done, children := Copy(settings.(backup := kind), raw, job, S.NoMemory, io,
+                               context);
+    report := Report(done.parts, if done.ok then 0 else 1);
+  }
+
+  method Run(settings: S.Settings, raw: CpCmdRaw, io: BenchIO.IO, ghost context: S.Observed) returns (report: Report)
+    requires Current(context, io)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.Ran(context, settings, raw, old(io.fs()), io.fs(), report)
+  {
+    hide *;
+    reveal S.Ran, S.TargetText, Rejected;
+    var operands := raw.operands;
+    var target := raw.targetDirectory;
+    if operands == [] {
+      return Rejected(S.UsageText("cp: missing file operand"), 1);
+    } else if |operands| == 1 && target.None? {
+      return Rejected(S.UsageText("cp: missing destination file operand after " + S.Quoted(operands[0])), 1);
+    } else if raw.noTargetDirectory && target.Some? {
+      return Rejected("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n", 1);
+    } else if raw.noTargetDirectory && |operands| > 2 {
+      return Rejected(S.UsageText("cp: extra operand " + S.Quoted(operands[2])), 1);
+    } else if raw.noTargetDirectory {
+      report := CopyOnto(settings, raw, operands[0], operands[1], false, io, context);
+    } else if target.Some? {
+      var found := Stat(target.value, true, io, context);
+      if found.Found? && S.IsDirectory(found.status) {
+        report := CopyAll(settings, raw, target.value, operands, io, context);
+      } else {
+        var part := Failure("cp: target directory", target.value,
+                            if found.Unfound? then found.err else Errno.ENOTDIR, io);
+        report := Rejected(part.text, 1);
+      }
     } else {
-      parent := Paths.ComputeDirnameValue(target);
-      PathProof.DirnameValueSummaryGivesRelation(target,parent);
-      base := Paths.ComputeBasenameValue(target);
-      PathProof.BasenameValueSummaryGivesRelation(target,base);
-      entries,scanErr,wasOpened := Enumerate(parent,io);
-      if !wasOpened && scanErr == 12 { path,err := "",12; }
-      else {
-        var maximum: nat := 0;
-        var i := 0;
-        assert Spec.MaximumBackup([],base,0) by { reveal Spec.MaximumBackup(); }
-        while i < |entries|
-          invariant 0 <= i <= |entries|
-          invariant Spec.MaximumBackup(entries[..i],base,maximum)
-          modifies {}
-          decreases |entries|-i
-        {
-          var number := ParseBackupVersion(base,entries[i].name);
-          Proof.MaximumBackupAppend(entries[..i],base,maximum,entries[i],number);
-          assert entries[..i]+[entries[i]] == entries[..i+1];
-          if number > maximum { maximum := number; }
-          i := i+1;
-        }
-        assert Spec.MaximumBackup(entries,base,maximum) by {
-          hide *;
-          assert i == |entries|;
-          assert entries[..i] == entries;
-        }
-        chosenMaximum := maximum;
-        if mode == "existing" && maximum == 0 {
-          path := PathSpec.SimpleBackupPathSpec(target,suffix);
-        }
-        else {
-          path := PathSpec.NumberedBackupPathSpec(target,maximum+1);
-        }
-        err := 0;
-      }
-    }
-    assert Spec.BackupSelectionFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,mode,suffix,path,err,(parent,base,entries,scanErr,wasOpened,chosenMaximum)) by {
-      hide *;
-      reveal Spec.BackupSelectionFields();
-    }
-  }
-
-  method PrepareBackup(raw: S.CpCmdRaw, source: string, target: string, sm: Spec.Metadata, io: BenchIO.IO)
-    returns (preparation: Spec.BackupPreparationResult)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.BackupPreparation(raw,source,target,sm,old(io.fs()),io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),preparation)
-  {
-    hide *;
-    reveal Spec.BackupPreparation();
-    ghost var before := io.fs();
-    var sourceBase := Paths.ComputeBasenameValue(source);
-    PathProof.BasenameValueSummaryGivesRelation(source,sourceBase);
-    var targetBase := Paths.ComputeBasenameValue(target);
-    PathProof.BasenameValueSummaryGivesRelation(target,targetBase);
-    var candidate := Spec.Metadata(false,0,BW.FileTimeStatus(0,0,0,0,false,false,0,0,0));
-    var selected,selectionErr,renameOK,renameErr := "",0,true,0;
-    if Spec.BackupMode(raw) != "numbered" && sourceBase == targetBase+Spec.BackupSuffix(raw) {
-      candidate := Metadata(target+Spec.BackupSuffix(raw),true,io);
-    }
-    if candidate.ok && Spec.Identity(candidate) == Spec.Identity(sm) {
-      var qs := Quoted(source,io);
-      var qt := Quoted(target,io);
-      preparation := Spec.BackupRejected(Spec.BackupDestroysSource(qs,qt));
-    } else {
-      selected,selectionErr := BackupName(target,Spec.BackupMode(raw),Spec.BackupSuffix(raw),io);
-      if selectionErr != 0 {
-        var qt := Quoted(target,io);
-        var reason := Reason(selectionErr,io);
-        preparation := Spec.BackupRejected(Text.CannotBackup(qt,reason));
+      var last := operands[|operands| - 1];
+      var found := Stat(last, true, io, context);
+      if found.Found? && S.IsDirectory(found.status) {
+        report := CopyAll(settings, raw, last, operands[..|operands| - 1], io, context);
+      } else if |operands| > 2 {
+        var part := Failure("cp: target", last, if found.Unfound? then found.err else Errno.ENOTDIR, io);
+        report := Rejected(part.text, 1);
       } else {
-        var result := io.RenamePath(target,selected);
-        renameOK,renameErr := result.Ok?,C.ResultErrno(result);
-        if !renameOK && renameErr != 2 {
-          var qt := Quoted(target,io);
-          var reason := Reason(renameErr,io);
-          preparation := Spec.BackupRejected(Text.CannotBackup(qt,reason));
-        } else { preparation := Spec.BackupReady(selected,renameOK); }
-      }
-    }
-    assert Spec.BackupPreparationFields(raw,source,target,sm,before,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),preparation,
-                                        Spec.BackupPreparationObservation(sourceBase,targetBase,candidate,selected,selectionErr,io.fs(),renameOK,renameErr)) by {
-      hide *;
-      reveal Spec.BackupPreparationFields();
-    }
-  }
-
-  method RestoreBackup(raw: S.CpCmdRaw, backup: string, target: string, needed: bool, io: BenchIO.IO) returns (out: BW.Bytes, err: BW.Bytes)
-    modifies io.fsRegion
-    ensures Spec.BackupRestoration(raw,backup,target,needed,old(io.fs()),io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),out,err)
-  {
-    hide *;
-    reveal Spec.BackupRestoration();
-    ghost var before := io.fs();
-    out,err := [],[];
-    var restoredOK,restoreErr := true,0;
-    if needed {
-      var result := io.RenamePath(backup,target);
-      restoredOK,restoreErr := result.Ok?,C.ResultErrno(result);
-      var qt := Quoted(target,io);
-      if !restoredOK {
-        var reason := Reason(restoreErr,io);
-        err := Text.CannotUnbackup(qt,reason);
-      } else if raw.policy.verbose {
-        var qb := Quoted(backup,io);
-        out := Spec.VerboseUnbackup(qb,qt);
-      }
-    }
-    assert Spec.BackupRestorationFields(raw,backup,target,needed,before,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),out,err,(restoredOK,restoreErr)) by {
-      hide *;
-      reveal Spec.BackupRestorationFields();
-    }
-  }
-
-  method {:isolate_assertions} CopyBackupLeaf(raw: S.CpCmdRaw, source: string, target: string, sm: Spec.Metadata, tm: Spec.Metadata,
-                                              mode: bv32, linkTarget: string, io: BenchIO.IO) returns (out: BW.Bytes, err: BW.Bytes, ok: bool, receipt: Spec.CopyReceipt)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.BackupLeaf(raw,source,target,sm,tm,(mode,linkTarget),old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt))
-  {
-    hide *;
-    reveal Spec.BackupLeaf();
-    ghost var before := io.fs();
-    var preparation := Spec.BackupReady("",false);
-    ghost var prepared,copied := before,before;
-    var readyMetadata := tm;
-    var leafOut: BW.Bytes := [];
-    var leafErr: BW.Bytes := [];
-    var leafOK := true;
-    var restoreOut: BW.Bytes := [];
-    var restoreErr: BW.Bytes := [];
-    receipt := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    if Spec.BackupMode(raw) == "off" || !tm.ok || tm.value.isDir {
-      out,err,ok,receipt := CopyLeaf(raw,source,target,sm,tm,mode,linkTarget,io);
-    } else {
-      preparation := PrepareBackup(raw,source,target,sm,io);
-      prepared := io.fs();
-      if preparation.BackupRejected? { out,err,ok := [],preparation.error,false; }
-      else {
-        readyMetadata := Metadata(target,!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !sm.value.isSymlink,io);
-        var quiet := raw.(policy := raw.policy.(verbose := false));
-        leafOut,leafErr,leafOK,receipt := CopyLeaf(quiet,source,target,sm,readyMetadata,mode,linkTarget,io);
-        copied := io.fs();
-        restoreOut,restoreErr := RestoreBackup(raw,preparation.path,target,!leafOK && !receipt.retained && preparation.renamed,io);
-        var qs := Quoted(source,io);
-        var qt := Quoted(target,io);
-        var qb := Quoted(preparation.path,io);
-        out := (if raw.policy.verbose then (if preparation.renamed then Spec.VerboseBackup(qs,qt,qb) else Spec.Verbose(qs,qt)) else [])+leafOut+restoreOut;
-        err,ok := leafErr+restoreErr,leafOK;
-      }
-    }
-    assert Spec.BackupLeafFields(raw,source,target,sm,tm,(mode,linkTarget),before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt),
-                                 Spec.BackupObservation(prepared,preparation,readyMetadata,copied,leafOut,leafErr,leafOK,receipt,restoreOut,restoreErr)) by {
-      hide *;
-      reveal Spec.BackupLeafFields();
-      if Spec.BackupMode(raw) == "off" || !tm.ok || tm.value.isDir {
-        assert Spec.LeafResult(raw,source,target,sm,tm,(mode,linkTarget),before,io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt));
-      } else {
-        assert Spec.BackupPreparation(raw,source,target,sm,before,prepared,io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),preparation);
-        if preparation.BackupRejected? {
-          assert io.fs() == prepared && out == [] && err == preparation.error && !ok;
-          assert receipt == Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-        } else {
-          assert Spec.MetadataFields(prepared,Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !sm.value.isSymlink,readyMetadata);
-          assert Spec.LeafResult(raw.(policy := raw.policy.(verbose := false)),source,target,sm,readyMetadata,(mode,linkTarget),prepared,copied,io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(leafOut,leafErr,leafOK,receipt));
-          assert Spec.BackupRestoration(raw,preparation.path,target,!leafOK && !receipt.retained && preparation.renamed,copied,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),restoreOut,restoreErr);
-          assert out == (if raw.policy.verbose then (if preparation.renamed then Spec.VerboseBackup(Spec.Q(source),Spec.Q(target),Spec.Q(preparation.path)) else Spec.Verbose(Spec.Q(source),Spec.Q(target))) else [])+leafOut+restoreOut;
-          assert err == leafErr+restoreErr && ok == leafOK;
-        }
+        report := CopyOnto(settings, raw, operands[0], last, found.Unfound? && found.err == Errno.ENOENT, io,
+                           context);
       }
     }
   }
 
-  method CopyFile(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, tm: Spec.Metadata,
-                  known: Spec.LinkMap, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, record: Spec.CopyReceipt)
-    requires tree.FileSource?
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.FileEffect(raw,tree,target,tm,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,(known,links),record)
-  {
-    hide *;
-    reveal Spec.FileEffect();
-    links := known;
-    record := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    var receipt: Spec.CopyReceipt;
-    if Spec.PreserveEligible(raw,tree) && Spec.Identity(tree.metadata) in known {
-      out,err,ok,receipt := CopyBackupLeaf(Spec.LinkCommand(raw),tree.path,target,tree.metadata,tm,tree.mode,known[Spec.Identity(tree.metadata)],io);
-      record := Spec.CopyReceipt(Spec.NoDestinationRecord,receipt.retained,false);
-    } else {
-      out,err,ok,receipt := CopyBackupLeaf(raw,tree.path,target,tree.metadata,tm,tree.mode,tree.linkTarget,io);
-      record := receipt;
-      if Spec.PreserveEligible(raw,tree) && receipt.retained { links := known[Spec.Identity(tree.metadata) := target]; }
-    }
-  }
+  // ----- The run -----
 
-  lemma {:isolate_assertions} CompleteFileTree(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, tm: Spec.Metadata,
-                                               before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                               credentials: BW.ProcessCredentials, mask: bv32, provider: Spec.FilesystemProvider,
-                                               streams: Spec.StreamProvider, out: BW.Bytes, err: BW.Bytes, ok: bool,
-                                               linkState: (Spec.LinkMap,Spec.LinkMap,bool), record: Spec.CopyReceipt, allowed: bool, returnNow: bool)
-    requires tree.FileSource?
-    requires Spec.MetadataFields(before,provider,target,!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !tree.metadata.value.isSymlink && Spec.BackupMode(raw) == "off",tm)
-    requires if tm.ok && !raw.policy.skip && raw.policy.update != "none" && raw.policy.update != "none-fail" then
-               Spec.SameFileEligibility(raw,tree.path,target,tree.metadata,tm,before,provider,allowed,returnNow)
-             else allowed && !returnNow
-    requires if !allowed then record == Spec.CopyReceipt(Spec.NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == Spec.SameFile(Spec.Q(tree.path),Spec.Q(target)) && !ok
-             else if Spec.Skip(raw,tree.metadata,tm) then record == Spec.CopyReceipt(Spec.NoDestinationRecord,false,false) && linkState.1 == (if raw.policy.update == "older" && Spec.Identity(tree.metadata) !in linkState.0 then linkState.0[Spec.Identity(tree.metadata) := target] else linkState.0) && after == before && out == [] && err == (if raw.policy.update == "none-fail" then Spec.NotReplaced(Spec.Q(target)) else []) && ok == (raw.policy.update != "none-fail")
-             else if returnNow then record == Spec.CopyReceipt(Spec.NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == [] && ok
-             else if tm.ok && tm.value.isDir && Spec.BackupMode(raw) == "off" then
-               record == Spec.CopyReceipt(Spec.NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == Spec.NonDirectory(Spec.Q(tree.path),Spec.Q(target)) && !ok
-             else Spec.FileEffect(raw,tree,target,tm,before,after,props,now,credentials,provider,streams,out,err,ok,(linkState.0,linkState.1),record)
-    ensures Spec.CopyTree(raw,tree,target,before,after,props,now,credentials,mask,provider,streams,out,err,ok,linkState,record)
-  {
-    hide *;
-    reveal Spec.CopyTree();
-    assert Spec.FileTreeFields(raw,tree,target,before,after,props,now,credentials,provider,streams,
-                               out,err,ok,linkState,record,Spec.FileTreeObservation(tm,allowed,returnNow)) by {
-      reveal Spec.FileTreeFields();
-    }
-  }
-
-  method CopyTree(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, known: Spec.LinkMap, selfCheck: bool, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, record: Spec.CopyReceipt)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.CopyTree(raw,tree,target,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,(known,links,selfCheck),record)
-    decreases Spec.TreeHeight(tree),2
-  {
-    links := known;
-    record := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    hide *;
-    reveal Spec.CopyTree();
-    ghost var before := io.fs();
-    var qs := Quoted(tree.path,io);
-    var qt := Quoted(target,io);
-    if tree.MissingSource? { var reason := Reason(tree.metadata.err,io); return [],Text.CannotStat(qs,reason),false,known,record; }
-    if tree.ModeFailureSource? { var reason := Reason(tree.modeErr,io); return [],Text.CannotStat(qs,reason),false,known,record; }
-    if tree.LinkFailureSource? { var reason := Reason(C.IOErrorErrno(tree.linkError),io); return [],Text.ReadSymlinkError(qs,reason),false,known,record; }
-    if tree.OmittedSource? { return [],Spec.Omitting(qs),false,known,record; }
-    if tree.CyclicSource? { return [],Spec.Cycle(qs),false,known,record; }
-    var follow := if tree.DirectorySource? then raw.policy.keepDirectorySymlink else (!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !tree.metadata.value.isSymlink && Spec.BackupMode(raw) == "off");
-    var tm := Metadata(target,follow,io);
-    if tree.FileSource? {
-      var allowed,returnNow := true,false;
-      if tm.ok && !raw.policy.skip && raw.policy.update != "none" && raw.policy.update != "none-fail" {
-        allowed,returnNow := SameFileEligibility(raw,tree.path,target,tree.metadata,tm,io);
-      }
-      if !allowed { out,err,ok := [],Spec.SameFile(qs,qt),false; }
-      else if Spec.Skip(raw,tree.metadata,tm) {
-        if raw.policy.update == "older" && Spec.Identity(tree.metadata) !in links {
-          links := links[Spec.Identity(tree.metadata) := target];
-        }
-        out,err,ok := [],(if raw.policy.update == "none-fail" then Spec.NotReplaced(qt) else []),raw.policy.update != "none-fail";
-      }
-      else if returnNow { out,err,ok := [],[],true; }
-      else if tm.ok && tm.value.isDir && Spec.BackupMode(raw) == "off" { out,err,ok := [],Spec.NonDirectory(qs,qt),false; }
-      else { out,err,ok,links,record := CopyFile(raw,tree,target,tm,known,io); }
-      CompleteFileTree(raw,tree,target,tm,before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,(known,links,selfCheck),record,allowed,returnNow);
-    } else {
-      if tm.ok && Spec.Identity(tree.metadata) == Spec.Identity(tm) { return [],Spec.SameFile(qs,qt),false,known,record; }
-      if tm.ok && !tm.value.isDir && Spec.BackupMode(raw) == "off" { return [],Spec.DirectoryOverFile(qs,qt),false,known,record; }
-      var receipt: Spec.CopyReceipt;
-      out,err,ok,links,receipt := CopyBackupDirectory(raw,tree,target,tm,known,selfCheck,io);
-      record := receipt;
-    }
-  }
-
-  lemma CompleteDirectoryReady(raw: S.CpCmdRaw, target: string, tm: Spec.Metadata, sourceMode: bv32,
-                               before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                               provider: Spec.FilesystemProvider, ok: bool, err: BW.Bytes,
-                               observed: Spec.DirectoryReadyObservation)
-    requires tm.ok && tm.value.isDir ==> after == before && ok && err == []
-    requires !(tm.ok && tm.value.isDir) ==>
-               C.CreateDirectorySpec(before,now,provider.filesystem,mask,observed.created,target,Spec.DirectoryCreationMode(raw,sourceMode),observed.createOK,observed.createErr)
-    requires !(tm.ok && tm.value.isDir) && !observed.createOK ==>
-               after == observed.created && !ok && err == Spec.CreateDirectoryError(Spec.Q(target),Spec.E(observed.createErr))
-    requires !(tm.ok && tm.value.isDir) && observed.createOK ==>
-               Spec.MetadataFields(observed.created,provider,target,false,observed.metadata)
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && !observed.metadata.ok ==>
-               after == observed.created && !ok && err == Spec.CannotStat(Spec.Q(target),Spec.E(observed.metadata.err))
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && observed.metadata.ok ==>
-               C.GetFileModeSpec(observed.created,provider.failures,target,false,observed.modeOK,observed.mode,observed.modeErr)
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && observed.metadata.ok && !observed.modeOK ==>
-               after == observed.created && !ok && err == Spec.CannotStat(Spec.Q(target),Spec.E(observed.modeErr))
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && observed.metadata.ok && observed.modeOK && (observed.mode & (448 as bv32)) != (448 as bv32) ==>
-               C.SetFileModeSpec(observed.created,now,provider.failures,after,target,false,observed.mode | (448 as bv32),observed.changeOK,observed.changeErr)
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && observed.metadata.ok && observed.modeOK && (observed.mode & (448 as bv32)) == (448 as bv32) ==>
-               after == observed.created && observed.changeOK && observed.changeErr == 0
-    requires !(tm.ok && tm.value.isDir) && observed.createOK && observed.metadata.ok && observed.modeOK ==>
-               ok == observed.changeOK && err == (if ok then [] else Spec.ParentSetModeError(Spec.Q(target),Spec.E(observed.changeErr)))
-    ensures Spec.DirectoryReady(raw,target,tm,sourceMode,before,after,now,mask,provider,ok,err,observed.mode)
-  {
-    hide *;
-    assert Spec.DirectoryReadyFields(raw,target,tm,sourceMode,before,after,now,mask,provider,ok,err,observed) by {
-      reveal Spec.DirectoryReadyFields();
-    }
-    reveal Spec.DirectoryReady();
-  }
-
-  method {:isolate_assertions} ReadyDirectory(raw: S.CpCmdRaw, target: string, tm: Spec.Metadata, sourceMode: bv32, io: BenchIO.IO)
-    returns (ok: bool, err: BW.Bytes, mode: bv32)
-    modifies io.fsRegion
-    ensures Spec.DirectoryReady(raw,target,tm,sourceMode,old(io.fs()),io.fs(),io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ok,err,mode)
-  {
-    hide *;
-    reveal Spec.DirectoryReady();
-    ghost var before := io.fs();
-    ghost var created := before;
-    var createOK,createErr,modeOK,modeErr,changeOK,changeErr := true,0,true,0,true,0;
-    var metadata := tm;
-    mode := 0 as bv32;
-    ok,err := true,[];
-    if !tm.ok || !tm.value.isDir {
-      var result := io.CreateDirectory(target,Spec.DirectoryCreationMode(raw,sourceMode));
-      createOK,createErr := result.Ok?,C.ResultErrno(result);
-      created := io.fs();
-      var qt := Quoted(target,io);
-      if !createOK {
-        var reason := Reason(createErr,io);
-        ok,err := false,Text.CreateDirectoryError(qt,reason);
-        assert err == Spec.CreateDirectoryError(Spec.Q(target),Spec.E(createErr));
-      } else {
-        metadata := Metadata(target,false,io);
-        if !metadata.ok {
-          var reason := Reason(metadata.err,io);
-          ok,err := false,Text.CannotStat(qt,reason);
-          assert err == Spec.CannotStat(Spec.Q(target),Spec.E(metadata.err));
-        } else {
-          var modeResult := io.GetFileMode(target,false);
-          modeOK,modeErr := modeResult.Ok?,C.ResultErrno(modeResult);
-          mode := C.ResultValue(modeResult,0 as bv32);
-          if !modeOK {
-            var reason := Reason(modeErr,io);
-            ok,err := false,Text.CannotStat(qt,reason);
-            assert err == Spec.CannotStat(Spec.Q(target),Spec.E(modeErr));
-          } else if (mode & (448 as bv32)) != (448 as bv32) {
-            var changed := io.SetFileMode(target,false,mode | (448 as bv32));
-            changeOK,changeErr := changed.Ok?,C.ResultErrno(changed);
-            if !changeOK {
-              var reason := Reason(changeErr,io);
-              ok,err := false,Text.ParentSetModeError(qt,reason);
-              assert err == Spec.ParentSetModeError(Spec.Q(target),Spec.E(changeErr));
-            }
-          }
-        }
-      }
-    }
-    CompleteDirectoryReady(raw,target,tm,sourceMode,before,io.fs(),io.now(),io.umask(),
-                           Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),ok,err,
-                           Spec.DirectoryReadyObservation(created,createOK,createErr,metadata,modeOK,mode,modeErr,changeOK,changeErr));
-  }
-
-  method CopyBackupDirectory(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, tm: Spec.Metadata,
-                             known: Spec.LinkMap, selfCheck: bool, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, receipt: Spec.CopyReceipt)
-    requires tree.DirectorySource?
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.BackupDirectory(raw,tree,target,tm,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt),(known,links,selfCheck))
-    decreases Spec.TreeHeight(tree),1
-  {
-    hide *;
-    reveal Spec.BackupDirectory();
-    ghost var before := io.fs();
-    var preparation := Spec.BackupReady("",false);
-    ghost var prepared,copied := before,before;
-    var readyMetadata := tm;
-    var sourceBase := "";
-    var removeOK,removeErr := true,0;
-    var copyOut: BW.Bytes := [];
-    var copyErr: BW.Bytes := [];
-    var copyOK := true;
-    var restoreOut: BW.Bytes := [];
-    var restoreErr: BW.Bytes := [];
-    receipt := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    links := known;
-    if Spec.BackupMode(raw) == "off" || !tm.ok || tm.value.isDir {
-      out,err,ok,links,receipt := CopyDirectory(raw,tree,target,tm,known,selfCheck,io);
-    } else {
-      sourceBase := Paths.ComputeBasenameValue(tree.path);
-      PathProof.BasenameValueSummaryGivesRelation(tree.path,sourceBase);
-      if sourceBase == "." || sourceBase == ".." {
-        if Spec.PreUnlink(raw,tree.metadata,tm) {
-          var removed := io.UnlinkPath(target);
-          removeOK,removeErr := removed.Ok?,C.ResultErrno(removed);
-        }
-        prepared := io.fs();
-        if !removeOK && removeErr != 2 {
-          var qt := Quoted(target,io);
-          var reason := Reason(removeErr,io);
-          out,err,ok := [],Text.CannotRemove(qt,reason),false;
-        } else {
-          readyMetadata := Metadata(target,raw.policy.keepDirectorySymlink,io);
-          copyOut,copyErr,copyOK,links,receipt := CopyDirectory(raw,tree,target,readyMetadata,known,selfCheck,io);
-          copied := io.fs();
-          var qt := Quoted(target,io);
-          out := (if raw.policy.verbose && Spec.PreUnlink(raw,tree.metadata,tm) then Spec.Removed(qt) else [])+copyOut;
-          err,ok := copyErr,copyOK;
-        }
-      } else {
-        preparation := PrepareBackup(raw,tree.path,target,tree.metadata,io);
-        prepared := io.fs();
-        if preparation.BackupRejected? { out,err,ok := [],preparation.error,false; }
-        else {
-          readyMetadata := Metadata(target,raw.policy.keepDirectorySymlink,io);
-          copyOut,copyErr,copyOK,links,receipt := CopyDirectory(raw,tree,target,readyMetadata,known,selfCheck,io);
-          copied := io.fs();
-          restoreOut,restoreErr := RestoreBackup(raw,preparation.path,target,!copyOK && !receipt.retained && preparation.renamed,io);
-          out,err,ok := copyOut+restoreOut,copyErr+restoreErr,copyOK;
-        }
-      }
-    }
-    assert Spec.BackupDirectoryFields(raw,tree,target,tm,before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt),(known,links,selfCheck),
-                                      Spec.DirectoryBackupObservation(prepared,preparation,readyMetadata,copied,copyOut,copyErr,copyOK,receipt,restoreOut,restoreErr,sourceBase,removeOK,removeErr)) by {
-      hide *;
-      reveal Spec.BackupDirectoryFields();
-    }
-  }
-
-  lemma ForestMemberHeight(trees: seq<Spec.SourceTree>, index: nat)
-    requires index < |trees|
-    ensures Spec.TreeHeight(trees[index]) <= Spec.ForestHeight(trees)
-    decreases |trees|
-  {
-    reveal Spec.ForestHeight();
-    if index > 0 { ForestMemberHeight(trees[1..],index-1); }
-  }
-
-  lemma ForestBound(trees: seq<Spec.SourceTree>, bound: nat)
-    requires 0 < bound
-    requires forall i | 0 <= i < |trees| :: Spec.TreeHeight(trees[i]) < bound
-    ensures Spec.ForestHeight(trees) < bound
-    decreases |trees|
-  {
-    reveal Spec.ForestHeight();
-    if |trees| > 0 { ForestBound(trees[1..],bound); }
-  }
-
-  method OriginalChildIndex(trees: seq<Spec.SourceTree>, path: string) returns (index: int)
-    ensures Spec.OriginalChildIndex(trees,path,index)
-  {
-    index := 0;
-    while index < |trees|
-      invariant 0 <= index <= |trees|
-      invariant forall i | 0 <= i < index :: trees[i].path != path
-      decreases |trees|-index
-    {
-      if trees[index].path == path { return; }
-      index := index+1;
-    }
-    index := -1;
-  }
-
-  method LiveChild(raw: S.CpCmdRaw, original: seq<Spec.SourceTree>, path: string, io: BenchIO.IO)
-    returns (value: Spec.SourceTree, stopped: bool)
-    ensures value.path == path
-    ensures Spec.LiveChild(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),original,path,value,stopped)
-    ensures stopped || Spec.TreeHeight(value) <= Spec.ForestHeight(original)
-  {
-    reveal Spec.LiveChild();
-    var index := OriginalChildIndex(original,path);
-    var metadata := Metadata(path,raw.policy.dereference,io);
-    var mode := 0 as bv32;
-    var modeOK := false;
-    var modeErr := 0;
-    var linkTarget := path;
-    var linkResult: BW.IOResult<string> := Results.Ok(path);
-    stopped := false;
-    if !metadata.ok { value := Spec.MissingSource(path,metadata); }
-    else {
-      var result := io.GetFileMode(path,raw.policy.dereference);
-      modeOK := result.Ok?;
-      modeErr := C.ResultErrno(result);
-      mode := C.ResultValue(result,0 as bv32);
-      assert C.GetFileModeSpec(io.fs(),io.trustedNativeFailures(),path,raw.policy.dereference,modeOK,mode,modeErr);
-      if !modeOK {
-        value := Spec.ModeFailureSource(path,metadata,modeErr);
-      } else if metadata.value.isDir {
-        reveal Spec.OriginalChildIndex();
-        stopped := index < 0 || !original[index].DirectorySource? || Spec.Identity(original[index].metadata) != Spec.Identity(metadata);
-        if stopped {
-          value := Spec.UncopiedSource(path);
-          reveal Spec.UncopiedSource();
-          assert value.path == path;
-        }
-        else {
-          value := Spec.DirectorySource(path,metadata,mode,original[index].children,original[index].scanErr);
-          ForestMemberHeight(original,index);
-          assert Spec.TreeHeight(value) == Spec.TreeHeight(original[index]) by { reveal Spec.TreeHeight(); }
-        }
-      } else {
-        if metadata.value.isSymlink && !raw.policy.hard && !raw.policy.symbolic {
-          if raw.policy.dereference { FollowedMetadataIsNotSymlink(io.fs(),path); }
-          assert !raw.policy.dereference;
-          assert C.ResolvePathForMetadataFields(io.fs(),path,false).Ok?;
-          assert BW.FsNodeAt(io.fs(),C.ResolvePathForMetadataFields(io.fs(),path,false).v).Symlink?;
-          linkResult := io.ReadLink(path);
-          if linkResult.Ok? { linkTarget := linkResult.v; }
-        }
-        value := if linkResult.Ok? then Spec.FileSource(path,metadata,mode,linkTarget)
-        else Spec.LinkFailureSource(path,metadata,mode,linkResult.e);
-      }
-    }
-    assert stopped || Spec.TreeHeight(value) <= Spec.ForestHeight(original) by {
-      reveal Spec.TreeHeight();
-    }
-    assert Spec.LiveChildFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),original,path,value,stopped,
-                                Spec.LiveChildObservation(index,metadata,mode,linkTarget,modeOK,modeErr,linkResult)) by {
-      hide *;
-      reveal Spec.LiveChildFields();
-    }
-  }
-
-  method SelectChildren(raw: S.CpCmdRaw, tree: Spec.SourceTree, enabled: bool, io: BenchIO.IO)
-    returns (selected: seq<Spec.SourceTree>, stopped: bool, scanErr: int)
-    requires tree.DirectorySource?
-    modifies io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.LiveSelection(raw,tree,enabled,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),selected,stopped,scanErr)
-    ensures Spec.ForestHeight(selected) < Spec.TreeHeight(tree)
-  {
-    hide *;
-    reveal Spec.LiveSelection();
-    selected,stopped,scanErr := tree.children,false,tree.scanErr;
-    var entries: seq<Spec.DirectoryName> := [];
-    ghost var processed: seq<Spec.SourceTree> := [];
-    ghost var flags: seq<bool> := [];
-    if enabled {
-      var native,err,wasOpened := Enumerate(tree.path,io);
-      entries := [];
-      scanErr := err;
-      if scanErr == 0 { entries := SortEntries(native); }
-      assert Spec.OrderedEnumeration(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree.path,entries,scanErr) by {
-        reveal Spec.OrderedEnumeration();
-      }
-      selected := [];
-      var i := 0;
-      while i < |entries| && !stopped
-        invariant 0 <= i <= |entries|
-        invariant |processed| == i && |flags| == i
-        invariant |selected| == i - (if stopped then 1 else 0)
-        invariant selected == processed[..|selected|]
-        invariant forall j | 0 <= j < |selected| :: !flags[j]
-        invariant !stopped || (i > 0 && flags[i-1])
-        invariant forall j | 0 <= j < i :: Spec.NameConcat(tree.path,entries[j].name,processed[j].path) &&
-                                           Spec.LiveChild(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree.children,processed[j].path,processed[j],flags[j])
-        invariant forall j | 0 <= j < |selected| :: Spec.TreeHeight(selected[j]) <= Spec.ForestHeight(tree.children)
-        modifies {}
-        decreases |entries|-i
-      {
-        var path := NameConcat(tree.path,entries[i].name);
-        var value,stop := LiveChild(raw,tree.children,path,io);
-        ghost var oldProcessed,oldFlags := processed,flags;
-        ghost var oldSelected := selected;
-        processed,flags := processed+[value],flags+[stop];
-        if !stop { selected := selected+[value]; }
-        stopped := stop;
-        assert forall j | 0 <= j < |processed| :: Spec.NameConcat(tree.path,entries[j].name,processed[j].path) &&
-                                                  Spec.LiveChild(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree.children,processed[j].path,processed[j],flags[j]) by {
-          hide *;
-          forall j | 0 <= j < |processed|
-            ensures Spec.NameConcat(tree.path,entries[j].name,processed[j].path)
-            ensures Spec.LiveChild(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree.children,processed[j].path,processed[j],flags[j])
-          {
-            if j < i { assert processed[j] == oldProcessed[j] && flags[j] == oldFlags[j]; }
-            else { assert j == i; }
-          }
-        }
-        i := i+1;
-      }
-    }
-    assert Spec.TreeHeight(tree) == 1+Spec.ForestHeight(tree.children) by { reveal Spec.TreeHeight(); }
-    if !enabled {
-      forall j | 0 <= j < |selected|
-        ensures Spec.TreeHeight(selected[j]) < Spec.TreeHeight(tree)
-      {
-        ForestMemberHeight(tree.children,j);
-      }
-    }
-    ForestBound(selected,Spec.TreeHeight(tree));
-    assert Spec.LiveSelectionFields(raw,tree,enabled,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),selected,stopped,scanErr,
-                                    (entries,processed,flags)) by {
-      hide *;
-      reveal Spec.LiveSelectionFields();
-    }
-  }
-
-  lemma CompleteDirectoryOutcome(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, tm: Spec.Metadata,
-                                 before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                 credentials: BW.ProcessCredentials, mask: bv32, provider: Spec.FilesystemProvider,
-                                 streams: Spec.StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,Spec.CopyReceipt),
-                                 observed: (BW.FileSystem,bool,BW.Bytes,BW.FileSystem,BW.Bytes,BW.Bytes,bool,BW.Bytes,bool,bv32,seq<Spec.SourceTree>,bool,int,bool),
-                                 linkState: (Spec.LinkMap,Spec.LinkMap,bool))
-    requires tree.DirectorySource? && observed.1
-    requires Spec.DirectoryReady(raw,target,tm,tree.mode,before,observed.0,now,mask,provider,true,observed.2,observed.9)
-    requires Spec.LiveSelection(S.ChildCommand(raw),tree,linkState.2,observed.0,provider,observed.10,observed.11,observed.12)
-    requires Spec.Children(S.ChildCommand(raw),observed.10,target,observed.0,observed.3,props,now,credentials,mask,provider,streams,
-                           observed.4,observed.5,observed.6,(linkState.0,linkState.1,linkState.2,observed.13))
-    requires reported.3.retained && reported.3.selfCopy == (observed.11 || observed.13)
-    requires Spec.DestinationRecordFields(observed.3,provider,target,reported.3.record)
-    requires Spec.DirectoryAttributes(raw,tree,tm,observed.9,target,observed.3,after,now,props,provider,observed.7,observed.8)
-    requires reported.0 == (if raw.policy.verbose && !tm.ok then Spec.Verbose(Spec.Q(tree.path),Spec.Q(target)) else []) + observed.4
-    requires reported.1 == observed.5 + (if observed.12 == 0 then [] else Spec.ReadDirectoryError(Spec.Q(tree.path),Spec.E(observed.12))) + observed.7
-    requires reported.2 == (observed.6 && observed.12 == 0 && observed.8 && !observed.11)
-    ensures Spec.DirectoryOutcome(raw,tree,target,tm,before,after,props,now,credentials,mask,provider,streams,reported,observed,linkState)
-  {
-    hide *;
-    reveal Spec.DirectoryOutcome();
-  }
-
-  method CopyDirectory(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string,
-                       tm: Spec.Metadata, known: Spec.LinkMap, selfCheck: bool, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, receipt: Spec.CopyReceipt)
-    requires tree.DirectorySource?
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.DirectoryEffect(raw,tree,target,tm,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt),(known,links,selfCheck))
-    decreases Spec.TreeHeight(tree),0
-  {
-    links := known;
-    receipt := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    hide *;
-    reveal Spec.DirectoryEffect();
-    var qs := Quoted(tree.path,io);
-    var qt := Quoted(target,io);
-    ghost var before := io.fs();
-    var createOK,createErr,createdMode := ReadyDirectory(raw,target,tm,tree.mode,io);
-    if !createOK {
-      assert Spec.DirectoryOutcome(raw,tree,target,tm,before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),([],createErr,false,receipt),(io.fs(),createOK,createErr,io.fs(),[],[],true,[],true,createdMode,[],false,tree.scanErr,false),(known,links,selfCheck)) by {
-        hide *;
-        reveal Spec.DirectoryOutcome();
-      }
-      return [],createErr,false,known,receipt;
-    }
-    ghost var created := io.fs();
-    var childOut: BW.Bytes;
-    var childErr: BW.Bytes;
-    var childOK: bool;
-    var selected,selectionStopped,scanErr := SelectChildren(S.ChildCommand(raw),tree,selfCheck,io);
-    var childStopped: bool;
-    childOut,childErr,childOK,links,childStopped := CopyChildren(S.ChildCommand(raw),selected,target,known,selfCheck,io);
-    ghost var copied := io.fs();
-    var record := RecordDestination(target,io);
-    receipt := Spec.CopyReceipt(record,true,selectionStopped || childStopped);
-    var attributeCmd := raw.(policy := raw.policy.(preserveMode := raw.policy.preserveMode || !tm.ok));
-    var mask := io.GetUmask();
-    var finalMode := Spec.DirectoryFinalMode(raw,tree.mode,mask,createdMode);
-    var attributeErr,attributeOK := Attributes(attributeCmd,tree.metadata,finalMode,target,true,io);
-    assert Spec.DirectoryAttributes(raw,tree,tm,createdMode,target,copied,io.fs(),io.now(),io.props(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),attributeErr,attributeOK) by {
-      hide *;
-      reveal Spec.DirectoryAttributes();
-    }
-    out := (if raw.policy.verbose && !tm.ok then Spec.Verbose(qs,qt) else []) + childOut;
-    err := childErr;
-    if scanErr != 0 {
-      var reason := Reason(scanErr,io);
-      err := err + Text.ReadDirectoryError(qs,reason);
-    }
-    err := err + attributeErr;
-    ok := childOK && scanErr == 0 && attributeOK && !selectionStopped;
-    CompleteDirectoryOutcome(raw,tree,target,tm,before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,receipt),
-                             (created,createOK,createErr,copied,childOut,childErr,childOK,attributeErr,attributeOK,createdMode,selected,selectionStopped,scanErr,childStopped),(known,links,selfCheck));
-  }
-
-  lemma AppendBlocks(parts: seq<BW.Bytes>, value: BW.Bytes, offsets: seq<nat>, next: BW.Bytes)
-    requires Spec.BlockOffsets(parts,value,offsets)
-    ensures Spec.BlockOffsets(parts+[next],value+next,offsets+[|value+next|])
-  {
-    reveal Spec.BlockOffsets();
-    forall j {:nowarn} | 0 <= j < |parts|+1
-      ensures (offsets+[|value+next|])[j] <= (offsets+[|value+next|])[j+1] <= |value+next|
-      ensures (value+next)[(offsets+[|value+next|])[j]..(offsets+[|value+next|])[j+1]] == (parts+[next])[j]
-    {
-      if j < |parts| {
-        ghost var block := parts[j];
-        assert offsets[j] <= offsets[j+1] <= |value|;
-        assert (value+next)[offsets[j]..offsets[j+1]] == value[offsets[j]..offsets[j+1]];
-      } else {
-        assert j == |parts|;
-        assert offsets[j] == |value|;
-        assert (offsets+[|value+next|])[j] == |value|;
-        assert (offsets+[|value+next|])[j+1] == |value+next|;
-        assert (value+next)[|value|..] == next;
-      }
-    }
-  }
-
-  lemma AllTrueAppend(values: seq<bool>, next: bool)
-    ensures (forall i | 0 <= i < |values+[next]| :: (values+[next])[i]) ==
-            ((forall i | 0 <= i < |values| :: values[i]) && next)
-  {
-    if forall i | 0 <= i < |values+[next]| :: (values+[next])[i] {
-      assert (values+[next])[|values|] == next;
-      forall i | 0 <= i < |values|
-        ensures values[i]
-      { assert (values+[next])[i] == values[i]; }
-    } else if (forall i | 0 <= i < |values| :: values[i]) && next {
-      forall i | 0 <= i < |values+[next]|
-        ensures (values+[next])[i]
-      {
-        if i < |values| { assert (values+[next])[i] == values[i]; }
-        else { assert i == |values|; }
-      }
-    }
-  }
-
-  method CopyChildren(raw: S.CpCmdRaw, trees: seq<Spec.SourceTree>, target: string, known: Spec.LinkMap, selfCheck: bool, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, stopped: bool)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.Children(raw,trees,target,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,(known,links,selfCheck,stopped))
-    decreases Spec.ForestHeight(trees),3
-  {
-    links := known;
-    hide *;
-    reveal Spec.Children();
-    ghost var maps := [links];
-    ghost var records: seq<Spec.CopyReceipt> := [];
-    ghost var states := [io.fs()];
-    ghost var outputs: seq<BW.Bytes> := [];
-    ghost var errors: seq<BW.Bytes> := [];
-    ghost var results: seq<bool> := [];
-    ghost var targets: seq<string> := [];
-    ghost var outputOffsets: seq<nat> := [0];
-    ghost var errorOffsets: seq<nat> := [0];
-    out,err,ok,stopped := [],[],true,false;
-    assert Spec.BlockOffsets(errors,err,errorOffsets) by { reveal Spec.BlockOffsets(); }
-    assert Spec.BlockOffsets(outputs,out,outputOffsets) by { reveal Spec.BlockOffsets(); }
-    var i := 0;
-    while i < |trees| && !stopped
-      invariant |maps| == i+1 && maps[i] == links
-      invariant maps[0] == known
-      invariant io.dirHandles() == old(io.dirHandles())
-      invariant 0 <= i <= |trees|
-      invariant |states| == i+1 && states[0] == old(io.fs()) && states[i] == io.fs()
-      invariant |records| == i
-      invariant forall j | 0 <= j < i-1 :: !records[j].selfCopy
-      invariant stopped == (i > 0 && records[i-1].selfCopy)
-      invariant |outputs| == i && |errors| == i && |results| == i && |targets| == i
-      invariant forall j | 0 <= j < i ::
-                  Spec.TargetFields(target,trees[j].path,targets[j]) &&
-                  Spec.CopyTree(raw,trees[j],targets[j],states[j],states[j+1],io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),outputs[j],errors[j],results[j],(maps[j],maps[j+1],selfCheck),records[j])
-      invariant |outputOffsets| == i+1 && outputOffsets[0] == 0 && outputOffsets[i] == |out|
-      invariant |errorOffsets| == i+1 && errorOffsets[0] == 0 && errorOffsets[i] == |err|
-      invariant Spec.BlockOffsets(outputs,out,outputOffsets)
-      invariant Spec.BlockOffsets(errors,err,errorOffsets)
-      invariant ok == (forall j | 0 <= j < i :: results[j])
-      modifies io.fsRegion,io.dirHandlesRegion
-      decreases |trees|-i
-    {
-      var destination := Target(target,trees[i].path);
-      var childOut: BW.Bytes;
-      var childErr: BW.Bytes;
-      var childOK: bool;
-      var record: Spec.CopyReceipt;
-      ForestMemberHeight(trees,i);
-      childOut,childErr,childOK,links,record := CopyTree(raw,trees[i],destination,links,selfCheck,io);
-      stopped := record.selfCopy;
-      AppendBlocks(outputs,out,outputOffsets,childOut);
-      AppendBlocks(errors,err,errorOffsets,childErr);
-      AllTrueAppend(results,childOK);
-      maps := maps + [links];
-      records := records+[record];
-      states := states + [io.fs()];
-      targets := targets + [destination];
-      outputs := outputs + [childOut];
-      errors := errors + [childErr];
-      results := results + [childOK];
-      out,err,ok := out + childOut,err + childErr,ok && childOK;
-      outputOffsets := outputOffsets + [|out|];
-      errorOffsets := errorOffsets + [|err|];
-      i := i+1;
-    }
-    assert Spec.Concatenation(outputs,out) by { reveal Spec.Concatenation(); }
-    assert Spec.Concatenation(errors,err) by { reveal Spec.Concatenation(); }
-    assert Spec.ChildrenFields(raw,trees,target,old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,(known,links,selfCheck,stopped),
-                               (states,outputs,errors,results,targets,maps,records)) by {
-      hide *;
-      reveal Spec.ChildrenFields();
-    }
-  }
-
-  method SelfDestination(source: string, target: string, io: BenchIO.IO) returns (result: bool)
-    ensures Spec.SelfDestination(io.fs(),io.cwd(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),source,target,result)
-  {
-    hide *;
-    reveal Spec.SelfDestination(), C.ResultValue();
-    var parent := Paths.ComputeDirnameValue(target);
-    PathProof.DirnameValueSummaryGivesRelation(target,parent);
-    var sourcePath := io.ResolvePathIdentity(source);
-    var parentPath := io.ResolvePathIdentity(parent);
-    result := sourcePath.Ok? && parentPath.Ok? &&
-              (sourcePath.v == "/" || C.HasPathPrefix(sourcePath.v,parentPath.v));
-  }
-
-  method CopyRoot(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, known: Spec.LinkMap, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, links: Spec.LinkMap, record: Spec.CopyReceipt)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.RootCopy(raw,tree,target,io.cwd(),old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),(out,err,ok,record),(known,links))
-  {
-    links := known;
-    hide *;
-    reveal Spec.RootCopy(), Spec.RootOutcome();
-    ghost var before := io.fs();
-    ghost var provider := Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures());
-    ghost var beforeTarget,afterTarget := tree.metadata,tree.metadata;
-    var inside := false;
-    var self := false;
-    if tree.DirectorySource? && tree.scanErr == 0 {
-      inside := SelfDestination(tree.path,target,io);
-      self := inside;
-      if self {
-        var tm := Metadata(target,raw.policy.keepDirectorySymlink,io);
-        beforeTarget := tm;
-        self := !tm.ok || (if tm.value.isDir then Spec.Identity(tm) != Spec.Identity(tree.metadata) else Spec.BackupMode(raw) != "off");
-      }
-    }
-    ghost var candidateSelf := self;
-    assert (if tree.DirectorySource? && tree.scanErr == 0 then
-              Spec.SelfDestination(before,io.cwd(),provider,tree.path,target,inside) &&
-              (if inside then Spec.MetadataFields(before,provider,target,raw.policy.keepDirectorySymlink,beforeTarget) &&
-                              candidateSelf == (!beforeTarget.ok || (if beforeTarget.value.isDir then
-                                                                       Spec.Identity(beforeTarget) != Spec.Identity(tree.metadata) else Spec.BackupMode(raw) != "off"))
-               else !candidateSelf)
-            else !candidateSelf);
-    out,err,ok,links,record := CopyTree(raw,tree,target,known,self,io);
-    ghost var childErr,childOK := err,ok;
-    assert Spec.CopyTree(raw,tree,target,before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),
-                         provider,io.trustedStreams(),out,childErr,childOK,(known,links,candidateSelf),record);
-    if self {
-      var tm := Metadata(target,true,io);
-      afterTarget := tm;
-      self := record.selfCopy && tm.ok && tm.value.isDir;
-    }
-    assert (if candidateSelf then Spec.MetadataFields(io.fs(),provider,target,true,afterTarget) &&
-                                  self == (record.selfCopy && afterTarget.ok && afterTarget.value.isDir) else !self);
-    if self {
-      var qs := Quoted(tree.path,io);
-      var qt := Quoted(target,io);
-      err := err + Spec.IntoSelf(qs,qt);
-      ok := false;
-    }
-    assert err == childErr + (if self then Spec.IntoSelf(Spec.Q(tree.path),Spec.Q(target)) else []) &&
-           ok == (childOK && !self);
-    assert Spec.RootOutcome(raw,tree,target,io.cwd(),before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),provider,io.trustedStreams(),(out,err,ok,record),(candidateSelf,self,childErr,childOK,inside,beforeTarget,afterTarget),(known,links)) by {
-      hide *;
-      reveal Spec.RootOutcome();
-    }
-  }
-
-  lemma ParentStepWitness(raw: S.CpCmdRaw, source: string, target: string, before: BW.FileSystem, after: BW.FileSystem,
-                          now: int, mask: bv32, provider: Spec.FilesystemProvider,
-                          reported: (BW.Bytes,BW.Bytes,bool,seq<Spec.ParentInfo>), observed: Spec.ParentStepObservation)
-    requires Spec.MetadataFields(before,provider,target,true,observed.destination)
-    requires !observed.destination.ok || raw.policy.preserveMode || raw.policy.preserveTimes ==>
-               Spec.MetadataFields(before,provider,source,true,observed.source)
-    requires (!observed.destination.ok || raw.policy.preserveMode || raw.policy.preserveTimes) && observed.source.ok && observed.source.value.isDir ==>
-               C.GetFileModeSpec(before,provider.failures,source,true,observed.sourceModeOK,observed.sourceMode,observed.sourceModeErr)
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK ==>
-               C.CreateDirectorySpec(before,now,provider.filesystem,mask,observed.created,target,Spec.ParentCreationMode(raw,observed.sourceMode),observed.createOK,observed.createErr)
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK ==>
-               Spec.MetadataFields(observed.created,provider,target,false,observed.createdMetadata)
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK && observed.createdMetadata.ok ==>
-               C.GetFileModeSpec(observed.created,provider.failures,target,false,observed.createdModeOK,observed.createdMode,observed.createdModeErr)
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK && observed.createdMetadata.ok && observed.createdModeOK &&
-             (observed.createdMode | (448 as bv32)) != observed.createdMode ==>
-               C.SetFileModeSpec(observed.created,now,provider.failures,after,target,false,observed.createdMode | (448 as bv32),observed.changeOK,observed.changeErr)
-    requires observed.destination.ok && !raw.policy.preserveMode && !raw.policy.preserveTimes ==>
-               after == before && reported.0 == [] && reported.3 == [] &&
-               reported.1 == (if observed.destination.value.isDir then [] else Spec.ParentNotDirectory(Spec.Q(target))) && reported.2 == observed.destination.value.isDir
-    requires (!observed.destination.ok || raw.policy.preserveMode || raw.policy.preserveTimes) && (!observed.source.ok || !observed.source.value.isDir) ==>
-               after == before && reported.0 == [] && reported.3 == [] && !reported.2 &&
-               reported.1 == Spec.ParentAttributesError(Spec.Q(source),Spec.E(if observed.source.ok then 20 else observed.source.err))
-    requires (!observed.destination.ok || raw.policy.preserveMode || raw.policy.preserveTimes) && observed.source.ok && observed.source.value.isDir && !observed.sourceModeOK ==>
-               after == before && reported.0 == [] && reported.3 == [] && !reported.2 && reported.1 == Spec.ParentAttributesError(Spec.Q(source),Spec.E(observed.sourceModeErr))
-    requires observed.destination.ok && (raw.policy.preserveMode || raw.policy.preserveTimes) && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK ==>
-               after == before && reported.0 == [] && reported.3 == [Spec.ParentInfo(source,target,observed.source,observed.sourceMode,false)] &&
-               reported.1 == (if observed.destination.value.isDir then [] else Spec.ParentNotDirectory(Spec.Q(target))) && reported.2 == observed.destination.value.isDir
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && !observed.createOK ==>
-               after == observed.created && reported.0 == [] && reported.3 == [Spec.ParentInfo(source,target,observed.source,observed.sourceMode,false)] && !reported.2 &&
-               reported.1 == Spec.ParentCreateError(Spec.Q(target),Spec.E(observed.createErr))
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK ==>
-               reported.0 == (if raw.policy.verbose then Spec.ParentVerbose(source,target) else [])
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK && !observed.createdMetadata.ok ==>
-               after == observed.created && reported.3 == [Spec.ParentInfo(source,target,observed.source,observed.sourceMode,false)] && !reported.2 &&
-               reported.1 == Spec.ParentAttributesError(Spec.Q(target),Spec.E(observed.createdMetadata.err))
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK && observed.createdMetadata.ok && !observed.createdModeOK ==>
-               after == observed.created && reported.3 == [Spec.ParentInfo(source,target,observed.source,observed.sourceMode,false)] && !reported.2 &&
-               reported.1 == Spec.ParentAttributesError(Spec.Q(target),Spec.E(observed.createdModeErr))
-    requires !observed.destination.ok && observed.source.ok && observed.source.value.isDir && observed.sourceModeOK && observed.createOK && observed.createdMetadata.ok && observed.createdModeOK ==>
-               reported.3 == [Spec.ParentInfo(source,target,observed.source,if raw.policy.preserveMode then observed.sourceMode else observed.createdMode,
-                                              !raw.policy.preserveMode && (observed.createdMode & (448 as bv32)) != (448 as bv32))] &&
-               reported.2 == observed.changeOK && reported.1 == (if reported.2 then [] else Spec.ParentSetModeError(Spec.Q(target),Spec.E(observed.changeErr))) &&
-               ((observed.createdMode | (448 as bv32)) == observed.createdMode ==> after == observed.created && observed.changeOK && observed.changeErr == 0)
-    ensures Spec.ParentStepFields(raw,source,target,before,after,now,mask,provider,reported.0,reported.1,reported.2,reported.3,observed)
-  {
-    hide *;
-    reveal Spec.ParentStepFields();
-  }
-
-  method {:isolate_assertions} ParentStep(raw: S.CpCmdRaw, source: string, target: string, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, records: seq<Spec.ParentInfo>)
-    modifies io.fsRegion
-    ensures Spec.ParentStep(raw,source,target,old(io.fs()),io.fs(),io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),out,err,ok,records)
-  {
-    hide *;
-    reveal Spec.ParentStep();
-    ghost var before := io.fs();
-    out,err,ok,records := [],[],true,[];
-    var dm := Metadata(target,true,io);
-    var sm := dm;
-    var sourceMode,createdMode := 0 as bv32,0 as bv32;
-    var sourceModeOK,sourceModeErr,createdModeOK,createdModeErr := true,0,true,0;
-    var createOK,createErr,changeOK,changeErr := true,0,true,0;
-    ghost var created := before;
-    var createdMetadata := dm;
-    if !dm.ok || raw.policy.preserveMode || raw.policy.preserveTimes {
-      sm := Metadata(source,true,io);
-      if !sm.ok || !sm.value.isDir {
-        var q := Quoted(source,io);
-        var reason := Reason(if sm.ok then 20 else sm.err,io);
-        err,ok := Text.ParentAttributesError(q,reason),false;
-      } else {
-        var modeResult := io.GetFileMode(source,true);
-        sourceModeOK,sourceModeErr := modeResult.Ok?,C.ResultErrno(modeResult);
-        sourceMode := C.ResultValue(modeResult,0 as bv32);
-        assert C.GetFileModeSpec(before,io.trustedNativeFailures(),source,true,sourceModeOK,sourceMode,sourceModeErr);
-        if !sourceModeOK {
-          var q := Quoted(source,io);
-          var reason := Reason(sourceModeErr,io);
-          err,ok := Text.ParentAttributesError(q,reason),false;
-        } else {
-          records := [Spec.ParentInfo(source,target,sm,sourceMode,false)];
-          if dm.ok {
-            if !dm.value.isDir {
-              var q := Quoted(target,io);
-              err,ok := Spec.ParentNotDirectory(q),false;
-            }
-          } else {
-            var result := io.CreateDirectory(target,Spec.ParentCreationMode(raw,sourceMode));
-            createOK,createErr := result.Ok?,C.ResultErrno(result);
-            created := io.fs();
-            assert C.CreateDirectorySpec(before,io.now(),io.trustedFilesystem(),io.umask(),created,target,Spec.ParentCreationMode(raw,sourceMode),createOK,createErr);
-            if !createOK {
-              var q := Quoted(target,io);
-              var reason := Reason(createErr,io);
-              err,ok := Text.ParentCreateError(q,reason),false;
-            } else {
-              out := if raw.policy.verbose then Text.ParentVerbose(source,target) else [];
-              createdMetadata := Metadata(target,false,io);
-              if !createdMetadata.ok {
-                var q := Quoted(target,io);
-                var reason := Reason(createdMetadata.err,io);
-                err,ok := Text.ParentAttributesError(q,reason),false;
-              } else {
-                var modeResult := io.GetFileMode(target,false);
-                createdModeOK,createdModeErr := modeResult.Ok?,C.ResultErrno(modeResult);
-                createdMode := C.ResultValue(modeResult,0 as bv32);
-                assert C.GetFileModeSpec(created,io.trustedNativeFailures(),target,false,createdModeOK,createdMode,createdModeErr);
-                if !createdModeOK {
-                  var q := Quoted(target,io);
-                  var reason := Reason(createdModeErr,io);
-                  err,ok := Text.ParentAttributesError(q,reason),false;
-                } else {
-                  var restore := !raw.policy.preserveMode && (createdMode & (448 as bv32)) != (448 as bv32);
-                  records := [Spec.ParentInfo(source,target,sm,if raw.policy.preserveMode then sourceMode else createdMode,restore)];
-                  if (createdMode | (448 as bv32)) != createdMode {
-                    var changed := io.SetFileMode(target,false,createdMode | (448 as bv32));
-                    changeOK,changeErr := changed.Ok?,C.ResultErrno(changed);
-                    assert C.SetFileModeSpec(created,io.now(),io.trustedNativeFailures(),io.fs(),target,false,createdMode | (448 as bv32),changeOK,changeErr);
-                    if !changeOK {
-                      var q := Quoted(target,io);
-                      var reason := Reason(changeErr,io);
-                      err,ok := Text.ParentSetModeError(q,reason),false;
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    } else if !dm.value.isDir {
-      var q := Quoted(target,io);
-      err,ok := Spec.ParentNotDirectory(q),false;
-    }
-    ghost var observed := Spec.ParentStepObservation(dm,sm,sourceMode,sourceModeOK,sourceModeErr,created,createOK,createErr,
-                                                     createdMetadata,createdMode,createdModeOK,createdModeErr,io.fs(),changeOK,changeErr);
-    ParentStepWitness(raw,source,target,before,io.fs(),io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),(out,err,ok,records),observed);
-  }
-
-  method ComputeParentOffsets(path: string) returns (offsets: seq<nat>)
-    ensures Spec.ParentOffsets(path,offsets)
-  {
-    offsets := [];
-    var i := 0;
-    while i < |path|
-      invariant 0 <= i <= |path|
-      invariant forall j | 0 <= j < |offsets| ::
-                  0 < offsets[j] < i && path[offsets[j]] == '/' && path[offsets[j]-1] != '/'
-      invariant forall j,k | 0 <= j < k < |offsets| :: offsets[j] < offsets[k]
-      invariant forall index | 0 < index < i && path[index] == '/' && path[index-1] != '/' :: index in offsets
-      modifies {}
-      decreases |path|-i
-    {
-      if i > 0 && path[i] == '/' && path[i-1] != '/' { offsets := offsets+[i]; }
-      i := i+1;
-    }
-    Proof.ParentOffsetsWitness(path,offsets);
-  }
-
-  method PrepareParents(raw: S.CpCmdRaw, source: string, directory: string, target: string, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, records: seq<Spec.ParentInfo>)
-    modifies io.fsRegion
-    ensures Spec.ParentPreparation(raw,source,directory,target,old(io.fs()),io.fs(),io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),out,err,ok,records)
-  {
-    hide *;
-    reveal Spec.ParentPreparation(), Spec.ParentGroups();
-    ghost var before := io.fs();
-    var trimmed := Paths.TrimTrailingSlashes(source);
-    Proof.TrimmedSummaryGivesRelation(source,trimmed);
-    var offsets := ComputeParentOffsets(trimmed);
-    reveal Spec.ParentOffsets();
-    var parent := ".";
-    var dm := Spec.Metadata(false,0,BW.FileTimeStatus(0,0,0,0,false,false,0,0,0));
-    ghost var states := [io.fs()];
-    ghost var outputs: seq<BW.Bytes> := [];
-    ghost var errors: seq<BW.Bytes> := [];
-    ghost var results: seq<bool> := [];
-    ghost var groups: seq<seq<Spec.ParentInfo>> := [];
-    ghost var targets: seq<string> := [];
-    ghost var outputOffsets: seq<nat> := [0];
-    ghost var errorOffsets: seq<nat> := [0];
-    out,err,ok,records := [],[],true,[];
-    if raw.policy.creation.parents && |offsets| > 0 {
-      parent := Paths.ComputeDirnameValue(target);
-      PathProof.DirnameValueSummaryGivesRelation(target,parent);
-      dm := Metadata(parent,true,io);
-      if dm.ok {
-        if !dm.value.isDir {
-          var q := Quoted(parent,io);
-          err,ok := Spec.ParentNotDirectory(q),false;
-        }
-      } else {
-        assert Spec.BlockOffsets(errors,err,errorOffsets) by { reveal Spec.BlockOffsets(); }
-        assert Spec.BlockOffsets(outputs,out,outputOffsets) by { reveal Spec.BlockOffsets(); }
-        var i := 0;
-        while i < |offsets| && ok
-          invariant Spec.ParentOffsets(trimmed,offsets)
-          invariant 0 <= i <= |offsets|
-          invariant |states| == i+1 && states[0] == before && states[i] == io.fs()
-          invariant |outputs| == i && |errors| == i && |results| == i && |groups| == i && |targets| == i
-          invariant forall j | 0 <= j < i ::
-                      Spec.ParentsTargetFields(directory,trimmed[..offsets[j]],targets[j]) &&
-                      Spec.ParentStep(raw,trimmed[..offsets[j]],targets[j],states[j],states[j+1],io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),outputs[j],errors[j],results[j],groups[j])
-          invariant forall j | 0 <= j < i-1 :: results[j]
-          invariant i == 0 || ok == results[i-1]
-          invariant ok == (forall j | 0 <= j < i :: results[j])
-          invariant records == Spec.ParentGroups(groups)
-          invariant |outputOffsets| == i+1 && outputOffsets[0] == 0 && outputOffsets[i] == |out|
-          invariant |errorOffsets| == i+1 && errorOffsets[0] == 0 && errorOffsets[i] == |err|
-          invariant Spec.BlockOffsets(outputs,out,outputOffsets) && Spec.BlockOffsets(errors,err,errorOffsets)
-          modifies io.fsRegion
-          decreases |offsets|-i
-        {
-          var src := trimmed[..offsets[i]];
-          var destination := ParentsTarget(directory,src);
-          var stepOut,stepErr,stepOK,stepRecords := ParentStep(raw,src,destination,io);
-          AppendBlocks(outputs,out,outputOffsets,stepOut);
-          AppendBlocks(errors,err,errorOffsets,stepErr);
-          AllTrueAppend(results,stepOK);
-          states := states + [io.fs()];
-          outputs,errors,results,groups,targets := outputs+[stepOut],errors+[stepErr],results+[stepOK],groups+[stepRecords],targets+[destination];
-          out,err,ok,records := out+stepOut,err+stepErr,stepOK,records+stepRecords;
-          outputOffsets,errorOffsets := outputOffsets+[|out|],errorOffsets+[|err|];
-          i := i+1;
-        }
-        assert Spec.Concatenation(outputs,out) by { reveal Spec.Concatenation(); }
-        assert Spec.Concatenation(errors,err) by { reveal Spec.Concatenation(); }
-      }
-    }
-    assert Spec.ParentPreparationFields(raw,source,directory,target,before,io.fs(),io.now(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),
-                                        (out,err,ok,records),(trimmed,parent,dm,states,outputs,errors,results,groups,targets,offsets)) by {
-      hide *;
-      reveal Spec.ParentPreparationFields();
-    }
-  }
-
-  method RestoreParent(raw: S.CpCmdRaw, parent: Spec.ParentInfo, io: BenchIO.IO) returns (err: BW.Bytes, ok: bool)
-    modifies io.fsRegion
-    ensures Spec.ParentRestoreOne(raw,parent,old(io.fs()),io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok)
-  {
-    hide *;
-    reveal Spec.ParentRestoreOne();
-    ghost var before := io.fs();
-    var timeOK,timeErr,modeOK,modeErr := true,0,true,0;
-    if raw.policy.preserveTimes {
-      var result := io.SetFileTimes(parent.target,true,parent.metadata.value.atimeSec,parent.metadata.value.atimeNsec,
-                                    parent.metadata.value.mtimeSec,parent.metadata.value.mtimeNsec);
-      timeOK,timeErr := result.Ok?,C.ResultErrno(result);
-    }
-    ghost var middle := io.fs();
-    err,ok := [],timeOK;
-    if !timeOK {
-      var q := Quoted(parent.target,io);
-      var reason := Reason(timeErr,io);
-      err := Text.ParentTimeError(q,reason);
-    } else if raw.policy.preserveMode || parent.restore {
-      var result := io.SetFileMode(parent.target,true,parent.mode);
-      modeOK,modeErr := result.Ok?,C.ResultErrno(result);
-      ok := modeOK;
-      if !modeOK {
-        var q := Quoted(parent.target,io);
-        var reason := Reason(modeErr,io);
-        err := if raw.policy.preserveMode then Text.ModeError(q,reason) else Text.ParentModeError(q,reason);
-      }
-    }
-    assert Spec.ParentRestoreOneFields(raw,parent,before,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok,(middle,timeOK,timeErr,modeOK,modeErr)) by {
-      hide *;
-      reveal Spec.ParentRestoreOneFields();
-    }
-  }
-
-  method RestoreParents(raw: S.CpCmdRaw, records: seq<Spec.ParentInfo>, io: BenchIO.IO) returns (err: BW.Bytes, ok: bool)
-    modifies io.fsRegion
-    ensures Spec.ParentRestoration(raw,records,old(io.fs()),io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok)
-  {
-    hide *;
-    reveal Spec.ParentRestoration();
-    ghost var before := io.fs();
-    ghost var states := [io.fs()];
-    ghost var errors: seq<BW.Bytes> := [];
-    ghost var results: seq<bool> := [];
-    ghost var errorOffsets: seq<nat> := [0];
-    err,ok := [],true;
-    assert Spec.BlockOffsets(errors,err,errorOffsets) by { reveal Spec.BlockOffsets(); }
-    var i := 0;
-    while i < |records| && ok
-      invariant 0 <= i <= |records|
-      invariant |states| == i+1 && states[0] == before && states[i] == io.fs()
-      invariant |errors| == i && |results| == i
-      invariant forall j | 0 <= j < i :: Spec.ParentRestoreOne(raw,records[|records|-1-j],states[j],states[j+1],io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),errors[j],results[j])
-      invariant forall j | 0 <= j < i-1 :: results[j]
-      invariant i == 0 || ok == results[i-1]
-      invariant ok == (forall j | 0 <= j < i :: results[j])
-      invariant |errorOffsets| == i+1 && errorOffsets[0] == 0 && errorOffsets[i] == |err|
-      invariant Spec.BlockOffsets(errors,err,errorOffsets)
-      modifies io.fsRegion
-      decreases |records|-i
-    {
-      var stepErr,stepOK := RestoreParent(raw,records[|records|-1-i],io);
-      AppendBlocks(errors,err,errorOffsets,stepErr);
-      AllTrueAppend(results,stepOK);
-      states,errors,results := states+[io.fs()],errors+[stepErr],results+[stepOK];
-      err,ok := err+stepErr,stepOK;
-      errorOffsets := errorOffsets+[|err|];
-      i := i+1;
-    }
-    assert Spec.Concatenation(errors,err) by { reveal Spec.Concatenation(); }
-    assert Spec.ParentRestorationFields(raw,records,before,io.fs(),io.now(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),err,ok,(states,errors,results)) by {
-      hide *;
-      reveal Spec.ParentRestorationFields();
-    }
-  }
-
-  method SeenDestination(target: string, meta: Spec.Metadata, seen: Spec.SeenDestinations, io: BenchIO.IO) returns (result: bool)
-    ensures Spec.SeenDestination(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,meta,seen,result)
-  {
-    hide *;
-    reveal Spec.SeenDestination();
-    var matches: seq<bool> := [];
-    result := false;
-    var i := 0;
-    while i < |seen|
-      invariant 0 <= i <= |seen| && |matches| == i
-      invariant forall j | 0 <= j < i ::
-                  if meta.ok && (meta.value.device,meta.value.inode) == (seen[j].1,seen[j].2) then Spec.SameEntryFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,seen[j].0,matches[j])
-                  else !matches[j]
-      invariant result == (exists j | 0 <= j < i :: matches[j])
-      modifies {}
-      decreases |seen|-i
-    {
-      var same := false;
-      if meta.ok && (meta.value.device,meta.value.inode) == (seen[i].1,seen[i].2) { same := SameEntry(target,seen[i].0,io); }
-      matches := matches+[same];
-      result := result || same;
-      i := i+1;
-    }
-    assert Spec.SeenDestinationFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),target,meta,seen,result,matches) by {
-      hide *;
-      reveal Spec.SeenDestinationFields();
-    }
-  }
-
-  method RepeatedSource(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, previous: seq<Spec.SourceTree>, known: Spec.LinkMap, io: BenchIO.IO)
-    returns (repeated: bool)
-    ensures Spec.RepeatedSource(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree,target,previous,known,repeated)
-  {
-    hide *;
-    reveal Spec.RepeatedSource();
-    var matches: seq<bool> := [];
-    repeated := false;
-    if tree.DirectorySource? && Spec.Identity(tree.metadata) in known {
-      repeated := SameEntry(target,known[Spec.Identity(tree.metadata)],io);
-    } else if tree.FileSource? && Spec.BackupMode(raw) == "off" {
-      var i := 0;
-      while i < |previous|
-        invariant 0 <= i <= |previous| && |matches| == i
-        invariant forall j | 0 <= j < i ::
-                    if previous[j].FileSource? && Spec.Identity(tree.metadata) == Spec.Identity(previous[j].metadata) then
-                      Spec.SameEntryFields(io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree.path,previous[j].path,matches[j])
-                    else !matches[j]
-        invariant repeated == (exists j | 0 <= j < i :: matches[j])
-        modifies {}
-        decreases |previous|-i
-      {
-        var same := false;
-        if previous[i].FileSource? && Spec.Identity(tree.metadata) == Spec.Identity(previous[i].metadata) {
-          same := SameEntry(tree.path,previous[i].path,io);
-        }
-        matches := matches+[same];
-        repeated := repeated || same;
-        i := i+1;
-      }
-    }
-    assert Spec.RepeatedSourceFields(raw,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),tree,target,previous,known,repeated,matches) by {
-      hide *;
-      reveal Spec.RepeatedSourceFields();
-    }
-  }
-
-  method DestinationGuard(raw: S.CpCmdRaw, tree: Spec.SourceTree, target: string, seen: Spec.SeenDestinations, io: BenchIO.IO)
-    returns (guard: Spec.DestinationGuardResult)
-    ensures Spec.DestinationGuard(raw,tree,target,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),seen,guard)
-  {
-    hide *;
-    reveal Spec.DestinationGuard();
-    var tm,entry := tree.metadata,tree.metadata;
-    var mayCopy,same,seenTarget,seenEntry := false,false,false,false;
-    guard := Spec.GuardContinue;
-    if tree.FileSource? || tree.DirectorySource? {
-      tm := Metadata(target,Spec.FollowDestination(raw,tree),io);
-      if tree.FileSource? && Spec.Skip(raw,tree.metadata,tm) { mayCopy := false; }
-      else if tm.ok && Spec.Identity(tree.metadata) == Spec.Identity(tm) {
-        if tree.FileSource? && !raw.policy.hard &&
-           (raw.policy.remove || Spec.BackupMode(raw) != "off" || (tree.metadata.value.isSymlink && tm.value.isSymlink)) {
-          same := SameEntry(tree.path,target,io);
-          mayCopy := !same && !(tree.metadata.value.isSymlink && tm.value.isSymlink && Spec.BackupMode(raw) == "off");
-        }
-      } else { mayCopy := !(tm.ok && tree.FileSource? != !tm.value.isDir && Spec.BackupMode(raw) == "off"); }
-      assert Spec.MayCopyFields(raw,tree,target,tm,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),mayCopy,same) by {
-        hide *;
-        reveal Spec.MayCopyFields();
-      }
-      if mayCopy {
-        if tm.ok && !tm.value.isDir && Spec.BackupMode(raw) != "numbered" { seenTarget := SeenDestination(target,tm,seen,io); }
-        if seenTarget {
-          var qs := Quoted(tree.path,io);
-          var qt := Quoted(target,io);
-          guard := Spec.GuardStop(Spec.JustCreated(qt,qs));
-        } else if Spec.BackupMode(raw) == "off" && !Spec.PreUnlink(raw,tree.metadata,tm) {
-          entry := Metadata(target,false,io);
-          if entry.ok && entry.value.isSymlink { seenEntry := SeenDestination(target,entry,seen,io); }
-          if seenEntry {
-            var qs := Quoted(tree.path,io);
-            var qt := Quoted(target,io);
-            guard := Spec.GuardStop(Spec.JustCreatedSymlink(qt,qs));
-          }
-        }
-      }
-    }
-    assert Spec.DestinationGuardFields(raw,tree,target,io.fs(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),seen,guard,
-                                       Spec.DestinationGuardObservation(tm,entry,mayCopy,same,seenTarget,seenEntry)) by {
-      hide *;
-      reveal Spec.DestinationGuardFields();
-    }
-  }
-
-  method CopyOperand(raw: S.CpCmdRaw, source: string, target: string, directory: bool,
-                     previous: seq<string>, previousTrees: seq<Spec.SourceTree>, known: Spec.LinkMap, previousSeen: Spec.SeenDestinations, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool, tree: Spec.SourceTree, links: Spec.LinkMap, seen: Spec.SeenDestinations)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures Spec.Operand(raw,source,target,directory,io.cwd(),(old(io.fs()),io.fs()),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                         (out,err,ok,tree),(previous,previousTrees,known,links,previousSeen,seen))
-    ensures io.dirHandles() == old(io.dirHandles())
-  {
-    hide *;
-    reveal Spec.Operand();
-    ghost var before := io.fs();
-    links,seen := known,previousSeen;
-    ghost var rootLinks := known;
-    var destination := target;
-    if directory {
-      if raw.policy.creation.parents { destination := ParentsTarget(target,source); }
-      else { destination := Target(target,source); }
-    }
-    var parentOut,parentErr,parentOK,parents := PrepareParents(raw,source,target,destination,io);
-    ghost var prepared := io.fs();
-    var copyOut: BW.Bytes := [];
-    var copyErr: BW.Bytes := [];
-    var copyOK := true;
-    var record := Spec.CopyReceipt(Spec.NoDestinationRecord,false,false);
-    var repeated := false;
-    var guard := Spec.GuardContinue;
-    var restoreErr: BW.Bytes := [];
-    var restoreOK := true;
-    ghost var copied := prepared;
-    tree := Spec.UncopiedSource(source);
-    if !parentOK { out,err,ok := parentOut,parentErr,false; }
-    else {
-      tree := Discover(raw,source,{},0,io);
-      repeated := RepeatedSource(raw,tree,destination,previousTrees,links,io);
-      if repeated {
-        var q := Quoted(source,io);
-        copyErr := if tree.DirectorySource? then Spec.DuplicateDirectory(q) else Spec.Duplicate(q);
-      } else {
-        guard := DestinationGuard(raw,tree,destination,seen,io);
-        if guard.GuardStop? { copyErr,copyOK := guard.error,false; }
-        else { copyOut,copyErr,copyOK,links,record := CopyRoot(raw,tree,destination,links,io); }
-      }
-      rootLinks := links;
-      links := Spec.RememberDirectory(tree,destination,record,links);
-      seen := Spec.RememberDestination(seen,destination,record);
-      copied := io.fs();
-      restoreErr,restoreOK := RestoreParents(raw,parents,io);
-      out,err,ok := parentOut+copyOut,parentErr+copyErr+restoreErr,copyOK && restoreOK;
-    }
-    assert Spec.OperandFields(raw,source,target,directory,io.cwd(),(before,io.fs()),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                              (out,err,ok,tree),(previous,previousTrees,known,links,previousSeen,seen),
-                              Spec.OperandObservation(destination,prepared,parentOut,parentErr,parentOK,parents,copied,copyOut,copyErr,copyOK,restoreErr,restoreOK,record,repeated,guard,rootLinks)) by {
-      hide *;
-      reveal Spec.OperandFields();
-    }
-  }
-
-  method CopyBatch(raw: S.CpCmdRaw, sources: seq<string>, target: string, directory: bool, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures Spec.Batch(raw,sources,target,directory,io.cwd(),old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),
-                       io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
-    ensures io.dirHandles() == old(io.dirHandles())
-  {
-    hide *;
-    reveal Spec.Batch(), Spec.BatchOutcome();
-    var links: Spec.LinkMap := map[];
-    var seen: Spec.SeenDestinations := [];
-    ghost var seens := [seen];
-    ghost var before := io.fs();
-    ghost var maps := [links];
-    ghost var states := [io.fs()];
-    var trees: seq<Spec.SourceTree> := [];
-    ghost var outputs: seq<BW.Bytes> := [];
-    ghost var errors: seq<BW.Bytes> := [];
-    ghost var results: seq<bool> := [];
-    ghost var outputOffsets: seq<nat> := [0];
-    ghost var errorOffsets: seq<nat> := [0];
-    out,err,ok := [],[],true;
-    assert Spec.BlockOffsets(errors,err,errorOffsets) by { reveal Spec.BlockOffsets(); }
-    assert Spec.BlockOffsets(outputs,out,outputOffsets) by { reveal Spec.BlockOffsets(); }
-    var i := 0;
-    while i < |sources|
-      invariant |seens| == i+1 && seens[0] == [] && seens[i] == seen
-      invariant |maps| == i+1 && maps[i] == links
-      invariant maps[0] == map[]
-      invariant 0 <= i <= |sources|
-      invariant |states| == i+1 && states[0] == old(io.fs()) && states[i] == io.fs()
-      invariant |trees| == i && |outputs| == i && |errors| == i && |results| == i
-      invariant (forall j {:trigger trees[j]} | 0 <= j < i ::
-                   Spec.Operand(raw,sources[j],target,directory,io.cwd(),(states[j],states[j+1]),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                                (outputs[j],errors[j],results[j],trees[j]),(sources[..j],trees[..j],maps[j],maps[j+1],seens[j],seens[j+1])))
-      invariant |outputOffsets| == i+1 && outputOffsets[0] == 0 && outputOffsets[i] == |out|
-      invariant |errorOffsets| == i+1 && errorOffsets[0] == 0 && errorOffsets[i] == |err|
-      invariant Spec.BlockOffsets(outputs,out,outputOffsets)
-      invariant Spec.BlockOffsets(errors,err,errorOffsets)
-      invariant ok == (forall j {:trigger results[j]} | 0 <= j < i :: results[j])
-      invariant io.dirHandles() == old(io.dirHandles())
-      modifies io.fsRegion,io.dirHandlesRegion
-      decreases |sources|-i
-    {
-      ghost var previousI := i;
-      ghost var previousStates,previousTrees,previousOutputs,previousErrors,previousResults,previousMaps,previousSeens := states,trees,outputs,errors,results,maps,seens;
-      ghost var beforeSource := io.fs();
-      var childOut: BW.Bytes;
-      var childErr: BW.Bytes;
-      var childOK: bool;
-      var tree: Spec.SourceTree;
-      childOut,childErr,childOK,tree,links,seen := CopyOperand(raw,sources[i],target,directory,sources[..i],trees,links,seen,io);
-      AppendBlocks(outputs,out,outputOffsets,childOut);
-      AppendBlocks(errors,err,errorOffsets,childErr);
-      AllTrueAppend(results,childOK);
-      maps := maps + [links];
-      seens := seens+[seen];
-      states := states + [io.fs()];
-      trees := trees + [tree];
-      outputs := outputs + [childOut];
-      errors := errors + [childErr];
-      results := results + [childOK];
-      out,err,ok := out + childOut,err + childErr,ok && childOK;
-      outputOffsets := outputOffsets + [|out|];
-      errorOffsets := errorOffsets + [|err|];
-      i := i+1;
-      assert forall j {:trigger trees[j]} | 0 <= j < i ::
-          Spec.Operand(raw,sources[j],target,directory,io.cwd(),(states[j],states[j+1]),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                       (outputs[j],errors[j],results[j],trees[j]),(sources[..j],trees[..j],maps[j],maps[j+1],seens[j],seens[j+1])) by {
-        hide *;
-        forall j {:trigger trees[j]} | 0 <= j < i
-          ensures Spec.Operand(raw,sources[j],target,directory,io.cwd(),(states[j],states[j+1]),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                               (outputs[j],errors[j],results[j],trees[j]),(sources[..j],trees[..j],maps[j],maps[j+1],seens[j],seens[j+1]))
-        {
-          if j < previousI {
-            assert trees[j] == previousTrees[j] && trees[..j] == previousTrees[..j];
-            assert states[j] == previousStates[j] && states[j+1] == previousStates[j+1];
-            assert outputs[j] == previousOutputs[j] && errors[j] == previousErrors[j] && results[j] == previousResults[j];
-            assert maps[j] == previousMaps[j] && maps[j+1] == previousMaps[j+1];
-            assert seens[j] == previousSeens[j] && seens[j+1] == previousSeens[j+1];
-          } else {
-            assert j == previousI;
-            assert trees[j] == tree && trees[..j] == previousTrees;
-            assert states[j] == beforeSource;
-          }
-        }
-      }
-    }
-    assert Spec.Concatenation(outputs,out) by { reveal Spec.Concatenation(); }
-    assert Spec.Concatenation(errors,err) by { reveal Spec.Concatenation(); }
-    assert Spec.BatchOutcome(raw,sources,target,directory,io.cwd(),before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                             (out,err,ok),(states,trees,outputs,errors,results,seq(|sources|, i => target),maps,seens)) by {
-      hide *;
-      reveal Spec.BatchOutcome();
-    }
-  }
-
-  method CopySingle(raw: S.CpCmdRaw, source: string, target: string, tm: Spec.Metadata, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures io.dirHandles() == old(io.dirHandles())
-    ensures Spec.SingleTarget(raw,source,target,tm,io.cwd(),old(io.fs()),io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
-  {
-    hide *;
-    reveal Spec.SingleTarget();
-    ghost var before := io.fs();
-    var selected,selectionErr := "",0;
-    if Spec.SpecialSourceBackup(raw,source,target,tm) {
-      selected,selectionErr := BackupName(target,Spec.BackupMode(raw),Spec.BackupSuffix(raw),io);
-      if selectionErr != 0 { out,err,ok := [],Spec.MemoryExhausted(),false; }
-      else { out,err,ok := CopyBatch(Spec.WithoutBackup(raw),[source],selected,false,io); }
-    } else { out,err,ok := CopyBatch(raw,[source],target,false,io); }
-    assert Spec.SingleTargetFields(raw,source,target,tm,io.cwd(),before,io.fs(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                                   (out,err,ok),(selected,selectionErr)) by {
-      hide *;
-      reveal Spec.SingleTargetFields();
-    }
-  }
-
-  method EnvironmentValue(key: string, io: BenchIO.IO) returns (value: string)
-    ensures value == Spec.EnvironmentValue(io.env(),key)
+  method Variable(key: string, io: BenchIO.IO) returns (value: OptionalString)
+    ensures S.Environment(io.env(), key, value)
   {
     var result := io.GetEnv(key);
-    reveal C.GetEnvSpec(), C.GetEnvContractFields();
-    value := if result.Ok? then result.v else "";
+    value := if result.Ok? then Some(result.v) else None;
+    assert S.Environment(io.env(), key, value) by {
+      assert C.GetEnvSpec(io.env(), key, result);
+    }
   }
 
-  method Configure(raw: S.CpCmdRaw, io: BenchIO.IO) returns (ready: S.CpCmdRaw)
-    ensures ready == Spec.EnvironmentCommand(raw,io.env())
-  {
-    var posix := io.GetEnv("POSIXLY_CORRECT");
-    reveal C.GetEnvSpec(), C.GetEnvContractFields();
-    var starting := raw.(policy := raw.policy.(creation := raw.policy.creation.(writeDangling := posix.Ok?)));
-    if raw.mode != S.Run || raw.error != S.NoError || !raw.policy.creation.backup.enabled { return starting; }
-    var version := EnvironmentValue("VERSION_CONTROL",io);
-    var suffix := EnvironmentValue("SIMPLE_BACKUP_SUFFIX",io);
-    ready := Spec.ConfigureBackup(starting,version,suffix);
-  }
-
-  method Command(raw: S.CpCmdRaw, io: BenchIO.IO) returns (out: BW.Bytes, err: BW.Bytes, ok: bool)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures Spec.Command(raw,old(io.fs()),io.fs(),io.cwd(),io.env(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
-    ensures io.dirHandles() == old(io.dirHandles())
+  method Configure(raw: CpCmdRaw, io: BenchIO.IO) returns (setup: S.Setup)
+    ensures S.Configure(io.env(), raw, setup)
   {
     hide *;
-    reveal Spec.Command();
-    var ready := Configure(raw,io);
-    out,err,ok := NormalizedCommand(ready,io);
-  }
-
-  method NormalizedCommand(raw: S.CpCmdRaw, io: BenchIO.IO)
-    returns (out: BW.Bytes, err: BW.Bytes, ok: bool)
-    modifies io.fsRegion,io.dirHandlesRegion
-    ensures Spec.NormalizedCommand(raw,old(io.fs()),io.fs(),io.cwd(),io.props(),io.now(),io.credentials(),io.umask(),
-                                   Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok)
-    ensures io.dirHandles() == old(io.dirHandles())
-  {
-    hide *;
-    reveal Spec.NormalizedCommand(), Spec.CommandOutcome();
-    ghost var before := io.fs();
-    if raw.mode == S.Help { return Spec.HelpText(),[],true; }
-    if raw.mode == S.Version { return Spec.VersionText(),[],true; }
-    if raw.error != S.NoError { return [],Text.ConfigurationDiagnostic(raw.error),false; }
-    if |raw.operands| == 0 { return [],Spec.Missing(),false; }
-    if raw.target.None? && |raw.operands| == 1 {
-      var q := Quoted(raw.operands[0],io);
-      return [],Spec.MissingDestination(q),false;
+    reveal S.Configure, S.BackupControl, S.Suffix;
+    var update := S.UpdateOf(raw);
+    if raw.link && raw.symbolicLink {
+      return S.Refused(Rejected(S.UsageText("cp: cannot make both hard and symbolic links"), 1));
     }
-    if raw.noTarget && |raw.operands| > 2 {
-      var q := io.QuoteArgument(Utf8.Encode(raw.operands[2]));
-      return [],Spec.Extra(q),false;
+    if raw.backup && (update == UpdateNone || update == UpdateNoneFail) {
+      return S.Refused(Rejected(S.UsageText("cp: --backup is mutually exclusive with -n or --update=none-fail"), 1));
     }
-    var target := if raw.target.Some? then raw.target.value else raw.operands[|raw.operands|-1];
-    var sources := if raw.target.Some? then raw.operands else raw.operands[..|raw.operands|-1];
-    var tm := Metadata(target,true,io);
-    if raw.target.Some? || |sources| > 1 {
-      if !tm.ok || !tm.value.isDir {
-        var q := Quoted(target,io);
-        var reason := Reason(if tm.ok then 20 else tm.err,io);
-        assert Spec.CommandOutcome(raw,before,io.fs(),io.cwd(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),
-                                   [],(if raw.target.Some? then Spec.DirectoryError(q,reason) else Spec.TargetError(q,reason)),false,tm);
-        return [],(if raw.target.Some? then Text.DirectoryError(q,reason) else Text.TargetError(q,reason)),false;
-      }
-      out,err,ok := CopyBatch(raw,sources,target,true,io);
+    var control: S.Control;
+    if raw.backupControl.Some? && raw.backupControl.value != "" {
+      control := S.Control("backup type", raw.backupControl.value);
     } else {
-      if raw.policy.creation.parents && (raw.noTarget || !tm.ok || !tm.value.isDir) {
-        assert Spec.CommandOutcome(raw,before,io.fs(),io.cwd(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),[],Spec.ParentsRequireDirectory(),false,tm);
-        return [],Spec.ParentsRequireDirectory(),false;
-      }
-      if !raw.noTarget && tm.ok && tm.value.isDir { out,err,ok := CopyBatch(raw,sources,target,true,io); }
-      else {
-        assert |sources| == 1;
-        out,err,ok := CopySingle(raw,sources[0],target,tm,io);
-      }
+      var value := Variable("VERSION_CONTROL", io);
+      control := S.Control("$VERSION_CONTROL",
+                           if value.Some? && value.value != "" then value.value else "existing");
     }
-    assert Spec.CommandOutcome(raw,before,io.fs(),io.cwd(),io.props(),io.now(),io.credentials(),io.umask(),Spec.FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()),io.trustedStreams(),out,err,ok,tm);
+    assert S.BackupControl(io.env(), raw, control);
+    var word := CliText.MatchWord(control.word, S.BackupWords());
+    if raw.backup && !word.WordMatched? {
+      return S.Refused(Rejected(CliText.InvalidWordText("cp", control.what, control.word, S.BackupWords()), 1));
+    }
+    if S.Kept(raw.preservations, AttrContext) {
+      return S.Refused(Rejected("cp: cannot preserve security context without an SELinux-enabled kernel\n", 1));
+    }
+    if S.Kept(raw.preservations, AttrXattr) {
+      return S.Refused(Rejected("cp: cannot preserve extended attributes, cp is built without xattr support\n", 1));
+    }
+    var variable := Variable("SIMPLE_BACKUP_SUFFIX", io);
+    var given := if raw.suffix.Some? then raw.suffix else variable;
+    var suffix := if given.Some? && S.SimpleSuffix(given.value) then given.value else "~";
+    assert S.Suffix(io.env(), raw, suffix);
+    var posixly := Variable("POSIXLY_CORRECT", io);
+    setup := S.Configured(S.Settings(
+                            if raw.dereference != DerefUnsaid then raw.dereference
+                            else if raw.recursive && !raw.link then DerefNever
+                            else DerefAlways,
+                            update,
+                            if raw.backup && word.WordMatched? then word.meaning else S.NoBackups,
+                            suffix,
+                            S.Kept(raw.preservations, AttrMode),
+                            S.Kept(raw.preservations, AttrTimestamps),
+                            S.Kept(raw.preservations, AttrOwnership),
+                            S.Kept(raw.preservations, AttrLinks),
+                            S.ModeRefused(raw.preservations),
+                            exists i | 0 <= i < |raw.preservations| ::
+                              raw.preservations[i].PreserveDefault? || raw.preservations[i].Preserve?,
+                            posixly.Some?,
+                            false,
+                            None));
   }
 
-  twostate predicate CoreSummary(raw: S.CpCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion,io.dirHandlesRegion,io.propsRegion,io.nowRegion,io.credentialsRegion,
-          io.umaskRegion,io.cwdRegion,io.envRegion,io.trustedFilesystemRegion,io.trustedNativeFailuresRegion,io.trustedStreamsRegion,io.stdoutRegion,io.stderrRegion
-  { Spec.Spec(raw,io,exit) }
-
-  method RunCore(raw: S.CpCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.fsRegion,io.dirHandlesRegion,io.stdoutRegion,io.stderrRegion
-    ensures CoreSummary(raw,io,exit)
-    ensures Spec.Spec(raw,io,exit)
+  method Perform(raw: CpCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures S.PreparedSpec(raw, io, report)
   {
     hide *;
-    reveal CoreSummary(), Spec.Spec(), Spec.Concatenation();
-    ghost var beforeOut,beforeErr := io.stdout(),io.stderr();
-    var out,err,ok := Command(raw,io);
-    ghost var originalErr := err;
-    reveal Spec.Published(), Spec.PublishedOutcome();
-    var writeErr := 0;
-    var committed: nat := 0;
-    if |out| != 0 {
-      var result := io.WriteStdout(out);
-      writeErr := C.ResultErrno(result);
-      committed := C.WriteResultCommitted(result);
+    reveal S.PreparedSpec, Current, Printed, Rejected;
+    ghost var context := S.Observed(io.now(), io.umask(), io.credentials(), io.trustedFilesystem(),
+                                    io.trustedStreams(), io.stdin(), io.trustedNativeFailures(),
+                                    io.statusObservations(), io.dirHandles());
+    assert Current(context, io);
+    match raw.mode {
+      case ModeRun =>
+        var setup := Configure(raw, io);
+        if setup.Refused? {
+          report := setup.report;
+        } else {
+          report := Run(setup.settings, raw, io, context);
+        }
+        assert context.statuses == io.statusObservations() && context.handles == io.dirHandles() &&
+               context.input.bytes == io.stdin().bytes by {
+          reveal Current;
+        }
+      case ModeHelp =>
+        report := Printed(Utf8.Encode(S.HelpText()), 0);
+      case ModeVersion =>
+        report := Printed(Utf8.Encode(S.VersionText()), 0);
+      case ModeManyTargets =>
+        report := Rejected("cp: multiple target directories specified\n", 1);
+      case ModeInvalidUpdate(text) =>
+        report := Rejected(CliText.InvalidWordText("cp", "--update", text, UpdateWords()), 1);
+      case ModeInvalidPreserve(text) =>
+        report := Rejected(CliText.InvalidWordText("cp", "--preserve", text, AttributeWords()), 1);
+      case ModeInvalidNoPreserve(text) =>
+        report := Rejected(CliText.InvalidWordText("cp", "--no-preserve", text, AttributeWords()), 1);
+      case ModeInvalidSparse(text) =>
+        report := Rejected(CliText.InvalidWordText("cp", "--sparse", text, SparseWords()), 1);
+      case ModeInvalidReflink(text) =>
+        report := Rejected(CliText.InvalidWordText("cp", "--reflink", text, ReflinkWords()), 1);
+      case ModeUnsupported(option) =>
+        report := Rejected(CliText.UnsupportedOptionText("cp", option), 1);
     }
-    assert (if |out| == 0 then io.stdout() == beforeOut && committed == 0 && writeErr == 0
-            else C.WriteStdoutSpec(beforeOut,io.trustedStreams(),io.stdout(),out,committed,writeErr));
-    if writeErr != 0 {
-      var reason := Reason(writeErr,io);
-      err := err + Text.StdoutError(reason);
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
+    modifies io.stdoutRegion, io.stderrRegion
+    ensures Emitted(io, report, S.OnWriteError, exit)
+  {
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    assert err == originalErr + (if writeErr == 0 then [] else Spec.StdoutError(Spec.E(writeErr)));
-    var stderrErr := 0;
-    var stderrCommitted: nat := 0;
-    if |err| != 0 {
-      var result := io.WriteStderr(err);
-      stderrErr := C.ResultErrno(result);
-      stderrCommitted := C.WriteResultCommitted(result);
+    var errors := ErrorOutput(report.parts, S.OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    assert (if |err| == 0 then io.stderr() == beforeErr && stderrCommitted == 0 && stderrErr == 0
-            else C.WriteStderrSpec(beforeErr,io.trustedStreams(),io.stderr(),err,stderrCommitted,stderrErr));
-    assert (if |out| == 0 then io.stdout() == beforeOut && committed == 0 && writeErr == 0
-            else C.WriteStdoutSpec(beforeOut,io.trustedStreams(),io.stdout(),out,committed,writeErr));
-    exit := if ok && writeErr == 0 && stderrErr == 0 then 0 else 1;
-    assert Spec.PublishedOutcome(beforeOut,beforeErr,io.stdout(),io.stderr(),io.trustedStreams(),out,originalErr,ok,exit,
-                                 (committed,writeErr,stderrCommitted,stderrErr)) by {
-      hide *;
-      reveal Spec.PublishedOutcome();
-    }
-    assert Spec.Published(beforeOut,beforeErr,io.stdout(),io.stderr(),io.trustedStreams(),out,originalErr,ok,exit) by {
-      hide *;
-      reveal Spec.Published();
-    }
-    assert CoreSummary(raw,io,exit) by {
-      hide *;
-      reveal CoreSummary(), Spec.Spec();
-    }
+    exit := if outErr != 0 || errErr != 0 then S.OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, S.OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
+  }
+
+  method RunCore(raw: CpCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion,
+             io.stderrRegion
+    ensures S.PreparedSpec(raw, io, report) && Emitted(io, report, S.OnWriteError, exit)
+  {
+    var planned := Perform(raw, io);
+    exit := Print(planned, io);
+    report := planned;
   }
 }

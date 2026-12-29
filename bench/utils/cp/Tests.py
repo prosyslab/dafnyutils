@@ -740,6 +740,97 @@ def test_information_requests(
     assert_parity(executables, args, tmp_path)
 
 
+# GNU's errors for destinations that cannot be looked up or created, and for option order.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["src", "new/"],
+        ["src", "old/"],
+        ["src", "old/x"],
+        ["src", "x" * 300],
+        ["--preserve=context", "src", "out"],
+        ["--preserve=xattr", "src", "out"],
+        ["--strip-trailing-slashes", "src/", "out"],
+        ["--strip-trailing-slashes", "-t", "destdir", "src/"],
+        ["--update=bad", "--bogus", "src", "out"],
+        ["--bogus", "--update=bad", "src", "out"],
+        ["--preserve=mode,bad", "--bogus", "src", "out"],
+        ["-fz", "src", "out"],
+        ["--re", "src", "out"],
+        ["-b", "-S", "x/", "src", "old"],
+        ["-t", "destdir", "-t", "destdir", "--help"],
+        ["-T", "-t", "destdir"],
+        ["-T", "src", "old", "c'd"],
+        ["-l", "-s", "src", "out"],
+        ["-b", "-n", "src", "old"],
+        ["--sparse=bad", "src", "out"],
+    ],
+)
+def test_destination_and_option_errors(
+    executables: tuple[Path, Path], args: list[str], tmp_path: Path
+) -> None:
+    # upstream: coreutils/tests/cp/fail-perm.sh and tests/cp/abuse.sh
+    assert_parity(executables, args, tmp_path)
+
+
+# cp opens a target directory, so a link to the directory of the source leads to the source itself.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["tree/one", "treelink"],
+        ["-b", "tree/one", "treelink"],
+        ["--backup=numbered", "tree/one", "treelink"],
+        ["-f", "tree/one", "treelink"],
+        ["--remove-destination", "tree/one", "treelink"],
+        ["-r", "tree", "treelink"],
+        ["-R", "-P", "sym", "dangling"],
+        ["-s", "-R", "destdir", "dangling"],
+        ["-d", "sym", "dangling"],
+    ],
+)
+def test_destination_through_links(
+    executables: tuple[Path, Path], args: list[str], tmp_path: Path
+) -> None:
+    # upstream: coreutils/tests/cp/same-file.sh and tests/cp/into-self.sh
+    reference_tree, candidate_tree = tmp_path / "reference", tmp_path / "candidate"
+    for root in (reference_tree, candidate_tree):
+        make_fixture(root)
+        os.symlink("tree", root / "treelink")
+    reference, candidate = executables
+    expected = run_coreutils_utility(reference, UTILITY, args, reference_tree)
+    actual = run_bench_utility(candidate, args, candidate_tree)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+    # How far a copy of a directory into itself gets depends on the inode numbers of the entries.
+    if args[0] != "-r":
+        assert snapshot(candidate_tree) == snapshot(reference_tree)
+
+
+# Left-out options are named, and nothing is changed.
+@pytest.mark.parametrize(
+    "option",
+    [
+        "-a",
+        "--archive",
+        "-p",
+        "-i",
+        "--debug",
+        "--sparse=never",
+        "--reflink=auto",
+        "-Z",
+        "--context",
+    ],
+)
+def test_unsupported_options(executables: tuple[Path, Path], option: str, tmp_path: Path) -> None:
+    # upstream: none - The scope of this benchmark in cp.md.
+    tree = tmp_path / "candidate"
+    make_fixture(tree)
+    before = snapshot(tree)
+    result = run_bench_utility(executables[1], [option, "src", "out"], tree)
+    name = option.split("=")[0]
+    assert result[1:] == (f"cp: option '{name}' is not supported by this benchmark\n".encode(), 1)
+    assert snapshot(tree) == before
+
+
 # Report a verbose stdout write failure after retaining the completed file copy.
 def test_verbose_stdout_full(executables: tuple[Path, Path], tmp_path: Path) -> None:
     # upstream: coreutils/tests/misc/close-stdout.sh and tests/cp/copy-FMR.sh
@@ -783,7 +874,6 @@ def test_verbose_stdout_full(executables: tuple[Path, Path], tmp_path: Path) -> 
     [
         "Spec/CpSpec.dfy",
         "Impl/CpCore.dfy",
-        "Proof/CpPathProof.dfy",
         "Proof/CpProof.dfy",
         "Impl/Cp.dfy",
     ],

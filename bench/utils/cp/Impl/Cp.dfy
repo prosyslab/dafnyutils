@@ -1,27 +1,21 @@
+include "../../../core/CliSupport.dfy"
 include "../Spec/CpSpec.dfy"
-include "../../../core/StringEscaping.dfy"
-include "../../../core/Utf8.dfy"
-include "CliSupport.dfy"
 include "CpCore.dfy"
 include "../Proof/CpProof.dfy"
 
 module Cp {
-  // CLI codecs are fixed protocol details, outside the candidate API.
   export
-    provides BenchIO, BenchWorld, BenchItem, CliTypes, S, Core, Spec, Proof, CliExtern, CpBenchmarkItem._ctor, CpBenchmarkItem.Name, CpBenchmarkItem.Schema, CpBenchmarkItem.ParseConfig, CpBenchmarkItem.Decode, CpBenchmarkItem.FormatParseError, CpBenchmarkItem.PlanArgv, CpBenchmarkItem.PlanParseFailure, CpBenchmarkItem.RunCore
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, CpBenchmarkItem._ctor, CpBenchmarkItem.Name
+    provides CpBenchmarkItem.Schema, CpBenchmarkItem.Decode, CpBenchmarkItem.EndsEarly, CpBenchmarkItem.RunCore
     reveals CpBenchmarkItem
 
-  import opened ProtocolModel = CpSpec
-
   import BenchIO
-  import BenchWorld
   import BenchItem
   import CliTypes
   import S = CpSchema
   import Core = CpCore
   import Spec = CpSpec
   import Proof = CpProof
-  import opened CliExtern
 
   class CpBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.CpCmdRaw> {
     constructor() {}
@@ -34,53 +28,25 @@ module Cp {
       schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig) {
-      cfg := S.ParserConfig();
-    }
-
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.CpCmdRaw) {
       raw := S.Decode(parsed);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes) {
-      msg := ProtocolModel.ParseErrorText(err);
-    }
-
-    method PlanArgv(argv: seq<string>) returns (plan: CliTypes.CliPlan<S.CpCmdRaw>) {
-      var result := S.ParseArgs(argv);
-      match result {
-        case ParseSuccess(parsed) =>
-          var raw := S.Decode(parsed);
-          plan := CliTypes.CliRun(raw);
-        case ParseFailure(error) =>
-          plan := PlanParseFailure(error,argv);
-      }
-    }
-
-    method PlanParseFailure(e: CliTypes.ParseError, argv: seq<string>)
-      returns (plan: CliTypes.CliPlan<S.CpCmdRaw>)
+    // GNU rejects these while it reads the options.
+    method EndsEarly(raw: S.CpCmdRaw) returns (ends: bool)
     {
-      if 0 < e.tokenIndex && e.tokenIndex < |argv| {
-        var result := S.ParseArgs(argv[..e.tokenIndex]);
-        match result {
-          case ParseSuccess(parsed) =>
-            var raw := S.Decode(parsed);
-            if raw.mode == S.Help || raw.mode == S.Version {
-              return CliTypes.CliRun(raw);
-            }
-          case ParseFailure(_) =>
-        }
-      }
-      return CliTypes.CliEarlyExit(1,[],ProtocolModel.ParseErrorText(e));
+      ends := raw.mode.ModeManyTargets? || raw.mode.ModeInvalidUpdate? || raw.mode.ModeInvalidPreserve? ||
+              raw.mode.ModeInvalidNoPreserve? || raw.mode.ModeInvalidSparse? || raw.mode.ModeInvalidReflink?;
     }
 
     method RunCore(raw: S.CpCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.dirHandlesRegion, io.stdoutRegion, io.stderrRegion
+      modifies io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion,
+               io.stderrRegion
       ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
-
 }

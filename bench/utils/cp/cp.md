@@ -444,25 +444,29 @@ option, and overrides the `--preserve=all` and `-a` options.
 
 ## Benchmark scope
 
-Not implemented. Each item needs an observation or operation that `IO.dfy` does not provide:
+The options below are not implemented. cp reports one of them as not supported, with status 1, unless an error
+comes first that GNU finds while it reads the options, or `--help` or `--version` is given. Nothing is changed then.
 
-- Preservation of ownership, extended attributes, security contexts, sparse allocation and
-  reflink allocation. Archive mode and ordinary `-p` are left out with them; disabling these
-  preservations is supported.
-- Interactive replacement: there is no interactive input observation.
-- `--debug`: the exact GNU text depends on copy-backend decisions (offload attempts, reflink
-  outcomes, `SEEK_HOLE` versus zero scanning; `src/copy.c:emit_debug`) that `ReadFile` and
-  `WriteFile` do not expose.
-- Recursive replication of FIFOs, block and character devices and sockets, and copying FIFO
-  content. `CreateSpecialNodeSpec` does not guarantee the created kind, the new namespace entry
-  or the preservation of other entries and aliases; block and character devices also lack the
-  source `st_rdev`; sockets have no creation constructor; FIFO content needs an endpoint
-  protocol instead of finite file reads.
-- Atomic forced-link replacement (`src/force-link.c`) needs an entropy observation for its
-  temporary name. Left out are an effective force combined with explicit hard or symbolic link
-  replacement, and replacement of a later destination through the remembered-alias path,
-  including preserved aliases and the `--update=older` skipped-alias case. Ordinary forced data
-  copy, ordinary links and alias preservation into fresh destination names are supported.
-- Backup basenames that need GNU's truncation: `pathconf(_PC_NAME_MAX)`
-  (`lib/backupfile.c:check_extension`) is not observable.
-- Requested set-ID bits on created files, because Linux writes can clear them.
+- `-a`, `--archive` and `-p`: they preserve ownership, extended attributes and security contexts.
+- `--sparse` and `--reflink`: the allocation of a file cannot be observed or requested. A value that GNU does not
+  accept is still reported as GNU reports it.
+- `-i`, `--interactive`: there is no interactive input.
+- `--debug`: its text reports how GNU copied the data.
+- `-Z`, `--context`: there is no security module.
+
+Operations that cp reports as not supported, without changing the file in question:
+
+- A recursive copy of a FIFO, a device or a socket (without `--copy-contents`): no operation creates such a file
+  with its kind and device number.
+- Replacing an existing destination with a link: `-f` with `-l` or `-s`, or a later name of a copied file that
+  has to be linked over an existing destination (preserved links). GNU does it atomically through a temporary
+  name.
+- A backup name that GNU would shorten: the limit for a file name cannot be observed.
+
+Differences in what cp does:
+
+- `--preserve=ownership` (also as part of `all` and of the default list) restricts the permissions of new files
+  as GNU does, but does not change owners or groups. The result is GNU's where a new file of the caller gets the
+  owner and group of the source anyway.
+- A FIFO or device that is read as a file has the content that the file model gives for it, and a source that
+  never ends is outside the model.

@@ -1,1896 +1,2080 @@
-include "../../../core/StringEscaping.dfy"
 include "CpSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
-include "CpPathSpec.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
+include "../../../core/PathNames.dfy"
 
+// What cp does, after GNU cp.c and copy.c. A run is described by what it did to each source: the file system
+// before and after, what it printed, and what it remembers for later sources.
 module CpSpec {
-  import BW = BenchWorld
-  import Results
   import BenchIO
   import C = IOContract
-  import S = CpSchema
-  import CliTypes
-  import CliModel
+  import Errno = Errnos
+  import CliText
   import Utf8 = Utf8Semantics
-  import SE = StringEscaping
-  import Paths = CpPathSpec
-
-  function HelpText(): BW.Bytes { "Usage: cp [OPTION]... [-T] SOURCE DEST\n  or:  cp [OPTION]... SOURCE... DIRECTORY\n  or:  cp [OPTION]... -t DIRECTORY SOURCE...\nCopy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.\n\nMandatory arguments to long options are mandatory for short options too.\n  -a, --archive\n         same as -dR --preserve=all\n      --attributes-only\n         don't copy the file data, just the attributes\n      --backup[=CONTROL]\n         make a backup of each existing destination file\n  -b\n         like --backup but does not accept an argument\n      --copy-contents\n         copy contents of special files when recursive\n  -d\n         same as --no-dereference --preserve=links\n      --debug\n         explain how a file is copied.  Implies -v\n  -f, --force\n         if an existing destination file cannot be opened, remove it and try\n         again (this option is ignored when the -n option is also used)\n  -i, --interactive\n         prompt before overwrite (overrides a previous -n option)\n  -H\n         follow command-line symbolic links in SOURCE\n  -L, --dereference\n         always follow symbolic links in SOURCE\n  -P, --no-dereference\n         never follow symbolic links in SOURCE\n      --keep-directory-symlink\n         follow existing symlinks to directories\n  -l, --link\n         hard link files instead of copying\n  -n, --no-clobber\n         (deprecated) silently skip existing files.  See also --update\n  -p\n         same as --preserve=mode,ownership,timestamps\n      --preserve[=ATTR_LIST]\n         preserve the specified attributes\n      --no-preserve=ATTR_LIST\n         don't preserve the specified attributes\n      --parents\n         use full source file name under DIRECTORY\n  -R, -r, --recursive\n         copy directories recursively\n      --reflink[=WHEN]\n         control clone/CoW copies. See below\n      --remove-destination\n         remove each existing destination file before attempting to open it\n         (contrast with --force)\n      --sparse=WHEN\n         control creation of sparse files. See below\n      --strip-trailing-slashes\n         remove any trailing slashes from each SOURCE argument\n  -s, --symbolic-link\n         make symbolic links instead of copying\n  -S, --suffix=SUFFIX\n         override the usual backup suffix\n  -t, --target-directory=DIRECTORY\n         copy all SOURCE arguments into DIRECTORY\n  -T, --no-target-directory\n         treat DEST as a normal file\n      --update[=UPDATE]\n         control which existing files are updated;\n         UPDATE={all,none,none-fail,older(default)}\n  -u\n         equivalent to --update[=older].  See below\n  -v, --verbose\n         explain what is being done\n  -x, --one-file-system\n         stay on this file system\n  -Z\n         set SELinux security context of destination file to default type\n      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n      --help\n         display this help and exit\n      --version\n         output version information and exit\n\nATTR_LIST is a comma-separated list of attributes. Attributes are 'mode' for\npermissions (including any ACL and xattr permissions), 'ownership' for user\nand group, 'timestamps' for file timestamps, 'links' for hard links, 'context'\nfor security context, 'xattr' for extended attributes, and 'all' for all\nattributes.\n\nBy default, sparse SOURCE files are detected by a crude heuristic and the\ncorresponding DEST file is made sparse as well.  That is the behavior\nselected by --sparse=auto.  Specify --sparse=always to create a sparse DEST\nfile whenever the SOURCE file contains a long enough sequence of zero bytes.\nUse --sparse=never to inhibit creation of sparse files.\n\nUPDATE controls which existing files in the destination are replaced.\n'all' is the default operation when an --update option is not specified,\nand results in all existing files in the destination being replaced.\n'none' is like the --no-clobber option, in that no files in the\ndestination are replaced, and skipped files do not induce a failure.\n'none-fail' also ensures no files are replaced in the destination,\nbut any skipped files are diagnosed and induce a failure.\n'older' is the default operation when --update is specified, and results\nin files being replaced if they're older than the corresponding source file.\n\nBy default or with --reflink=auto, cp will try a lightweight copy, where the\ndata blocks are copied only when modified, falling back to a standard copy\nif this is not possible.  With --reflink[=always] cp will fail if CoW is not\nsupported, while --reflink=never ensures a standard copy is performed.\n\nThe backup suffix is '~', unless set with --suffix or SIMPLE_BACKUP_SUFFIX.\nThe version control method may be selected via the --backup option or through\nthe VERSION_CONTROL environment variable.  Here are the values:\n\n  none, off       never make backups (even if --backup is given)\n  numbered, t     make numbered backups\n  existing, nil   numbered if numbered backups exist, simple otherwise\n  simple, never   always make simple backups\n\nAs a special case, cp makes a backup of SOURCE when the force and backup\noptions are given and SOURCE and DEST are the same name for an existing,\nregular file.\n\nReport bugs to: bug-coreutils@gnu.org\nGNU coreutils home page: <https://www.gnu.org/software/coreutils/>\nGeneral help using GNU software: <https://www.gnu.org/gethelp/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/cp>\nor available locally via: info '(coreutils) cp invocation'\n" }
-  function VersionText(): BW.Bytes { "cp (GNU coreutils) 9.10.13-2cf49\nCopyright (C) 2026 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Torbjorn Granlund, David MacKenzie, and Jim Meyering.\n" }
-
-  function Hint(): BW.Bytes { "Try 'cp --help' for more information.\n" }
-  function Missing(): BW.Bytes { "cp: missing file operand\n" + Hint() }
-  function MissingDestination(source: BW.Bytes): BW.Bytes {
-    "cp: missing destination file operand after " + source + "\n" + Hint()
-  }
-  function Extra(operand: BW.Bytes): BW.Bytes { "cp: extra operand " + operand + "\n" + Hint() }
-  function ConfigurationError(error: S.CpError, quoted: BW.Bytes): BW.Bytes {
-    match error
-    case NoError => []
-    case TargetConflict => "cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"
-    case MultipleTargets => "cp: multiple target directories specified\n"
-    case LinkConflict => "cp: cannot make both hard and symbolic links\n" + Hint()
-    case BackupConflict => "cp: --backup is mutually exclusive with -n or --update=none-fail\n" + Hint()
-    case InvalidUpdate(_, ambiguous) => ("cp: " + (if ambiguous then "ambiguous" else "invalid") + " argument " + quoted + " for '--update'\n" +
-                                         "Valid arguments are:\n  - 'all'\n  - 'none'\n  - 'none-fail'\n  - 'older'\n" + Hint())
-    case InvalidPreserve(_, enable, ambiguous) => ("cp: " + (if ambiguous then "ambiguous" else "invalid") + " argument " + quoted +
-                                                   (if enable then " for '--preserve'\n" else " for '--no-preserve'\n") +
-                                                   "Valid arguments are:\n  - 'mode'\n  - 'timestamps'\n  - 'ownership'\n  - 'links'\n  - 'context'\n  - 'xattr'\n  - 'all'\n" + Hint())
-    case InvalidBackup(_, ambiguous, environment) => ("cp: " + (if ambiguous then "ambiguous" else "invalid") + " argument " + quoted + (if environment then " for '$VERSION_CONTROL'\n" else " for 'backup type'\n") +
-                                                      "Valid arguments are:\n  - 'none', 'off'\n  - 'simple', 'never'\n  - 'existing', 'nil'\n  - 'numbered', 't'\n" + Hint())
-  }
-  function ErrorArgument(error: S.CpError): string {
-    match error
-    case InvalidUpdate(value,_) => value
-    case InvalidPreserve(value,_,_) => value
-    case InvalidBackup(value,_,_) => value
-    case _ => ""
-  }
-  function ConfigurationDiagnostic(error: S.CpError): BW.Bytes
-  {
-    ConfigurationError(error,SE.SpecLocaleQuoteBytes(Utf8.Encode(ErrorArgument(error))))
-  }
-  function LongOption(token: string): string {
-    var equal := CliModel.FindChar(token,'=');
-    var name := if equal >= 0 then token[..equal] else token;
-    if |name| > 2 && name[..2] == "--" then
-      var suffix := name[2..];
-      if CliModel.HasPrefix("help",suffix) then "--help"
-      else if CliModel.HasPrefix("version",suffix) then "--version"
-      else name
-    else name
-  }
-  function DuplicateDirectory(source: BW.Bytes): BW.Bytes {
-    "cp: warning: source directory " + source + " specified more than once\n"
-  }
-  function Duplicate(source: BW.Bytes): BW.Bytes {
-    "cp: warning: source file " + source + " specified more than once\n"
-  }
-
-  function ParseErrorTextPart1(): BW.Bytes
-  {
-    "--"
-  }
-
-  function ParseErrorTextPart2(): BW.Bytes
-  {
-    "cp: unrecognized option '"
-  }
-
-  function ParseErrorTextPart3(): BW.Bytes
-  {
-    "'\n"
-  }
-
-  function ParseErrorTextPart4(): BW.Bytes
-  {
-    "cp: invalid option -- '"
-  }
-
-  function ParseErrorTextPart5(): BW.Bytes
-  {
-    "cp: invalid option\n"
-  }
-
-  function ParseErrorTextPart6(): BW.Bytes
-  {
-    "cp: option '"
-  }
-
-  function ParseErrorTextPart7(): BW.Bytes
-  {
-    "' requires an argument\n"
-  }
-
-  function ParseErrorTextPart8(): BW.Bytes
-  {
-    "cp: option requires an argument -- '"
-  }
-
-  function ParseErrorTextPart9(): BW.Bytes
-  {
-    "cp: missing option argument\n"
-  }
-
-  function ParseErrorTextPart10(): BW.Bytes
-  {
-    "' doesn't allow an argument\n"
-  }
-
-  function ParseErrorTextPart11(): BW.Bytes
-  {
-    "' is ambiguous\n"
-  }
-
-  function ParseErrorText(error: CliTypes.ParseError): BW.Bytes
-  {
-    if error.kind == CliTypes.UnknownOption then
-      if |error.rawToken| > 2 && error.rawToken[..2] == ParseErrorTextPart1() then
-        ParseErrorTextPart2() + Utf8.Encode(error.rawToken) + ParseErrorTextPart3() + Hint()
-      else if |error.rawToken| > 1 then
-        ParseErrorTextPart4() + [Utf8.EncodeChar(error.rawToken[1])[0]] + ParseErrorTextPart3() + Hint()
-      else ParseErrorTextPart5() + Hint()
-    else if error.kind == CliTypes.MissingValue then
-      if |error.rawToken| > 2 && error.rawToken[..2] == ParseErrorTextPart1() then
-        ParseErrorTextPart6() + Utf8.Encode(error.rawToken) + ParseErrorTextPart7() + Hint()
-      else if |error.rawToken| > 1 then
-        ParseErrorTextPart8() + [Utf8.EncodeChar(error.rawToken[|error.rawToken|-1])[0]] + ParseErrorTextPart3() + Hint()
-      else ParseErrorTextPart9() + Hint()
-    else if error.kind == CliTypes.UnexpectedValue then
-      ParseErrorTextPart6() + Utf8.Encode(LongOption(error.rawToken)) + ParseErrorTextPart10() + Hint()
-    else ParseErrorTextPart6() + Utf8.Encode(error.rawToken) + ParseErrorTextPart11() + Hint()
-  }
-  function CannotStatPart1(): BW.Bytes
-  {
-    "cp: cannot stat "
-  }
-
-  function CannotStatPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function CannotStatPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function CannotStat(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    CannotStatPart1() + path + CannotStatPart2() + Utf8.Encode(reason) + CannotStatPart3()
-  }
-  function Omitting(path: BW.Bytes): BW.Bytes { "cp: -r not specified; omitting directory " + path + "\n" }
-  function SameFile(source: BW.Bytes, target: BW.Bytes): BW.Bytes {
-    "cp: " + source + " and " + target + " are the same file\n"
-  }
-  function CannotCreatePart1(): BW.Bytes
-  {
-    "cp: cannot create regular file "
-  }
-
-  function CannotCreatePart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function CannotCreatePart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function CannotCreate(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    CannotCreatePart1() + target + CannotCreatePart2() + Utf8.Encode(reason) + CannotCreatePart3()
-  }
-  function CannotOpenPart1(): BW.Bytes
-  {
-    "cp: cannot open "
-  }
-
-  function CannotOpenPart2(): BW.Bytes
-  {
-    " for reading: "
-  }
-
-  function CannotOpenPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function CannotOpen(source: BW.Bytes, reason: string): BW.Bytes
-  {
-    CannotOpenPart1() + source + CannotOpenPart2() + Utf8.Encode(reason) + CannotOpenPart3()
-  }
-  function ReadErrorPart1(): BW.Bytes
-  {
-    "cp: error reading "
-  }
-
-  function ReadErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function ReadErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function ReadError(source: BW.Bytes, reason: string): BW.Bytes
-  {
-    ReadErrorPart1() + source + ReadErrorPart2() + Utf8.Encode(reason) + ReadErrorPart3()
+  import Quote = StringEscaping
+  import Sequences
+  import PathNames
+  import opened CliTypes
+  import opened BenchWorld
+  import opened Emission
+  import opened CpSchema
+
+  function HelpText(): string
+  {
+    "Usage: cp [OPTION]... [-T] SOURCE DEST\n"
+    + "  or:  cp [OPTION]... SOURCE... DIRECTORY\n"
+    + "  or:  cp [OPTION]... -t DIRECTORY SOURCE...\n"
+    + "Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.\n"
+    + "\n"
+    + "Mandatory arguments to long options are mandatory for short options too.\n"
+    + "  -a, --archive\n"
+    + "         same as -dR --preserve=all\n"
+    + "      --attributes-only\n"
+    + "         don't copy the file data, just the attributes\n"
+    + "      --backup[=CONTROL]\n"
+    + "         make a backup of each existing destination file\n"
+    + "  -b\n"
+    + "         like --backup but does not accept an argument\n"
+    + "      --copy-contents\n"
+    + "         copy contents of special files when recursive\n"
+    + "  -d\n"
+    + "         same as --no-dereference --preserve=links\n"
+    + "      --debug\n"
+    + "         explain how a file is copied.  Implies -v\n"
+    + "  -f, --force\n"
+    + "         if an existing destination file cannot be opened, remove it and try\n"
+    + "         again (this option is ignored when the -n option is also used)\n"
+    + "  -i, --interactive\n"
+    + "         prompt before overwrite (overrides a previous -n option)\n"
+    + "  -H\n"
+    + "         follow command-line symbolic links in SOURCE\n"
+    + "  -L, --dereference\n"
+    + "         always follow symbolic links in SOURCE\n"
+    + "  -P, --no-dereference\n"
+    + "         never follow symbolic links in SOURCE\n"
+    + "      --keep-directory-symlink\n"
+    + "         follow existing symlinks to directories\n"
+    + "  -l, --link\n"
+    + "         hard link files instead of copying\n"
+    + "  -n, --no-clobber\n"
+    + "         (deprecated) silently skip existing files.  See also --update\n"
+    + "  -p\n"
+    + "         same as --preserve=mode,ownership,timestamps\n"
+    + "      --preserve[=ATTR_LIST]\n"
+    + "         preserve the specified attributes\n"
+    + "      --no-preserve=ATTR_LIST\n"
+    + "         don't preserve the specified attributes\n"
+    + "      --parents\n"
+    + "         use full source file name under DIRECTORY\n"
+    + "  -R, -r, --recursive\n"
+    + "         copy directories recursively\n"
+    + "      --reflink[=WHEN]\n"
+    + "         control clone/CoW copies. See below\n"
+    + "      --remove-destination\n"
+    + "         remove each existing destination file before attempting to open it\n"
+    + "         (contrast with --force)\n"
+    + "      --sparse=WHEN\n"
+    + "         control creation of sparse files. See below\n"
+    + "      --strip-trailing-slashes\n"
+    + "         remove any trailing slashes from each SOURCE argument\n"
+    + "  -s, --symbolic-link\n"
+    + "         make symbolic links instead of copying\n"
+    + "  -S, --suffix=SUFFIX\n"
+    + "         override the usual backup suffix\n"
+    + "  -t, --target-directory=DIRECTORY\n"
+    + "         copy all SOURCE arguments into DIRECTORY\n"
+    + "  -T, --no-target-directory\n"
+    + "         treat DEST as a normal file\n"
+    + "      --update[=UPDATE]\n"
+    + "         control which existing files are updated;\n"
+    + "         UPDATE={all,none,none-fail,older(default)}\n"
+    + "  -u\n"
+    + "         equivalent to --update[=older].  See below\n"
+    + "  -v, --verbose\n"
+    + "         explain what is being done\n"
+    + "  -x, --one-file-system\n"
+    + "         stay on this file system\n"
+    + "  -Z\n"
+    + "         set SELinux security context of destination file to default type\n"
+    + "      --context[=CTX]\n"
+    + "         like -Z, or if CTX is specified then set the\n"
+    + "         SELinux or SMACK security context to CTX\n"
+    + "      --help\n"
+    + "         display this help and exit\n"
+    + "      --version\n"
+    + "         output version information and exit\n"
+    + "\n"
+    + "ATTR_LIST is a comma-separated list of attributes. Attributes are 'mode' for\n"
+    + "permissions (including any ACL and xattr permissions), 'ownership' for user\n"
+    + "and group, 'timestamps' for file timestamps, 'links' for hard links, 'context'\n"
+    + "for security context, 'xattr' for extended attributes, and 'all' for all\n"
+    + "attributes.\n"
+    + "\n"
+    + "By default, sparse SOURCE files are detected by a crude heuristic and the\n"
+    + "corresponding DEST file is made sparse as well.  That is the behavior\n"
+    + "selected by --sparse=auto.  Specify --sparse=always to create a sparse DEST\n"
+    + "file whenever the SOURCE file contains a long enough sequence of zero bytes.\n"
+    + "Use --sparse=never to inhibit creation of sparse files.\n"
+    + "\n"
+    + "UPDATE controls which existing files in the destination are replaced.\n"
+    + "'all' is the default operation when an --update option is not specified,\n"
+    + "and results in all existing files in the destination being replaced.\n"
+    + "'none' is like the --no-clobber option, in that no files in the\n"
+    + "destination are replaced, and skipped files do not induce a failure.\n"
+    + "'none-fail' also ensures no files are replaced in the destination,\n"
+    + "but any skipped files are diagnosed and induce a failure.\n"
+    + "'older' is the default operation when --update is specified, and results\n"
+    + "in files being replaced if they're older than the corresponding source file.\n"
+    + "\n"
+    + "By default or with --reflink=auto, cp will try a lightweight copy, where the\n"
+    + "data blocks are copied only when modified, falling back to a standard copy\n"
+    + "if this is not possible.  With --reflink[=always] cp will fail if CoW is not\n"
+    + "supported, while --reflink=never ensures a standard copy is performed.\n"
+    + "\n"
+    + "The backup suffix is '~', unless set with --suffix or SIMPLE_BACKUP_SUFFIX.\n"
+    + "The version control method may be selected via the --backup option or through\n"
+    + "the VERSION_CONTROL environment variable.  Here are the values:\n"
+    + "\n"
+    + "  none, off       never make backups (even if --backup is given)\n"
+    + "  numbered, t     make numbered backups\n"
+    + "  existing, nil   numbered if numbered backups exist, simple otherwise\n"
+    + "  simple, never   always make simple backups\n"
+    + "\n"
+    + "As a special case, cp makes a backup of SOURCE when the force and backup\n"
+    + "options are given and SOURCE and DEST are the same name for an existing,\n"
+    + "regular file.\n"
+    + "\n"
+    + "Report bugs to: bug-coreutils@gnu.org\n"
+    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
+    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+    + "Report any translation bugs to <https://translationproject.org/team/>\n"
+    + "Full documentation <https://www.gnu.org/software/coreutils/cp>\n"
+    + "or available locally via: info '(coreutils) cp invocation'\n"
   }
-  function WriteErrorPart1(): BW.Bytes
-  {
-    "cp: error writing "
-  }
-
-  function WriteErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function WriteErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function WriteError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    WriteErrorPart1() + target + WriteErrorPart2() + Utf8.Encode(reason) + WriteErrorPart3()
-  }
-  function CloseErrorPart1(): BW.Bytes
-  {
-    "cp: failed to close "
-  }
-
-  function CloseErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function CloseErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function CloseError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    CloseErrorPart1() + target + CloseErrorPart2() + Utf8.Encode(reason) + CloseErrorPart3()
-  }
-  function CannotRemovePart1(): BW.Bytes
-  {
-    "cp: cannot remove "
-  }
-
-  function CannotRemovePart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function CannotRemovePart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function CannotRemove(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    CannotRemovePart1() + target + CannotRemovePart2() + Utf8.Encode(reason) + CannotRemovePart3()
-  }
-  function Dangling(target: BW.Bytes): BW.Bytes { "cp: not writing through dangling symlink " + target + "\n" }
-  function NonDirectory(source: BW.Bytes, target: BW.Bytes): BW.Bytes {
-    "cp: cannot overwrite directory " + target + " with non-directory " + source + "\n"
-  }
-  function DirectoryOverFile(source: BW.Bytes, target: BW.Bytes): BW.Bytes {
-    "cp: cannot overwrite non-directory " + target + " with directory " + source + "\n"
-  }
-  function NotReplaced(target: BW.Bytes): BW.Bytes { "cp: not replacing " + target + "\n" }
-  function Verbose(source: BW.Bytes, target: BW.Bytes): BW.Bytes { source + " -> " + target + "\n" }
-  function TargetErrorPart1(): BW.Bytes
-  {
-    "cp: target "
-  }
-
-  function TargetErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function TargetErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function TargetError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    TargetErrorPart1() + target + TargetErrorPart2() + Utf8.Encode(reason) + TargetErrorPart3()
-  }
-  function DirectoryErrorPart1(): BW.Bytes
-  {
-    "cp: target directory "
-  }
-
-  function DirectoryErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function DirectoryErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
 
-  function DirectoryError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    DirectoryErrorPart1() + target + DirectoryErrorPart2() + Utf8.Encode(reason) + DirectoryErrorPart3()
-  }
-  function Cycle(source: BW.Bytes): BW.Bytes { "cp: cannot copy cyclic symbolic link " + source + "\n" }
-  function IntoSelf(source: BW.Bytes, target: BW.Bytes): BW.Bytes {
-    "cp: cannot copy a directory, " + source + ", into itself, " + target + "\n"
-  }
-  function CreateDirectoryErrorPart1(): BW.Bytes
+  function VersionText(): string
   {
-    "cp: cannot create directory "
+    "cp (GNU coreutils) 9.10.13-2cf49\n"
+    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
+    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+    + "This is free software: you are free to change and redistribute it.\n"
+    + "There is NO WARRANTY, to the extent permitted by law.\n"
+    + "\n"
+    + "Written by Torbjorn Granlund, David MacKenzie, and Jim Meyering.\n"
   }
 
-  function CreateDirectoryErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
+  const OnWriteError := OutputFailure("cp: write error", 1, AtExit)
 
-  function CreateDirectoryErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
+  // ----- Diagnostics -----
 
-  function CreateDirectoryError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    CreateDirectoryErrorPart1() + target + CreateDirectoryErrorPart2() + Utf8.Encode(reason) + CreateDirectoryErrorPart3()
-  }
-  function ReadDirectoryErrorPart1(): BW.Bytes
+  function Quoted(path: Path): Bytes
   {
-    "cp: cannot access "
+    Quote.SpecQuoteAfBytes(Utf8.Encode(path))
   }
 
-  function ReadDirectoryErrorPart2(): BW.Bytes
+  ghost function Reason(err: int): Bytes
   {
-    ": "
+    Utf8.Encode(C.CLocaleErrnoTextResult(err))
   }
 
-  function ReadDirectoryErrorPart3(): BW.Bytes
+  // "cp: cannot stat 'x': No such file or directory".
+  ghost function Failure(what: Bytes, path: Path, err: int): Bytes
   {
-    "\n"
+    what + " " + Quoted(path) + ": " + Reason(err) + "\n"
   }
 
-  function ReadDirectoryError(source: BW.Bytes, reason: string): BW.Bytes
-  {
-    ReadDirectoryErrorPart1() + source + ReadDirectoryErrorPart2() + Utf8.Encode(reason) + ReadDirectoryErrorPart3()
-  }
-  function LinkErrorPart1(): BW.Bytes
+  // "cp: cannot create hard link 'x' to 'y': File exists".
+  ghost function LinkFailure(what: Bytes, path: Path, source: Path, err: int): Bytes
   {
-    "cp: cannot create symbolic link "
+    what + " " + Quoted(path) + " to " + Quoted(source) + ": " + Reason(err) + "\n"
   }
 
-  function LinkErrorPart2(): BW.Bytes
+  function UsageText(line: Bytes): Bytes
   {
-    " to "
+    line + "\n" + CliText.TryHelpText("cp")
   }
 
-  function LinkErrorPart3(): BW.Bytes
+  // "'a' -> 'b'", and the name of the backup that was made.
+  function CopiedText(source: Path, path: Path, backup: OptionalString): Bytes
   {
-    ": "
+    Quoted(source) + " -> " + Quoted(path) +
+    (if backup.Some? then " (backup: " + Quoted(backup.value) + ")" else "") + "\n"
   }
 
-  function LinkErrorPart4(): BW.Bytes
+  function Removed(path: Path): Bytes
   {
-    "\n"
+    "removed " + Quoted(path) + "\n"
   }
 
-  function LinkErrorPart5(): BW.Bytes
+  function LinkReplacement(): Bytes
   {
-    "cp: cannot create hard link "
+    CliText.NotSupportedText("cp", "replacing an existing destination with a link")
   }
 
-  function LinkError(source: BW.Bytes, target: BW.Bytes, reason: string, symbolic: bool): BW.Bytes
-  {
-    if symbolic then LinkErrorPart1() + target + LinkErrorPart2() + source + LinkErrorPart3() + Utf8.Encode(reason) + LinkErrorPart4()
-    else LinkErrorPart5() + target + LinkErrorPart2() + source + LinkErrorPart3() + Utf8.Encode(reason) + LinkErrorPart4()
-  }
-  function CopiedSymlinkErrorPart1(): BW.Bytes
-  {
-    "cp: cannot create symbolic link "
-  }
+  // ----- The settings of a run -----
 
-  function CopiedSymlinkErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
+  // ----- Permission bits -----
 
-  function CopiedSymlinkErrorPart3(): BW.Bytes
+  // The owner may read, write and search.
+  predicate OwnerFull(mode: bv32)
   {
-    "\n"
+    mode & 448 == 448
   }
 
-  function CopiedSymlinkError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    CopiedSymlinkErrorPart1() + target + CopiedSymlinkErrorPart2() + Utf8.Encode(reason) + CopiedSymlinkErrorPart3()
-  }
-  function ReadSymlinkErrorPart1(): BW.Bytes
+  function WithOwnerFull(mode: bv32): bv32
   {
-    "cp: cannot read symbolic link "
+    mode | 448
   }
 
-  function ReadSymlinkErrorPart2(): BW.Bytes
+  // `mode` has every bit of `bits`.
+  predicate Has(mode: bv32, bits: bv32)
   {
-    ": "
+    bits & !mode == 0
   }
 
-  function ReadSymlinkErrorPart3(): BW.Bytes
+  function Union(mode: bv32, bits: bv32): bv32
   {
-    "\n"
+    mode | bits
   }
 
-  function ReadSymlinkError(source: BW.Bytes, reason: string): BW.Bytes
+  function Without(mode: bv32, bits: bv32): bv32
   {
-    ReadSymlinkErrorPart1() + source + ReadSymlinkErrorPart2() + Utf8.Encode(reason) + ReadSymlinkErrorPart3()
+    mode & !bits
   }
-  function RelativeSymlinkErrorPart1(): BW.Bytes
-  {
-    "cp: "
-  }
 
-  function RelativeSymlinkErrorPart2(): BW.Bytes
-  {
-    ": can make relative symbolic links only in current directory\n"
-  }
+  datatype BackupKind = NoBackups | SimpleBackups | NumberedBackups | ExistingBackups
 
-  function RelativeSymlinkError(target: string): BW.Bytes
+  function BackupWords(): seq<(string, BackupKind)>
   {
-    RelativeSymlinkErrorPart1() + SE.SpecQuoteFBytes(Utf8.Encode(target)) + RelativeSymlinkErrorPart2()
+    [("none", NoBackups), ("off", NoBackups), ("simple", SimpleBackups), ("never", SimpleBackups),
+     ("existing", ExistingBackups), ("nil", ExistingBackups), ("numbered", NumberedBackups), ("t", NumberedBackups)]
   }
-  function Removed(target: BW.Bytes): BW.Bytes { "removed " + target + "\n" }
 
-  function ModeErrorPart1(): BW.Bytes
-  {
-    "cp: preserving permissions for "
-  }
+  datatype Switch = Unchanged | On | Off
 
-  function ModeErrorPart2(): BW.Bytes
+  // Whether a list of attributes names `attribute`. "all" stands for the four that need no security module
+  // and no extended attributes.
+  predicate Named(attributes: seq<Attribute>, attribute: Attribute)
   {
-    ": "
+    attribute in attributes ||
+    (attribute in {AttrMode, AttrTimestamps, AttrOwnership, AttrLinks} && AttrAll in attributes)
   }
 
-  function ModeErrorPart3(): BW.Bytes
+  function Switches(option: Preservation, attribute: Attribute): Switch
   {
-    "\n"
+    match option
+    case PreserveDefault => if attribute in {AttrMode, AttrTimestamps, AttrOwnership} then On else Unchanged
+    case Preserve(attributes) => if Named(attributes, attribute) then On else Unchanged
+    case NoPreserve(attributes) => if Named(attributes, attribute) then Off else Unchanged
+    case PreserveLinksOnly => if attribute == AttrLinks then On else Unchanged
   }
 
-  function ModeError(target: BW.Bytes, reason: string): BW.Bytes
+  // The last option that switches `attribute` turns it on.
+  predicate Kept(options: seq<Preservation>, attribute: Attribute)
   {
-    ModeErrorPart1() + target + ModeErrorPart2() + Utf8.Encode(reason) + ModeErrorPart3()
+    exists i | 0 <= i < |options| ::
+      Switches(options[i], attribute) == On &&
+      forall j | i < j < |options| :: Switches(options[j], attribute) == Unchanged
   }
-  function TimeErrorPart1(): BW.Bytes
-  {
-    "cp: preserving times for "
-  }
 
-  function TimeErrorPart2(): BW.Bytes
+  // The last list that names the mode is a --no-preserve list. New files then get the default permissions.
+  predicate ModeRefused(options: seq<Preservation>)
   {
-    ": "
+    exists i | 0 <= i < |options| ::
+      options[i].NoPreserve? && Named(options[i].attributes, AttrMode) &&
+      forall j | i < j < |options| && (options[j].Preserve? || options[j].NoPreserve?) ::
+        !Named(options[j].attributes, AttrMode)
   }
 
-  function TimeErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
+  datatype Settings = Settings(
+    dereference: Dereference,      // never DerefUnsaid
+    update: Update,
+    backup: BackupKind,
+    suffix: string,                // of simple backups
+    keepMode: bool,
+    keepTimes: bool,
+    keepOwnership: bool,           // only restricts the permissions of new files; owners are not changed
+    keepLinks: bool,
+    defaultMode: bool,             // --no-preserve=mode
+    strict: bool,                  // a failure to restore permissions of a directory fails the run
+    posixly: bool,                 // POSIXLY_CORRECT is set
+    several: bool,                 // two or more sources, so that cp remembers sources and destinations
+    held: OptionalString)          // the target directory, which cp holds open while it copies into it
 
-  function TimeError(target: BW.Bytes, reason: string): BW.Bytes
-  {
-    TimeErrorPart1() + target + TimeErrorPart2() + Utf8.Encode(reason) + TimeErrorPart3()
-  }
-  function StdoutErrorPart1(): BW.Bytes
-  {
-    "cp: write error: "
-  }
+  datatype Setup = Refused(report: Report) | Configured(settings: Settings)
 
-  function StdoutErrorPart2(): BW.Bytes
+  function UpdateOf(raw: CpCmdRaw): Update
   {
-    "\n"
-  }
-
-  function StdoutError(reason: string): BW.Bytes
-  { StdoutErrorPart1() + Utf8.Encode(reason) + StdoutErrorPart2() }
-
-  function EnvironmentValue(env: map<string,string>, key: string): string { if key in env then env[key] else "" }
-
-  function ConfigureBackup(raw: S.CpCmdRaw, version: string, suffix: string): S.CpCmdRaw {
-    if raw.mode != S.Run || raw.error != S.NoError || !raw.policy.creation.backup.enabled then raw
+    if raw.noClobber then UpdateNone
     else
-      var explicit := raw.policy.creation.backup.control.Some? && raw.policy.creation.backup.control.value != "";
-      var value := if explicit then raw.policy.creation.backup.control.value else version;
-      var matched := if value == "" then S.Matched("existing") else S.BackupControl(value);
-      var suffixValue := if raw.policy.creation.backup.suffix.Some? then raw.policy.creation.backup.suffix.value else suffix;
-      var selectedSuffix := if suffixValue != "" && (forall i | 0 <= i < |suffixValue| :: suffixValue[i] != '/') then suffixValue else "~";
-      if matched.Unmatched? then raw.(error := S.InvalidBackup(value,matched.ambiguous,!explicit))
-      else raw.(policy := raw.policy.(creation := raw.policy.creation.(backup :=
-           S.BackupSettings(matched.value != "off",CliTypes.Some(matched.value),CliTypes.Some(selectedSuffix)))))
+      match raw.update
+      case UpdateNotGiven => UpdateAll
+      case UpdateWithoutValue => UpdateOlder
+      case UpdateValue(update) => update
   }
 
-  function EnvironmentCommand(raw: S.CpCmdRaw, env: map<string,string>): S.CpCmdRaw {
-    ConfigureBackup(raw.(policy := raw.policy.(creation := raw.policy.creation.(writeDangling := "POSIXLY_CORRECT" in env))),
-                    EnvironmentValue(env,"VERSION_CONTROL"),EnvironmentValue(env,"SIMPLE_BACKUP_SUFFIX"))
-  }
-
-  function BackupMode(raw: S.CpCmdRaw): string {
-    if raw.policy.creation.backup.enabled && raw.policy.creation.backup.control.Some? then raw.policy.creation.backup.control.value else "off"
-  }
-  function BackupSuffix(raw: S.CpCmdRaw): string {
-    if raw.policy.creation.backup.suffix.Some? then raw.policy.creation.backup.suffix.value else "~"
-  }
-
-  type LinkMap = map<(int,int),string>
-
-  function JoinTrimmed(directory: string, base: string): string {
-    if |directory| == 0 then base
-    else directory +
-         (if directory == "/" && |base| > 0 && base[0] == '/' then "."
-          else if directory[|directory|-1] == '/' || (|base| > 0 && base[0] == '/') then "" else "/") + base
-  }
-
-  ghost predicate TrimmedPath(path: string, trimmed: string) {
-    if |path| == 0 then trimmed == ""
-    else if Paths.SlashesOnly(path) then trimmed == "/"
-    else exists trailing: string :: Paths.PathWithoutTrailingSlashes(path,trimmed,trailing)
-  }
-
-  ghost predicate NameConcat(directory: string, base: string, value: string) {
-    exists trimmed: string :: TrimmedPath(directory,trimmed) && value == JoinTrimmed(trimmed,base)
-  }
-
-  ghost predicate TargetFields(directory: string, source: string, value: string) {
-    exists base: string :: Paths.BasenameRelation(source,base) && NameConcat(directory,if base == ".." then "." else base,value)
-  }
-
-  ghost predicate ParentsTargetFields(directory: string, source: string, value: string) {
-    exists trimmed: string :: TrimmedPath(source,trimmed) && NameConcat(directory,trimmed,value)
-  }
-
-  datatype Metadata = Metadata(ok: bool, err: int, value: BW.FileTimeStatus)
-  datatype FilesystemProvider = FilesystemProvider(
-    filesystem: C.ValidFilesystemObservations, failures: C.ValidNativeFailureObservations)
-  type StreamProvider = (BW.TrustedStreamRequest) -> BW.TrustedStreamResult
-
-  ghost predicate MetadataFields(fs: BW.FileSystem, provider: FilesystemProvider,
-                                 path: string, follow: bool, result: Metadata) {
-    C.GetFileTimesSpec(fs, provider.filesystem, path, follow, result.ok,
-                       result.value.atimeSec, result.value.atimeNsec, result.value.mtimeSec, result.value.mtimeNsec,
-                       result.value.isDir, result.value.isSymlink, result.value.device, result.value.inode,
-                       result.value.linkCount, result.err)
-  }
-  function Identity(meta: Metadata): (int, int) { (meta.value.device, meta.value.inode) }
-  function Skip(raw: S.CpCmdRaw, source: Metadata, target: Metadata): bool {
-    target.ok && (raw.policy.skip || raw.policy.update == "none" || raw.policy.update == "none-fail" ||
-                  (raw.policy.update == "older" && (source.value.mtimeSec < target.value.mtimeSec ||
-                                                    (source.value.mtimeSec == target.value.mtimeSec && source.value.mtimeNsec <= target.value.mtimeNsec))))
-  }
-  ghost function Q(path: string): BW.Bytes { C.QuoteafPathResult(path) }
-  ghost function E(err: int): string { C.CLocaleErrnoTextResult(err) }
-
-  function CreationMode(raw: S.CpCmdRaw, sourceMode: bv32): (result: bv32)
-    ensures (result & (511 as bv32)) == result
+  ghost predicate Environment(env: C.Environment, key: string, value: OptionalString)
   {
-    if raw.policy.creation.defaultMode then 438 as bv32 else sourceMode & (511 as bv32)
-  }
-  function DirectoryCreationMode(raw: S.CpCmdRaw, sourceMode: bv32): bv32 {
-    sourceMode & ((4095 as bv32) ^ (18 as bv32))
-  }
-  function DirectoryFinalMode(raw: S.CpCmdRaw, sourceMode: bv32, mask: bv32, createdMode: bv32): bv32 {
-    if raw.policy.preserveMode then sourceMode
-    else (if raw.policy.creation.defaultMode then (511 as bv32) | (createdMode & (1024 as bv32))
-          else (sourceMode & (511 as bv32)) | (createdMode & (3584 as bv32))) & ((4095 as bv32) ^ mask)
+    exists result: IOResult<string> ::
+      C.GetEnvSpec(env, key, result) && value == (if result.Ok? then Some(result.v) else None)
   }
 
-  opaque ghost predicate AttributeOutcome(raw: S.CpCmdRaw, source: Metadata, sourceMode: bv32,
-                                          target: string, follow: bool, before: BW.FileSystem, after: BW.FileSystem, now: int,
-                                          provider: FilesystemProvider, err: BW.Bytes, ok: bool,
-                                          observed: (BW.FileSystem,(bool,int),(bool,int))) {
-    var middle := observed.0;
-    var timeOK, timeErr := observed.1.0,observed.1.1;
-    var modeOK, modeErr := observed.2.0,observed.2.1;
-    (if raw.policy.preserveTimes then
-       C.SetFileTimesSpec(before, now, provider.filesystem, middle, target, follow,
-                          source.value.atimeSec, source.value.atimeNsec, source.value.mtimeSec, source.value.mtimeNsec, timeOK, timeErr)
-     else middle == before && timeOK && timeErr == 0) &&
-    (if raw.policy.preserveMode && follow then
-       C.SetFileModeSpec(middle, now,provider.failures, after, target, follow, sourceMode, modeOK, modeErr)
-     else after == middle && modeOK && modeErr == 0) &&
-    err == (if timeOK then [] else TimeError(Q(target), E(timeErr))) +
-    (if modeOK then [] else ModeError(Q(target), E(modeErr))) &&
-    ok == (timeOK && modeOK)
+  // The backup kind that `word` or $VERSION_CONTROL asks for, and how GNU names the one it took.
+  datatype Control = Control(what: string, word: string)
+
+  ghost predicate BackupControl(env: C.Environment, raw: CpCmdRaw, control: Control)
+  {
+    if raw.backupControl.Some? && raw.backupControl.value != "" then
+      control == Control("backup type", raw.backupControl.value)
+    else
+      exists value: OptionalString ::
+        Environment(env, "VERSION_CONTROL", value) &&
+        control == Control("$VERSION_CONTROL", if value.Some? && value.value != "" then value.value else "existing")
   }
 
-  opaque ghost predicate Attributes(raw: S.CpCmdRaw, source: Metadata, sourceMode: bv32,
-                                    target: string, follow: bool, before: BW.FileSystem, after: BW.FileSystem, now: int,
-                                    provider: FilesystemProvider, err: BW.Bytes, ok: bool) {
-    exists observed: (BW.FileSystem,(bool,int),(bool,int)) ::
-      AttributeOutcome(raw,source,sourceMode,target,follow,before,after,now,provider,err,ok,observed)
+  // A suffix is used if it is a file name without a directory part.
+  predicate SimpleSuffix(suffix: string)
+  {
+    suffix != "" && suffix[0] != '/' &&
+    forall i | 0 <= i < |suffix| - 1 :: suffix[i] == '/' ==> suffix[i + 1] == '/'
   }
 
-  opaque ghost predicate PayloadOutcome(raw: S.CpCmdRaw, before: BW.FileSystem, after: BW.FileSystem,
-                                        props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                        provider: FilesystemProvider, target: string, data: BW.Bytes, mode: bv32,
-                                        ok: bool, err: int, committed: nat, stage: BW.FileWriteStage, removal: (bool,bool),
-                                        observed: (BW.FileSystem,bool,int,nat,BW.FileWriteStage,Metadata)) {
-    var first, firstOK, firstErr, firstCommitted, firstStage, targetMeta := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5;
-    var removeFailed,didRemove := removal.0,removal.1;
-    MetadataFields(before,provider,target,true,targetMeta) &&
-    (if raw.policy.attributesOnly && targetMeta.ok then
-       C.AppendFileSpec(before,props,now,credentials,provider.filesystem,first,target,[],firstOK,firstErr,firstCommitted,firstStage)
-     else C.WriteFileSpec(before,props,now,credentials,provider.filesystem,first,target,data,firstOK,firstErr,firstCommitted,firstStage,CreationMode(raw,mode))) &&
-    (if raw.policy.force && targetMeta.ok && firstStage == BW.WriteOpenFailed then
-       exists removed: BW.FileSystem, removeOK: bool, removeErr: int ::
-         C.UnlinkPathSpec(first,now,provider.filesystem,removed,target,removeOK,removeErr) &&
-         (if !removeOK then after == removed && !ok && err == removeErr && committed == 0 && stage == BW.WriteOpenFailed && removeFailed && !didRemove
-          else C.WriteFileSpec(removed,props,now,credentials,provider.filesystem,after,target,data,ok,err,committed,stage,CreationMode(raw,mode)) && !removeFailed && didRemove)
-     else after == first && ok == firstOK && err == firstErr && committed == firstCommitted && stage == firstStage && !removeFailed && !didRemove)
+  ghost predicate Suffix(env: C.Environment, raw: CpCmdRaw, suffix: string)
+  {
+    exists variable: OptionalString ::
+      Environment(env, "SIMPLE_BACKUP_SUFFIX", variable) &&
+      var given := if raw.suffix.Some? then raw.suffix else variable;
+      suffix == if given.Some? && SimpleSuffix(given.value) then given.value else "~"
   }
 
-  opaque ghost predicate PayloadWrite(raw: S.CpCmdRaw, before: BW.FileSystem, after: BW.FileSystem,
-                                      props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                      provider: FilesystemProvider, target: string, data: BW.Bytes, mode: bv32,
-                                      ok: bool, err: int, committed: nat, stage: BW.FileWriteStage, removeFailed: bool, didRemove: bool) {
-    exists observed: (BW.FileSystem,bool,int,nat,BW.FileWriteStage,Metadata) ::
-      PayloadOutcome(raw,before,after,props,now,credentials,provider,target,data,mode,ok,err,committed,stage,(removeFailed,didRemove),observed)
-  }
-
-  opaque ghost predicate DataOutcome(raw: S.CpCmdRaw, source: string, target: string,
-                                     metadata: Metadata, mode: bv32, before: BW.FileSystem, after: BW.FileSystem,
-                                     props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                     provider: FilesystemProvider, streams: StreamProvider,
-                                     out: BW.Bytes, err: BW.Bytes, ok: bool, observed: (BW.Bytes,int,BW.FileReadStage,Metadata,Metadata,(BW.FileSystem,bool,int,nat,BW.FileWriteStage,bool,BW.Bytes,bool,Metadata,bool))) {
-    var data,readErr,readStage,targetMeta,entryMeta,write := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5;
-    var written,writeOK,writeErr,committed,stage,removeFailed,attributesErr,attributesOK,targetMetadata := write.0,write.1,write.2,write.3,write.4,write.5,write.6,write.7,write.8;
-    var didRemove := write.9;
-    (if raw.policy.attributesOnly then C.OpenReadFileSpec(before,streams,source,data,readErr,readStage)
-     else C.ReadFileSpec(before, streams, source, data, readErr, readStage)) &&
-    (if readStage == BW.OpenFailed then
-       after == before && out == [] && err == CannotOpen(Q(source), E(readErr)) && !ok
-     else
-       MetadataFields(before,provider,target,true,targetMeta) && MetadataFields(before,provider,target,false,entryMeta) &&
-       (if !targetMeta.ok && entryMeta.ok && entryMeta.value.isSymlink && !raw.policy.creation.writeDangling then
-          after == before && out == [] && err == Dangling(Q(target)) && !ok
+  // The checks that GNU makes after it has read the options, in its order.
+  ghost predicate Configure(env: C.Environment, raw: CpCmdRaw, setup: Setup)
+  {
+    hide *;
+    var update := UpdateOf(raw);
+    if raw.link && raw.symbolicLink then
+      setup == Refused(Rejected(UsageText("cp: cannot make both hard and symbolic links"), 1))
+    else if raw.backup && (update == UpdateNone || update == UpdateNoneFail) then
+      setup == Refused(Rejected(UsageText("cp: --backup is mutually exclusive with -n or --update=none-fail"), 1))
+    else
+      exists control: Control ::
+        BackupControl(env, raw, control) &&
+        var word := CliText.MatchWord(control.word, BackupWords());
+        if raw.backup && !word.WordMatched? then
+          setup == Refused(Rejected(CliText.InvalidWordText("cp", control.what, control.word, BackupWords()), 1))
+        else if Kept(raw.preservations, AttrContext) then
+          setup == Refused(Rejected("cp: cannot preserve security context without an SELinux-enabled kernel\n", 1))
+        else if Kept(raw.preservations, AttrXattr) then
+          setup == Refused(Rejected("cp: cannot preserve extended attributes, cp is built without xattr support\n", 1))
         else
-          (if raw.policy.attributesOnly then
-             MetadataFields(before, provider, target, true, targetMetadata) &&
-             PayloadWrite(raw,before,written,props,now,credentials,provider,target,[],mode,writeOK,writeErr,committed,stage,removeFailed,didRemove)
-           else PayloadWrite(raw,before,written,props,now,credentials,provider,target,data,mode,writeOK,writeErr,committed,stage,removeFailed,didRemove)) &&
-          (if (writeOK || stage == BW.WriteCloseFailed) && (readErr == 0 || readStage == BW.CloseFailed) then
-             Attributes(raw, metadata, mode, target, true, written, after, now, provider, attributesErr, attributesOK)
-           else after == written && attributesErr == [] && attributesOK) &&
-          out == (if raw.policy.verbose && didRemove then Removed(Q(target)) else []) &&
-          err == attributesErr + (if writeOK then [] else
-                                  if removeFailed then CannotRemove(Q(target),E(writeErr))
-                                  else if stage == BW.WriteOpenFailed then CannotCreate(Q(target), E(writeErr))
-                                  else if stage == BW.WriteCloseFailed then CloseError(Q(target), E(writeErr))
-                                  else WriteError(Q(target), E(writeErr))) +
-          (if readErr == 0 || stage == BW.WriteOpenFailed || stage == BW.WriteFailed then []
-           else if readStage == BW.CloseFailed then CloseError(Q(source), E(readErr))
-           else ReadError(Q(source), E(readErr))) &&
-          ok == (writeOK && readErr == 0 && attributesOK)))
+          exists suffix: string, posixly: OptionalString ::
+            Suffix(env, raw, suffix) && Environment(env, "POSIXLY_CORRECT", posixly) &&
+            setup == Configured(Settings(
+                                  if raw.dereference != DerefUnsaid then raw.dereference
+                                  else if raw.recursive && !raw.link then DerefNever
+                                  else DerefAlways,
+                                  update,
+                                  if raw.backup && word.WordMatched? then word.meaning else NoBackups,
+                                  suffix,
+                                  Kept(raw.preservations, AttrMode),
+                                  Kept(raw.preservations, AttrTimestamps),
+                                  Kept(raw.preservations, AttrOwnership),
+                                  Kept(raw.preservations, AttrLinks),
+                                  ModeRefused(raw.preservations),
+                                  exists i | 0 <= i < |raw.preservations| ::
+                                    raw.preservations[i].PreserveDefault? || raw.preservations[i].Preserve?,
+                                  posixly.Some?,
+                                  false,
+                                  None))
   }
 
-  opaque ghost predicate DataCopy(raw: S.CpCmdRaw, source: string, target: string,
-                                  metadata: Metadata, mode: bv32, before: BW.FileSystem, after: BW.FileSystem,
-                                  props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                  provider: FilesystemProvider, streams: StreamProvider,
-                                  out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    exists observed: (BW.Bytes,int,BW.FileReadStage,Metadata,Metadata,(BW.FileSystem,bool,int,nat,BW.FileWriteStage,bool,BW.Bytes,bool,Metadata,bool)) ::
-      DataOutcome(raw,source,target,metadata,mode,before,after,props,now,credentials,provider,streams,out,err,ok,observed)
-  }
+  // ----- Parts of a path, as gnulib takes them -----
 
-  datatype DestinationRecord = NoDestinationRecord | RecordedDestination(metadata: Metadata)
-  datatype CopyReceipt = CopyReceipt(record: DestinationRecord, retained: bool, selfCopy: bool)
-
-  opaque ghost predicate DestinationRecordFields(fs: BW.FileSystem, provider: FilesystemProvider, target: string, record: DestinationRecord) {
-    exists metadata: Metadata :: MetadataFields(fs,provider,target,false,metadata) &&
-                                 record == (if metadata.ok then RecordedDestination(metadata) else NoDestinationRecord)
-  }
-
-  function PreUnlink(raw: S.CpCmdRaw, source: Metadata, target: Metadata): bool {
-    target.ok && !target.value.isDir && (raw.policy.remove ||
-                                         (!raw.policy.attributesOnly && ((raw.policy.creation.preserveLinks && target.value.linkCount > 1) ||
-                                                                         (!raw.policy.dereference && (source.value.isSymlink || source.value.isDir)))))
-  }
-
-  opaque ghost predicate RelativeLinkAllowed(fs: BW.FileSystem, provider: FilesystemProvider,
-                                             source: string, target: string, allowed: bool) {
-    if |source| > 0 && source[0] == '/' then allowed
-    else exists parent: string :: Paths.DirnameRelation(target,parent) &&
-                                  (if parent == "." then allowed
-                                   else exists dot: Metadata, destination: Metadata ::
-                                          MetadataFields(fs,provider,".",true,dot) && MetadataFields(fs,provider,parent,true,destination) &&
-                                          allowed == (!dot.ok || !destination.ok || Identity(dot) == Identity(destination)))
-  }
-
-  datatype SameFileObservation = SameFileObservation(sourceEntry: Metadata, targetEntry: Metadata,
-                                                     sourceFollow: Metadata, targetFollow: Metadata, sameEntry: bool)
-
-  ghost predicate SameFileDecisionFields(raw: S.CpCmdRaw, source: Metadata, target: Metadata,
-                                         observed: SameFileObservation, allowed: bool, returnNow: bool) {
-    var sl,tl,sf,tf,sameEntry := observed.sourceEntry,observed.targetEntry,observed.sourceFollow,observed.targetFollow,observed.sameEntry;
-    var same := Identity(source) == Identity(target);
-    var sameLink := Identity(sl) == Identity(tl);
-    var bothLinks := sl.value.isSymlink && tl.value.isSymlink;
-    var backup := BackupMode(raw) != "off";
-    if same && raw.policy.hard then allowed && returnNow
-    else if raw.policy.dereference && (!same || !tl.ok || !sl.ok) then allowed && !returnNow
-    else if !raw.policy.dereference && bothLinks then
-      allowed == !sameEntry && returnNow == (!sameEntry && !backup && sameLink)
-    else if raw.policy.dereference && bothLinks && raw.policy.remove then allowed && !returnNow
-    else if backup then
-      allowed == (if sameLink then !sameEntry else !(raw.policy.dereference && sl.value.isSymlink && !tl.value.isSymlink)) && !returnNow
-    else if raw.policy.remove && (tl.value.isSymlink || (sameLink && tl.value.linkCount > 1 && !sameEntry)) then allowed && !returnNow
-    else if !sl.value.isSymlink && !tl.value.isSymlink then
-      allowed == (!sameLink || raw.policy.hard) && returnNow == (sameLink && raw.policy.hard)
-    else if raw.policy.symbolic && tl.value.isSymlink then allowed && !returnNow
-    else if !raw.policy.dereference then
-      var different := !sf.ok || !tf.ok || Identity(sf) != Identity(tf);
-      allowed == (different || raw.policy.hard) && returnNow == (!different && raw.policy.hard && !tl.value.isSymlink)
-    else !allowed && !returnNow
-  }
-
-  opaque ghost predicate SameFileObservationFields(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider,
-                                                   source: string, target: string, sm: Metadata, tm: Metadata,
-                                                   observed: SameFileObservation) {
-    var sl,tl,sf,tf,sameEntry := observed.sourceEntry,observed.targetEntry,observed.sourceFollow,observed.targetFollow,observed.sameEntry;
-    var same := Identity(sm) == Identity(tm);
-    var sameLink := Identity(sl) == Identity(tl);
-    var bothLinks := sl.value.isSymlink && tl.value.isSymlink;
-    var backup := BackupMode(raw) != "off";
-    var active := !(same && raw.policy.hard) && !(raw.policy.dereference && (!same || !tl.ok || !sl.ok));
-    var askEntry := active && ((!raw.policy.dereference && bothLinks) ||
-                               (!(raw.policy.dereference && bothLinks && raw.policy.remove) &&
-                                ((backup && sameLink) || (!backup && raw.policy.remove && !tl.value.isSymlink && sameLink && tl.value.linkCount > 1))));
-    var askFollow := active && !raw.policy.dereference && !bothLinks && !backup &&
-                     !(raw.policy.remove && (tl.value.isSymlink || (sameLink && tl.value.linkCount > 1 && !sameEntry))) &&
-                     !(!sl.value.isSymlink && !tl.value.isSymlink) && !(raw.policy.symbolic && tl.value.isSymlink);
-    (if raw.policy.dereference && same && !raw.policy.hard then
-       MetadataFields(fs,provider,target,false,tl) && (if tl.ok then MetadataFields(fs,provider,source,false,sl) else sl == sm)
-     else sl == sm && tl == tm) &&
-    (if askEntry then SameEntryFields(fs,provider,source,target,sameEntry) else !sameEntry) &&
-    (if askFollow && sl.value.isSymlink then MetadataFields(fs,provider,source,true,sf) else sf == sl) &&
-    (if askFollow && sf.ok && tl.value.isSymlink then MetadataFields(fs,provider,target,true,tf) else tf == tl)
-  }
-
-  opaque ghost predicate SameFileEligibility(raw: S.CpCmdRaw, source: string, target: string, sm: Metadata, tm: Metadata,
-                                             fs: BW.FileSystem, provider: FilesystemProvider, allowed: bool, returnNow: bool) {
-    exists observed: SameFileObservation ::
-      SameFileObservationFields(raw,fs,provider,source,target,sm,tm,observed) &&
-      SameFileDecisionFields(raw,sm,tm,observed,allowed,returnNow)
-  }
-
-  opaque ghost predicate LeafOutcome(raw: S.CpCmdRaw, source: string, target: string,
-                                     sourceMetadata: Metadata, targetMetadata: Metadata, sourceAttributes: (bv32,string),
-                                     before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                     credentials: BW.ProcessCredentials, provider: FilesystemProvider, streams: StreamProvider,
-                                     reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), observed: (BW.FileSystem,bool,int,bool,int,bool,BW.FileSystem,BW.Bytes,bool,BW.Bytes)) {
-    var out,err,ok,receipt := reported.0,reported.1,reported.2,reported.3;
-    var ready,removeOK,removeErr,linkOK,linkErr,relativeOK,linked,attributeErr,attributeOK :=
-      observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6,observed.7,observed.8;
-    var dataOut := observed.9;
-    var linkTarget := sourceAttributes.1;
-    !receipt.selfCopy &&
-    (if PreUnlink(raw,sourceMetadata,targetMetadata) then
-       C.UnlinkPathSpec(before, now, provider.filesystem, ready, target, removeOK, removeErr)
-     else ready == before && removeOK && removeErr == 0) &&
-    (if !removeOK && removeErr != 2 then receipt == CopyReceipt(NoDestinationRecord,false,false) && after == ready && out == [] && err == CannotRemove(Q(target), E(removeErr)) && !ok
-     else
-       out == (if raw.policy.verbose && PreUnlink(raw,sourceMetadata,targetMetadata) then Removed(Q(target)) else []) +
-       (if raw.policy.verbose then Verbose(Q(source), Q(target)) else []) + dataOut &&
-       (if raw.policy.symbolic || sourceMetadata.value.isSymlink || raw.policy.hard then
-          dataOut == [] &&
-          (if raw.policy.symbolic then RelativeLinkAllowed(ready,provider,source,target,relativeOK) else relativeOK) &&
-          (if !relativeOK then receipt == CopyReceipt(NoDestinationRecord,false,false) && after == ready && !ok && err == RelativeSymlinkError(target)
-           else
-             (if raw.policy.hard then C.CreateHardLinkSpec(ready, now, provider.filesystem, linked, linkTarget, target, linkOK, linkErr, raw.policy.dereference)
-              else C.CreateSymlinkSpec(ready, now, credentials,provider.failures, linked, target, linkTarget, linkOK, linkErr)) &&
-             (if linkOK && !raw.policy.hard then Attributes(raw,sourceMetadata,sourceAttributes.0,target,false,linked,after,now,provider,attributeErr,attributeOK)
-              else after == linked && attributeErr == [] && attributeOK) &&
-             receipt.retained == linkOK &&
-             (if linkOK then DestinationRecordFields(linked,provider,target,receipt.record) else receipt.record == NoDestinationRecord) &&
-             ok == (linkOK && attributeOK) &&
-             err == (if linkOK then attributeErr
-                     else if raw.policy.hard || raw.policy.symbolic then LinkError(Q(if raw.policy.hard then linkTarget else source),Q(target),E(linkErr),!raw.policy.hard)
-                     else CopiedSymlinkError(Q(target),E(linkErr))))
-        else receipt.retained == ok && (if ok then DestinationRecordFields(after,provider,target,receipt.record) else receipt.record == NoDestinationRecord) && DataCopy(raw, source, target, sourceMetadata, sourceAttributes.0, ready, after, props, now, credentials, provider, streams, dataOut, err, ok)))
-  }
-
-  opaque ghost predicate LeafCopy(raw: S.CpCmdRaw, source: string, target: string,
-                                  sourceMetadata: Metadata, targetMetadata: Metadata, sourceAttributes: (bv32,string),
-                                  before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                  credentials: BW.ProcessCredentials, provider: FilesystemProvider, streams: StreamProvider,
-                                  out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    exists receipt: CopyReceipt :: LeafResult(raw,source,target,sourceMetadata,targetMetadata,sourceAttributes,before,after,props,now,credentials,provider,streams,(out,err,ok,receipt))
-  }
-
-  opaque ghost predicate LeafResult(raw: S.CpCmdRaw, source: string, target: string,
-                                    sm: Metadata, tm: Metadata, attributes: (bv32,string), before: BW.FileSystem, after: BW.FileSystem,
-                                    props: map<string,string>, now: int, credentials: BW.ProcessCredentials, provider: FilesystemProvider,
-                                    streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt)) {
-    exists observed: (BW.FileSystem,bool,int,bool,int,bool,BW.FileSystem,BW.Bytes,bool,BW.Bytes) ::
-      LeafOutcome(raw,source,target,sm,tm,attributes,before,after,props,now,credentials,provider,streams,reported,observed)
-  }
-
-  predicate NumberedVersion(base: string, name: string, version: nat) {
-    version > 0 && name == base + ".~" + Paths.DecimalNatSpec(version) + "~"
-  }
-
-  ghost predicate BackupVersion(base: string, name: string, version: nat) {
-    if version == 0 then !(exists positive: nat :: NumberedVersion(base,name,positive))
-    else NumberedVersion(base,name,version)
-  }
-
-  ghost predicate MaximumBackup(entries: seq<DirectoryName>, base: string, maximum: nat) {
-    (forall i: int, version: nat | 0 <= i < |entries| && NumberedVersion(base,entries[i].name,version) :: version <= maximum) &&
-    (maximum == 0 || exists i: int :: 0 <= i < |entries| && NumberedVersion(base,entries[i].name,maximum))
-  }
-
-  opaque ghost predicate BackupSelectionFields(fs: BW.FileSystem, provider: FilesystemProvider, target: string, mode: string, suffix: string,
-                                               path: string, err: int, observed: (string,string,seq<DirectoryName>,int,bool,nat)) {
-    var parent,base,entries,scanErr,wasOpened,maximum := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5;
-    if mode == "simple" then path == Paths.SimpleBackupPathSpec(target,suffix) && err == 0
-    else Paths.DirnameRelation(target,parent) && Paths.BasenameRelation(target,base) &&
-         EnumerationWithOpen(fs,provider,parent,entries,scanErr,wasOpened) &&
-         (if !wasOpened && scanErr == 12 then path == "" && err == 12
-          else MaximumBackup(entries,base,maximum) && err == 0 &&
-               path == (if mode == "existing" && maximum == 0 then Paths.SimpleBackupPathSpec(target,suffix)
-                        else Paths.NumberedBackupPathSpec(target,maximum+1)))
-  }
-
-  opaque ghost predicate BackupSelection(fs: BW.FileSystem, provider: FilesystemProvider, target: string, mode: string, suffix: string, path: string, err: int) {
-    exists observed: (string,string,seq<DirectoryName>,int,bool,nat) :: BackupSelectionFields(fs,provider,target,mode,suffix,path,err,observed)
-  }
-
-  function CannotBackupPart1(): BW.Bytes
+  // The length of path[..n] without the slashes at its end.
+  function TrimmedLength(path: string, n: nat): (length: nat)
+    requires n <= |path|
+    ensures length <= n
+    decreases n
   {
-    "cp: cannot backup "
+    if n == 0 || path[n - 1] != '/' then n else TrimmedLength(path, n - 1)
   }
 
-  function CannotBackupPart2(): BW.Bytes
+  // Where the name that ends at `n` starts.
+  function NameStart(path: string, n: nat): (start: nat)
+    requires n <= |path|
+    ensures start <= n
+    decreases n
   {
-    ": "
+    if n == 0 || path[n - 1] == '/' then n else NameStart(path, n - 1)
   }
 
-  function CannotBackupPart3(): BW.Bytes
+  // The last name without the slashes after it; empty for a path that is all slashes.
+  function BaseName(path: string): string
   {
-    "\n"
+    var end := TrimmedLength(path, |path|);
+    path[NameStart(path, end)..end]
   }
 
-  function CannotBackup(target: BW.Bytes, reason: string): BW.Bytes
-  { CannotBackupPart1() + target + CannotBackupPart2() + Utf8.Encode(reason) + CannotBackupPart3() }
-  function CannotUnbackupPart1(): BW.Bytes
+  // The last name with the slashes after it (last_component).
+  function LastPart(path: string): string
   {
-    "cp: cannot un-backup "
+    var end := TrimmedLength(path, |path|);
+    if end == 0 then "" else path[NameStart(path, end)..]
   }
 
-  function CannotUnbackupPart2(): BW.Bytes
+  // dir_name, as dirname prints it.
+  function DirName(path: string): string
   {
-    ": "
+    var end := TrimmedLength(path, |path|);
+    if end == 0 then (if path == "" then "." else "/")
+    else
+      var start := NameStart(path, end);
+      var parent := TrimmedLength(path, start);
+      if start == 0 then "." else if parent == 0 then "/" else path[..parent]
   }
 
-  function CannotUnbackupPart3(): BW.Bytes
+  // The path without the slashes at its end; "/" for a path that is all slashes.
+  function Stripped(path: string): string
   {
-    "\n"
+    var end := TrimmedLength(path, |path|);
+    if end > 0 then path[..end] else if path == "" then "" else "/"
   }
 
-  function CannotUnbackup(target: BW.Bytes, reason: string): BW.Bytes
-  { CannotUnbackupPart1() + target + CannotUnbackupPart2() + Utf8.Encode(reason) + CannotUnbackupPart3() }
-  function BackupDestroysSource(source: BW.Bytes, target: BW.Bytes): BW.Bytes {
-    "cp: backing up " + target + " might destroy source;  " + source + " not copied\n"
-  }
-  function VerboseBackup(source: BW.Bytes, target: BW.Bytes, backup: BW.Bytes): BW.Bytes {
-    source + " -> " + target + " (backup: " + backup + ")\n"
-  }
-  function VerboseUnbackup(backup: BW.Bytes, target: BW.Bytes): BW.Bytes { backup + " -> " + target + " (unbackup)\n" }
-
-  datatype BackupPreparationResult = BackupReady(path: string, renamed: bool) | BackupRejected(error: BW.Bytes)
-  datatype BackupPreparationObservation = BackupPreparationObservation(sourceBase: string, targetBase: string, candidate: Metadata,
-                                                                       selected: string, selectionErr: int, renamedFs: BW.FileSystem, renameOK: bool, renameErr: int)
-
-  opaque ghost predicate BackupPreparationFields(raw: S.CpCmdRaw, source: string, target: string, sm: Metadata,
-                                                 before: BW.FileSystem, after: BW.FileSystem, now: int, provider: FilesystemProvider,
-                                                 result: BackupPreparationResult, observed: BackupPreparationObservation) {
-    Paths.BasenameRelation(source,observed.sourceBase) && Paths.BasenameRelation(target,observed.targetBase) &&
-    (if BackupMode(raw) != "numbered" && observed.sourceBase == observed.targetBase+BackupSuffix(raw) then
-       MetadataFields(before,provider,target+BackupSuffix(raw),true,observed.candidate)
-     else !observed.candidate.ok) &&
-    (if observed.candidate.ok && Identity(observed.candidate) == Identity(sm) then after == before &&
-                                                                                   result == BackupRejected(BackupDestroysSource(Q(source),Q(target)))
-     else BackupSelection(before,provider,target,BackupMode(raw),BackupSuffix(raw),observed.selected,observed.selectionErr) &&
-          (if observed.selectionErr != 0 then after == before && result == BackupRejected(CannotBackup(Q(target),E(observed.selectionErr)))
-           else C.RenamePathSpec(before,now,provider.failures,after,target,observed.selected,observed.renameOK,observed.renameErr) &&
-                result == (if !observed.renameOK && observed.renameErr != 2 then BackupRejected(CannotBackup(Q(target),E(observed.renameErr)))
-                           else BackupReady(observed.selected,observed.renameOK))))
-  }
-
-  opaque ghost predicate BackupPreparation(raw: S.CpCmdRaw, source: string, target: string, sm: Metadata,
-                                           before: BW.FileSystem, after: BW.FileSystem, now: int, provider: FilesystemProvider,
-                                           result: BackupPreparationResult) {
-    exists observed: BackupPreparationObservation :: BackupPreparationFields(raw,source,target,sm,before,after,now,provider,result,observed)
-  }
-
-  opaque ghost predicate BackupRestorationFields(raw: S.CpCmdRaw, backup: string, target: string, needed: bool,
-                                                 before: BW.FileSystem, after: BW.FileSystem, now: int, provider: FilesystemProvider, out: BW.Bytes, err: BW.Bytes,
-                                                 observed: (bool,int)) {
-    if !needed then after == before && out == [] && err == []
-    else C.RenamePathSpec(before,now,provider.failures,after,backup,target,observed.0,observed.1) &&
-         out == (if observed.0 && raw.policy.verbose then VerboseUnbackup(Q(backup),Q(target)) else []) &&
-         err == (if observed.0 then [] else CannotUnbackup(Q(target),E(observed.1)))
-  }
-
-  opaque ghost predicate BackupRestoration(raw: S.CpCmdRaw, backup: string, target: string, needed: bool,
-                                           before: BW.FileSystem, after: BW.FileSystem, now: int, provider: FilesystemProvider, out: BW.Bytes, err: BW.Bytes) {
-    exists observed: (bool,int) :: BackupRestorationFields(raw,backup,target,needed,before,after,now,provider,out,err,observed)
-  }
-
-  datatype BackupObservation = BackupObservation(prepared: BW.FileSystem, preparation: BackupPreparationResult, readyMetadata: Metadata,
-                                                 copied: BW.FileSystem, leafOut: BW.Bytes, leafErr: BW.Bytes, leafOK: bool, receipt: CopyReceipt, restoreOut: BW.Bytes, restoreErr: BW.Bytes)
-
-  opaque ghost predicate BackupLeafFields(raw: S.CpCmdRaw, source: string, target: string,
-                                          sm: Metadata, tm: Metadata, attributes: (bv32,string), before: BW.FileSystem, after: BW.FileSystem,
-                                          props: map<string,string>, now: int, credentials: BW.ProcessCredentials, provider: FilesystemProvider,
-                                          streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), observed: BackupObservation) {
-    var out,err,ok,receipt := reported.0,reported.1,reported.2,reported.3;
-    if BackupMode(raw) == "off" || !tm.ok || tm.value.isDir then
-      LeafResult(raw,source,target,sm,tm,attributes,before,after,props,now,credentials,provider,streams,reported)
-    else BackupPreparation(raw,source,target,sm,before,observed.prepared,now,provider,observed.preparation) &&
-         (if observed.preparation.BackupRejected? then after == observed.prepared && out == [] &&
-                                                       err == observed.preparation.error && !ok && receipt == CopyReceipt(NoDestinationRecord,false,false)
-          else MetadataFields(observed.prepared,provider,target,!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !sm.value.isSymlink,observed.readyMetadata) &&
-               LeafResult(raw.(policy := raw.policy.(verbose := false)),source,target,sm,observed.readyMetadata,attributes,
-                          observed.prepared,observed.copied,props,now,credentials,provider,streams,
-                          (observed.leafOut,observed.leafErr,observed.leafOK,observed.receipt)) && receipt == observed.receipt &&
-               BackupRestoration(raw,observed.preparation.path,target,!observed.leafOK && !receipt.retained && observed.preparation.renamed,
-                                 observed.copied,after,now,provider,observed.restoreOut,observed.restoreErr) &&
-               out == (if raw.policy.verbose then (if observed.preparation.renamed then VerboseBackup(Q(source),Q(target),Q(observed.preparation.path)) else Verbose(Q(source),Q(target))) else []) +
-               observed.leafOut+observed.restoreOut && err == observed.leafErr+observed.restoreErr && ok == observed.leafOK)
-  }
-
-  opaque ghost predicate BackupLeaf(raw: S.CpCmdRaw, source: string, target: string,
-                                    sm: Metadata, tm: Metadata, attributes: (bv32,string), before: BW.FileSystem, after: BW.FileSystem,
-                                    props: map<string,string>, now: int, credentials: BW.ProcessCredentials, provider: FilesystemProvider,
-                                    streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt)) {
-    exists observed: BackupObservation :: BackupLeafFields(raw,source,target,sm,tm,attributes,before,after,props,now,credentials,provider,streams,reported,observed)
-  }
-
-  datatype ParentInfo = ParentInfo(source: string, target: string, metadata: Metadata, mode: bv32, restore: bool)
-  datatype ParentStepObservation = ParentStepObservation(
-    destination: Metadata, source: Metadata, sourceMode: bv32, sourceModeOK: bool, sourceModeErr: int,
-    created: BW.FileSystem, createOK: bool, createErr: int, createdMetadata: Metadata,
-    createdMode: bv32, createdModeOK: bool, createdModeErr: int, changed: BW.FileSystem, changeOK: bool, changeErr: int)
-
-  ghost predicate ParentOffsets(path: string, offsets: seq<nat>) {
-    (forall i | 0 <= i < |offsets| ::
-       0 < offsets[i] < |path| && path[offsets[i]] == '/' && path[offsets[i]-1] != '/') &&
-    (forall i,j | 0 <= i < j < |offsets| :: offsets[i] < offsets[j]) &&
-    (forall index | 0 < index < |path| && path[index] == '/' && path[index-1] != '/' :: index in offsets)
-  }
-
-  function ParentGroups(groups: seq<seq<ParentInfo>>): seq<ParentInfo>
-    decreases |groups|
+  predicate Rooted(path: string)
   {
-    if |groups| == 0 then [] else ParentGroups(groups[..|groups|-1]) + groups[|groups|-1]
+    |path| > 0 && path[0] == '/'
   }
 
-  function ParentVerbosePart1(): BW.Bytes
+  // file_name_concat: the directory, a slash if one is missing, and the name.
+  function Concat(directory: string, name: string): string
   {
-    " -> "
+    var end := TrimmedLength(directory, |directory|);
+    if end == 0 then directory + (if Rooted(name) then "." else "") + name
+    else directory[..end] + (if Rooted(name) then "" else "/") + name
   }
 
-  function ParentVerbosePart2(): BW.Bytes
+  // ----- Observations -----
+
+  // What the run observes besides the file system, which every step changes.
+  datatype Observed = Observed(ghost now: int, ghost umask: bv32, ghost credentials: ProcessCredentials,
+                               ghost trusted: C.ValidFilesystemObservations,
+                               ghost streams: TrustedStreamRequest -> TrustedStreamResult, ghost input: InputState,
+                               ghost failures: C.ValidNativeFailureObservations,
+                               ghost statuses: StatusTimeObservations, ghost handles: map<int, DirHandleState>)
+
+  datatype Lookup = Found(status: FileStatus) | Unfound(err: int)
+
+  ghost predicate Looked(context: Observed, fs: FileSystem, path: Path, follow: bool, result: Lookup)
   {
-    "\n"
+    exists ordinal: nat ::
+      match C.ObservedNativeStatusResultFields(context.statuses, context.failures, ordinal, fs, path, follow)
+      case Ok(status) => result == Found(status)
+      case Err(error) => result == Unfound(C.IOErrorErrno(error))
   }
 
-  function ParentVerbose(source: string, target: string): BW.Bytes
+  predicate IsDirectory(status: FileStatus)
   {
-    Utf8.Encode(source) + ParentVerbosePart1() + Utf8.Encode(target) + ParentVerbosePart2()
+    status.kind == DirectoryKind
   }
-  function ParentAttributesErrorPart1(): BW.Bytes
+
+  predicate IsSymlink(status: FileStatus)
   {
-    "cp: failed to get attributes of "
+    status.kind == SymlinkKind
   }
 
-  function ParentAttributesErrorPart2(): BW.Bytes
+  // An entry of a directory, as reading it gives it.
+  datatype Entry = Entry(name: string, inode: int)
+
+  ghost predicate Gave(
+    context: Observed, fs: FileSystem, handle: int, before: map<int, DirHandleState>, entry: Entry,
+    after: map<int, DirHandleState>)
   {
-    ": "
+    exists kind: DirectoryEntryKind ::
+      C.ReadDirSpec(fs, before, context.failures, after, handle, true, entry.name, kind, 0) &&
+      C.ReadDirInodeFields(fs, before, handle, entry.name, true, entry.inode)
   }
 
-  function ParentAttributesErrorPart3(): BW.Bytes
+  // The entries that reading the directory `path` gives until it ends or fails with `err`.
+  ghost predicate Listed(context: Observed, fs: FileSystem, path: Path, entries: seq<Entry>, err: int)
   {
-    "\n"
-  }
-
-  function ParentAttributesError(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    ParentAttributesErrorPart1() + path + ParentAttributesErrorPart2() + Utf8.Encode(reason) + ParentAttributesErrorPart3()
-  }
-  function ParentCreateErrorPart1(): BW.Bytes
-  {
-    "cp: cannot make directory "
-  }
-
-  function ParentCreateErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function ParentCreateErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function ParentCreateError(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    ParentCreateErrorPart1() + path + ParentCreateErrorPart2() + Utf8.Encode(reason) + ParentCreateErrorPart3()
-  }
-  function ParentNotDirectory(path: BW.Bytes): BW.Bytes { "cp: " + path + " exists but is not a directory\n" }
-  function ParentSetModeErrorPart1(): BW.Bytes
-  {
-    "cp: setting permissions for "
-  }
-
-  function ParentSetModeErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function ParentSetModeErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function ParentSetModeError(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    ParentSetModeErrorPart1() + path + ParentSetModeErrorPart2() + Utf8.Encode(reason) + ParentSetModeErrorPart3()
-  }
-  function ParentTimeErrorPart1(): BW.Bytes
-  {
-    "cp: failed to preserve times for "
-  }
-
-  function ParentTimeErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function ParentTimeErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function ParentTimeError(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    ParentTimeErrorPart1() + path + ParentTimeErrorPart2() + Utf8.Encode(reason) + ParentTimeErrorPart3()
-  }
-  function ParentModeErrorPart1(): BW.Bytes
-  {
-    "cp: failed to preserve permissions for "
-  }
-
-  function ParentModeErrorPart2(): BW.Bytes
-  {
-    ": "
-  }
-
-  function ParentModeErrorPart3(): BW.Bytes
-  {
-    "\n"
-  }
-
-  function ParentModeError(path: BW.Bytes, reason: string): BW.Bytes
-  {
-    ParentModeErrorPart1() + path + ParentModeErrorPart2() + Utf8.Encode(reason) + ParentModeErrorPart3()
-  }
-  function ParentsRequireDirectory(): BW.Bytes { "cp: with --parents, the destination must be a directory\n" + Hint() }
-  function ParentCreationMode(raw: S.CpCmdRaw, sourceMode: bv32): bv32 {
-    (if raw.policy.creation.defaultMode then 511 as bv32 else sourceMode & (4095 as bv32)) &
-    (if raw.policy.preserveMode then ((4095 as bv32) ^ (18 as bv32)) else 4095 as bv32)
-  }
-
-  opaque ghost predicate {:isolate_assertions} ParentStepFields(raw: S.CpCmdRaw, source: string, target: string,
-                                                                before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                                                provider: FilesystemProvider, out: BW.Bytes, err: BW.Bytes, ok: bool, records: seq<ParentInfo>,
-                                                                observed: ParentStepObservation) {
-    var dm,sm := observed.destination,observed.source;
-    var need := !dm.ok || raw.policy.preserveMode || raw.policy.preserveTimes;
-    MetadataFields(before,provider,target,true,dm) &&
-    (if !need then after == before && records == [] && out == [] &&
-                   err == (if dm.value.isDir then [] else ParentNotDirectory(Q(target))) && ok == dm.value.isDir
-     else MetadataFields(before,provider,source,true,sm) &&
-          (if !sm.ok || !sm.value.isDir then after == before && records == [] && out == [] && !ok &&
-                                             err == ParentAttributesError(Q(source),E(if sm.ok then 20 else sm.err))
-           else C.GetFileModeSpec(before,provider.failures,source,true,observed.sourceModeOK,observed.sourceMode,observed.sourceModeErr) &&
-                (if !observed.sourceModeOK then after == before && records == [] && out == [] && !ok &&
-                                                err == ParentAttributesError(Q(source),E(observed.sourceModeErr))
-                 else if dm.ok then after == before && out == [] &&
-                                    records == [ParentInfo(source,target,sm,observed.sourceMode,false)] &&
-                                    err == (if dm.value.isDir then [] else ParentNotDirectory(Q(target))) && ok == dm.value.isDir
-                 else C.CreateDirectorySpec(before,now,provider.filesystem,mask,observed.created,target,ParentCreationMode(raw,observed.sourceMode),observed.createOK,observed.createErr) &&
-                      (if !observed.createOK then after == observed.created && records == [ParentInfo(source,target,sm,observed.sourceMode,false)] && out == [] &&
-                                                  err == ParentCreateError(Q(target),E(observed.createErr)) && !ok
-                       else out == (if raw.policy.verbose then ParentVerbose(source,target) else []) &&
-                            MetadataFields(observed.created,provider,target,false,observed.createdMetadata) &&
-                            (if !observed.createdMetadata.ok then after == observed.created && records == [ParentInfo(source,target,sm,observed.sourceMode,false)] &&
-                                                                  err == ParentAttributesError(Q(target),E(observed.createdMetadata.err)) && !ok
-                             else C.GetFileModeSpec(observed.created,provider.failures,target,false,observed.createdModeOK,observed.createdMode,observed.createdModeErr) &&
-                                  (if !observed.createdModeOK then after == observed.created && records == [ParentInfo(source,target,sm,observed.sourceMode,false)] &&
-                                                                   err == ParentAttributesError(Q(target),E(observed.createdModeErr)) && !ok
-                                   else var restore := !raw.policy.preserveMode && (observed.createdMode & (448 as bv32)) != (448 as bv32);
-                                        records == [ParentInfo(source,target,sm,if raw.policy.preserveMode then observed.sourceMode else observed.createdMode,restore)] &&
-                                        (if (observed.createdMode | (448 as bv32)) != observed.createdMode then
-                                           C.SetFileModeSpec(observed.created,now,provider.failures,after,target,false,observed.createdMode | (448 as bv32),observed.changeOK,observed.changeErr)
-                                         else after == observed.created && observed.changeOK && observed.changeErr == 0) &&
-                                        ok == observed.changeOK && err == (if ok then [] else ParentSetModeError(Q(target),E(observed.changeErr)))))))))
-  }
-
-  opaque ghost predicate ParentStep(raw: S.CpCmdRaw, source: string, target: string,
-                                    before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                    provider: FilesystemProvider, out: BW.Bytes, err: BW.Bytes, ok: bool, records: seq<ParentInfo>) {
-    exists observed: ParentStepObservation :: ParentStepFields(raw,source,target,before,after,now,mask,provider,out,err,ok,records,observed)
-  }
-
-  opaque ghost predicate ParentPreparationFields(raw: S.CpCmdRaw, source: string, directory: string, target: string,
-                                                 before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                                 provider: FilesystemProvider, reported: (BW.Bytes,BW.Bytes,bool,seq<ParentInfo>),
-                                                 observed: (string,string,Metadata,seq<BW.FileSystem>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<seq<ParentInfo>>,seq<string>,seq<nat>)) {
-    var out,err,ok,records := reported.0,reported.1,reported.2,reported.3;
-    var trimmed,parent,dm,states,outputs,errors,results,groups,targets := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6,observed.7,observed.8;
-    var offsets := observed.9;
-    if !raw.policy.creation.parents then after == before && out == [] && err == [] && ok && records == []
-    else TrimmedPath(source,trimmed) && ParentOffsets(trimmed,offsets) &&
-         (if |offsets| == 0 then after == before && out == [] && err == [] && ok && records == []
-          else Paths.DirnameRelation(target,parent) && MetadataFields(before,provider,parent,true,dm) &&
-               (if dm.ok then after == before && out == [] && records == [] &&
-                              err == (if dm.value.isDir then [] else ParentNotDirectory(Q(parent))) && ok == dm.value.isDir
-                else var count := |results|;
-                     count <= |offsets| && |states| == count+1 && |outputs| == count && |errors| == count && |groups| == count && |targets| == count &&
-                     states[0] == before && states[count] == after &&
-                     (forall i | 0 <= i < count ::
-                        ParentsTargetFields(directory,trimmed[..offsets[i]],targets[i]) &&
-                        ParentStep(raw,trimmed[..offsets[i]],targets[i],states[i],states[i+1],now,mask,provider,outputs[i],errors[i],results[i],groups[i])) &&
-                     (forall i | 0 <= i < count-1 :: results[i]) &&
-                     (count == |offsets| || (count > 0 && !results[count-1])) &&
-                     ok == (count == |offsets| && (forall i | 0 <= i < count :: results[i])) &&
-                     records == ParentGroups(groups) && Concatenation(outputs,out) && Concatenation(errors,err)))
-  }
-
-  opaque ghost predicate ParentPreparation(raw: S.CpCmdRaw, source: string, directory: string, target: string,
-                                           before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                           provider: FilesystemProvider, out: BW.Bytes, err: BW.Bytes, ok: bool, records: seq<ParentInfo>) {
-    exists observed: (string,string,Metadata,seq<BW.FileSystem>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<seq<ParentInfo>>,seq<string>,seq<nat>) ::
-      ParentPreparationFields(raw,source,directory,target,before,after,now,mask,provider,(out,err,ok,records),observed)
-  }
-
-  opaque ghost predicate ParentRestoreOneFields(raw: S.CpCmdRaw, parent: ParentInfo, before: BW.FileSystem, after: BW.FileSystem,
-                                                now: int, provider: FilesystemProvider, err: BW.Bytes, ok: bool,
-                                                observed: (BW.FileSystem,bool,int,bool,int)) {
-    var middle,timeOK,timeErr,modeOK,modeErr := observed.0,observed.1,observed.2,observed.3,observed.4;
-    (if raw.policy.preserveTimes then
-       C.SetFileTimesSpec(before,now,provider.filesystem,middle,parent.target,true,parent.metadata.value.atimeSec,parent.metadata.value.atimeNsec,
-                          parent.metadata.value.mtimeSec,parent.metadata.value.mtimeNsec,timeOK,timeErr)
-     else middle == before && timeOK && timeErr == 0) &&
-    (if !timeOK then after == middle && !ok && err == ParentTimeError(Q(parent.target),E(timeErr))
-     else (if raw.policy.preserveMode || parent.restore then C.SetFileModeSpec(middle,now,provider.failures,after,parent.target,true,parent.mode,modeOK,modeErr)
-           else after == middle && modeOK && modeErr == 0) &&
-          ok == modeOK && err == (if ok then [] else if raw.policy.preserveMode then ModeError(Q(parent.target),E(modeErr)) else ParentModeError(Q(parent.target),E(modeErr))))
-  }
-
-  opaque ghost predicate ParentRestoreOne(raw: S.CpCmdRaw, parent: ParentInfo, before: BW.FileSystem, after: BW.FileSystem,
-                                          now: int, provider: FilesystemProvider, err: BW.Bytes, ok: bool) {
-    exists observed: (BW.FileSystem,bool,int,bool,int) :: ParentRestoreOneFields(raw,parent,before,after,now,provider,err,ok,observed)
-  }
-
-  opaque ghost predicate ParentRestorationFields(raw: S.CpCmdRaw, records: seq<ParentInfo>, before: BW.FileSystem, after: BW.FileSystem,
-                                                 now: int, provider: FilesystemProvider, err: BW.Bytes, ok: bool,
-                                                 observed: (seq<BW.FileSystem>,seq<BW.Bytes>,seq<bool>)) {
-    var states,errors,results := observed.0,observed.1,observed.2;
-    var count := |results|;
-    count <= |records| && |states| == count+1 && |errors| == count && states[0] == before && states[count] == after &&
-    (forall i | 0 <= i < count :: ParentRestoreOne(raw,records[|records|-1-i],states[i],states[i+1],now,provider,errors[i],results[i])) &&
-    (forall i | 0 <= i < count-1 :: results[i]) &&
-    (count == |records| || (count > 0 && !results[count-1])) &&
-    ok == (count == |records| && (forall i | 0 <= i < count :: results[i])) && Concatenation(errors,err)
-  }
-
-  opaque ghost predicate ParentRestoration(raw: S.CpCmdRaw, records: seq<ParentInfo>, before: BW.FileSystem, after: BW.FileSystem,
-                                           now: int, provider: FilesystemProvider, err: BW.Bytes, ok: bool) {
-    exists observed: (seq<BW.FileSystem>,seq<BW.Bytes>,seq<bool>) :: ParentRestorationFields(raw,records,before,after,now,provider,err,ok,observed)
-  }
-
-  datatype SourceTree =
-    MissingSource(path: string, metadata: Metadata) |
-    ModeFailureSource(path: string, metadata: Metadata, modeErr: int) |
-    LinkFailureSource(path: string, metadata: Metadata, mode: bv32, linkError: BW.IOError) |
-    OmittedSource(path: string, metadata: Metadata) |
-    CyclicSource(path: string, metadata: Metadata) |
-    FileSource(path: string, metadata: Metadata, mode: bv32, linkTarget: string) |
-    DirectorySource(path: string, metadata: Metadata, mode: bv32,
-                    children: seq<SourceTree>, scanErr: int)
-
-  function TreeHeight(tree: SourceTree): (height: nat)
-    ensures tree.DirectorySource? ==> height == 1+ForestHeight(tree.children)
-    ensures !tree.DirectorySource? ==> height == 0
-    decreases tree
-  {
-    if tree.DirectorySource? then 1 + ForestHeight(tree.children) else 0
-  }
-
-  function ForestHeight(trees: seq<SourceTree>): (height: nat)
-    ensures forall i | 0 <= i < |trees| :: TreeHeight(trees[i]) <= height
-    decreases trees
-  {
-    if |trees| == 0 then 0
-    else if TreeHeight(trees[0]) > ForestHeight(trees[1..]) then TreeHeight(trees[0]) else ForestHeight(trees[1..])
-  }
-
-  ghost predicate OriginalChildIndex(trees: seq<SourceTree>, path: string, index: int) {
-    if index == -1 then forall i | 0 <= i < |trees| :: trees[i].path != path
-    else 0 <= index < |trees| && trees[index].path == path && (forall i | 0 <= i < index :: trees[i].path != path)
-  }
-
-  datatype LiveChildObservation = LiveChildObservation(index: int, metadata: Metadata, mode: bv32, linkTarget: string,
-                                                       modeOK: bool, modeErr: int, linkResult: BW.IOResult<string>)
-
-  opaque ghost predicate LiveChildFields(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider,
-                                         original: seq<SourceTree>, path: string, value: SourceTree, stopped: bool, observed: LiveChildObservation) {
-    OriginalChildIndex(original,path,observed.index) && MetadataFields(fs,provider,path,raw.policy.dereference,observed.metadata) &&
-    (if !observed.metadata.ok then !stopped && value == MissingSource(path,observed.metadata)
-     else C.GetFileModeSpec(fs,provider.failures,path,raw.policy.dereference,observed.modeOK,observed.mode,observed.modeErr) &&
-          (if !observed.modeOK then !stopped && value == ModeFailureSource(path,observed.metadata,observed.modeErr)
-           else if observed.metadata.value.isDir then
-             stopped == (observed.index < 0 || !original[observed.index].DirectorySource? || Identity(original[observed.index].metadata) != Identity(observed.metadata)) &&
-             (if stopped then value == UncopiedSource(path)
-              else value == DirectorySource(path,observed.metadata,observed.mode,original[observed.index].children,original[observed.index].scanErr))
-           else !stopped &&
-                (if observed.metadata.value.isSymlink && !raw.policy.hard && !raw.policy.symbolic then
-                   C.ReadLinkSpec(fs,provider.failures,path,observed.linkResult) &&
-                   (if observed.linkResult.Ok? then observed.linkTarget == observed.linkResult.v &&
-                                                    value == FileSource(path,observed.metadata,observed.mode,observed.linkTarget)
-                    else value == LinkFailureSource(path,observed.metadata,observed.mode,observed.linkResult.e))
-                 else observed.linkTarget == path && value == FileSource(path,observed.metadata,observed.mode,path)))) &&
-    (stopped || TreeHeight(value) <= ForestHeight(original))
-  }
-
-  opaque ghost predicate LiveChild(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider,
-                                   original: seq<SourceTree>, path: string, value: SourceTree, stopped: bool) {
-    exists observed: LiveChildObservation :: LiveChildFields(raw,fs,provider,original,path,value,stopped,observed)
-  }
-
-  opaque ghost predicate LiveSelectionFields(raw: S.CpCmdRaw, tree: SourceTree, enabled: bool,
-                                             fs: BW.FileSystem, provider: FilesystemProvider,
-                                             selected: seq<SourceTree>, stopped: bool, scanErr: int,
-                                             observed: (seq<DirectoryName>,seq<SourceTree>,seq<bool>))
-    requires tree.DirectorySource?
-    ensures LiveSelectionFields(raw,tree,enabled,fs,provider,selected,stopped,scanErr,observed) ==> ForestHeight(selected) < TreeHeight(tree)
-  {
-    var entries,processed,flags := observed.0,observed.1,observed.2;
-    ForestHeight(selected) < TreeHeight(tree) &&
-    (if !enabled then selected == tree.children && !stopped && scanErr == tree.scanErr
-     else OrderedEnumeration(fs,provider,tree.path,entries,scanErr) &&
-          |processed| == |selected| + (if stopped then 1 else 0) && |flags| == |processed| && |processed| <= |entries| &&
-          selected == processed[..|selected|] &&
-          (forall i | 0 <= i < |processed| :: NameConcat(tree.path,entries[i].name,processed[i].path) &&
-                                              LiveChild(raw,fs,provider,tree.children,processed[i].path,processed[i],flags[i])) &&
-          (forall i | 0 <= i < |selected| :: !flags[i]) &&
-          (if stopped then flags[|selected|] else |processed| == |entries|))
-  }
-
-  opaque ghost predicate LiveSelection(raw: S.CpCmdRaw, tree: SourceTree, enabled: bool,
-                                       fs: BW.FileSystem, provider: FilesystemProvider,
-                                       selected: seq<SourceTree>, stopped: bool, scanErr: int)
-    requires tree.DirectorySource?
-    ensures LiveSelection(raw,tree,enabled,fs,provider,selected,stopped,scanErr) ==> ForestHeight(selected) < TreeHeight(tree)
-  {
-    exists observed: (seq<DirectoryName>,seq<SourceTree>,seq<bool>) :: LiveSelectionFields(raw,tree,enabled,fs,provider,selected,stopped,scanErr,observed)
-  }
-
-  ghost function Identities(fs: BW.FileSystem): set<(int,int)> {
-    set id | id in fs.inodes :: (fs.inodes[id].hostKey.device, fs.inodes[id].hostKey.inode)
-  }
-
-  datatype DirectoryName = DirectoryName(name: string, inode: int)
-
-  ghost predicate SortedEntries(entries: seq<DirectoryName>) {
-    forall i,j | 0 <= i < j < |entries| :: entries[i].inode <= entries[j].inode
-  }
-
-  opaque ghost predicate EnumerationWithOpen(fs: BW.FileSystem, provider: FilesystemProvider, path: string, entries: seq<DirectoryName>, err: int, wasOpened: bool) {
-    exists initial: map<int,BW.DirHandleState>, openedHandles: map<int,BW.DirHandleState>,
-      handle: int, openErr: int ::
-      var openOK := wasOpened;
-      C.OpenDirSpec(fs, initial, provider.failures, openedHandles, path, false, openOK, handle, openErr) &&
-      (if !openOK then entries == [] && err == openErr
-       else exists states: seq<map<int,BW.DirHandleState>>, kinds: seq<BW.DirectoryEntryKind>,
-              readErr: int, closed: map<int,BW.DirHandleState>, closeOK: bool, closeErr: int ::
-              |states| == |entries| + 1 && |kinds| == |entries| && states[0] == openedHandles &&
-              (forall i | 0 <= i < |entries| ::
-                 C.ReadDirSpec(fs, states[i], provider.failures, states[i+1], handle, true, entries[i].name, kinds[i], 0) &&
-                 C.ReadDirInodeFields(fs,states[i],handle,entries[i].name,true,entries[i].inode)) &&
-              C.ReadDirSpec(fs, states[|entries|], provider.failures, states[|entries|], handle, false, "", BW.UnknownDirentKind, readErr) &&
-              C.CloseDirSpec(states[|entries|], provider.failures, closed, handle, closeOK, closeErr) &&
-              err == (if readErr != 0 then readErr else closeErr))
-  }
-
-  opaque ghost predicate Enumeration(fs: BW.FileSystem, provider: FilesystemProvider, path: string, entries: seq<DirectoryName>, err: int) {
-    exists wasOpened: bool :: EnumerationWithOpen(fs,provider,path,entries,err,wasOpened)
-  }
-
-  opaque ghost predicate OrderedEnumeration(fs: BW.FileSystem, provider: FilesystemProvider, path: string, entries: seq<DirectoryName>, err: int) {
-    exists nativeOrder: seq<DirectoryName> :: Enumeration(fs,provider,path,nativeOrder,err) &&
-                                              (if err == 0 then multiset(entries) == multiset(nativeOrder) && SortedEntries(entries)
-                                               else entries == [])
-  }
-
-  opaque ghost predicate SourceTreeFields(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider,
-                                          ancestors: set<(int,int)>, parentDevice: int, tree: SourceTree)
-    decreases tree
-  {
-    MetadataFields(fs, provider, tree.path, raw.policy.dereference, tree.metadata) &&
-    match tree
-    case MissingSource(_, sm) => !sm.ok
-    case ModeFailureSource(path, sm, err) => sm.ok &&
-                                             !(sm.value.isDir && (!raw.policy.recursive || Identity(sm) in ancestors)) &&
-                                             C.GetFileModeSpec(fs, provider.failures, path, raw.policy.dereference, false, 0 as bv32, err)
-    case LinkFailureSource(path, sm, mode, err) => sm.ok && !sm.value.isDir &&
-                                                   sm.value.isSymlink && !raw.policy.hard && !raw.policy.symbolic &&
-                                                   C.GetFileModeSpec(fs, provider.failures, path, raw.policy.dereference, true, mode, 0) &&
-                                                   C.ReadLinkSpec(fs, provider.failures, path, Results.Err(err))
-    case OmittedSource(_, sm) => sm.ok && sm.value.isDir && !raw.policy.recursive
-    case CyclicSource(_, sm) => sm.ok && sm.value.isDir && raw.policy.recursive && Identity(sm) in ancestors
-    case FileSource(path, sm, mode, linkTarget) => sm.ok && !sm.value.isDir &&
-                                                   C.GetFileModeSpec(fs,provider.failures, path, raw.policy.dereference, true, mode, 0) &&
-                                                   (if sm.value.isSymlink && !raw.policy.hard && !raw.policy.symbolic then C.ReadLinkSpec(fs,provider.failures,path,Results.Ok(linkTarget))
-                                                    else linkTarget == path)
-    case DirectorySource(path, sm, mode, children, scanErr) =>
-      sm.ok && sm.value.isDir && raw.policy.recursive && Identity(sm) !in ancestors &&
-      C.GetFileModeSpec(fs,provider.failures, path, raw.policy.dereference, true, mode, 0) &&
-      (if raw.policy.oneFileSystem && |ancestors| != 0 && sm.value.device != parentDevice then children == [] && scanErr == 0
-       else exists entries: seq<DirectoryName> :: |entries| == |children| && OrderedEnumeration(fs,provider, path, entries, scanErr) &&
-                                                  forall i | 0 <= i < |children| :: NameConcat(path,entries[i].name,children[i].path) &&
-                                                                                    SourceTreeFields(S.ChildCommand(raw), fs, provider, ancestors + {Identity(sm)}, sm.value.device, children[i]))
-  }
-
-  opaque ghost predicate SameEntryFields(fs: BW.FileSystem, provider: FilesystemProvider,
-                                         source: string, target: string, result: bool) {
-    if source == target then result
-    else exists sourceParent: string, targetParent: string, sourceBase: string, targetBase: string,
-           sm: Metadata, tm: Metadata ::
-           Paths.DirnameRelation(source,sourceParent) && Paths.DirnameRelation(target,targetParent) &&
-           Paths.BasenameRelation(source,sourceBase) && Paths.BasenameRelation(target,targetBase) &&
-           MetadataFields(fs,provider,sourceParent,false,sm) && MetadataFields(fs,provider,targetParent,false,tm) &&
-           result == (sm.ok && tm.ok && Identity(sm) == Identity(tm) && sourceBase == targetBase)
-  }
-
-  function PreserveEligible(raw: S.CpCmdRaw, tree: SourceTree): bool
-    requires tree.FileSource?
-  {
-    raw.policy.creation.preserveLinks && !raw.policy.hard &&
-    (tree.metadata.value.linkCount > 1 || raw.policy.dereference)
-  }
-
-  function LinkCommand(raw: S.CpCmdRaw): S.CpCmdRaw {
-    raw.(policy := raw.policy.(hard := true,symbolic := false,force := false))
-  }
-
-  opaque ghost predicate FileEffect(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                    before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                    credentials: BW.ProcessCredentials, provider: FilesystemProvider, streams: StreamProvider,
-                                    out: BW.Bytes, err: BW.Bytes, ok: bool, linkState: (LinkMap,LinkMap),record: CopyReceipt)
-    requires tree.FileSource?
-  {
-    exists receipt: CopyReceipt ::
-      if PreserveEligible(raw,tree) && Identity(tree.metadata) in linkState.0 then
-        BackupLeaf(LinkCommand(raw),tree.path,target,tree.metadata,tm,(tree.mode,linkState.0[Identity(tree.metadata)]),before,after,props,now,credentials,provider,streams,(out,err,ok,receipt)) &&
-        linkState.1 == linkState.0 && record == CopyReceipt(NoDestinationRecord,receipt.retained,false)
+    exists first: map<int, DirHandleState>, succeeded: bool, handle: int, openError: int ::
+      C.OpenDirSpec(fs, context.handles, context.failures, first, path, false, succeeded, handle, openError) &&
+      if !succeeded then entries == [] && err == openError && err != 0
       else
-        BackupLeaf(raw,tree.path,target,tree.metadata,tm,(tree.mode,tree.linkTarget),before,after,props,now,credentials,provider,streams,(out,err,ok,receipt)) &&
-        linkState.1 == (if PreserveEligible(raw,tree) && receipt.retained then linkState.0[Identity(tree.metadata) := target] else linkState.0) && record == receipt
+        exists states: seq<map<int, DirHandleState>> ::
+          |states| == |entries| + 1 && states[0] == first &&
+          (forall k | 0 <= k < |entries| :: Gave(context, fs, handle, states[k], entries[k], states[k + 1])) &&
+          exists last: map<int, DirHandleState>, kind: DirectoryEntryKind, closed: bool, closeError: int ::
+            C.ReadDirSpec(fs, states[|entries|], context.failures, last, handle, false, "", kind, err) &&
+            C.CloseDirSpec(last, context.failures, context.handles, handle, closed, closeError)
   }
 
-  datatype FileTreeObservation = FileTreeObservation(metadata: Metadata, allowed: bool, returnNow: bool)
-
-  ghost predicate FileTreeFields(raw: S.CpCmdRaw, tree: SourceTree, target: string,
-                                 before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                 credentials: BW.ProcessCredentials, provider: FilesystemProvider, streams: StreamProvider,
-                                 out: BW.Bytes, err: BW.Bytes, ok: bool, linkState: (LinkMap,LinkMap,bool), record: CopyReceipt,
-                                 observed: FileTreeObservation)
-    requires tree.FileSource?
+  // GNU takes the entries of a directory in the order of their inode numbers.
+  ghost predicate InodeOrder(listed: seq<Entry>, ordered: seq<Entry>)
   {
-    var tm, allowed, returnNow := observed.metadata, observed.allowed, observed.returnNow;
-    MetadataFields(before,provider,target,!raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !tree.metadata.value.isSymlink && BackupMode(raw) == "off",tm) &&
-    (if tm.ok && !raw.policy.skip && raw.policy.update != "none" && raw.policy.update != "none-fail" then
-       SameFileEligibility(raw,tree.path,target,tree.metadata,tm,before,provider,allowed,returnNow)
-     else allowed && !returnNow) &&
-    (if !allowed then record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == SameFile(Q(tree.path),Q(target)) && !ok
-     else if Skip(raw,tree.metadata,tm) then record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == (if raw.policy.update == "older" && Identity(tree.metadata) !in linkState.0 then linkState.0[Identity(tree.metadata) := target] else linkState.0) && after == before && out == [] && err == (if raw.policy.update == "none-fail" then NotReplaced(Q(target)) else []) && ok == (raw.policy.update != "none-fail")
-     else if returnNow then record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == [] && ok
-     else if tm.ok && tm.value.isDir && BackupMode(raw) == "off" then
-       record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == NonDirectory(Q(tree.path),Q(target)) && !ok
-     else FileEffect(raw,tree,target,tm,before,after,props,now,credentials,provider,streams,out,err,ok,(linkState.0,linkState.1),record))
+    multiset(ordered) == multiset(listed) &&
+    forall i, j | 0 <= i < j < |ordered| :: ordered[i].inode <= ordered[j].inode
   }
 
-  opaque ghost predicate CopyTree(raw: S.CpCmdRaw, tree: SourceTree, target: string,
-                                  before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                  credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                  streams: StreamProvider, out: BW.Bytes, err: BW.Bytes, ok: bool,linkState: (LinkMap,LinkMap,bool),record: CopyReceipt)
-    decreases TreeHeight(tree), 4
+  // ----- What cp remembers -----
+
+  datatype Remembered = Remembered(path: Path, key: HostInodeKey)
+
+  datatype Memory = Memory(
+    copies: map<HostInodeKey, Path>,   // where the file of an identity was copied
+    made: seq<Remembered>,             // the destinations of the operands
+    sources: seq<Remembered>)          // the operands that were looked at
+
+  // cp names an entry of the target directory relative to the open directory, so that a symbolic link that
+  // names this directory is followed when cp asks for the directory of such an entry.
+  predicate HeldEntry(settings: Settings, path: Path)
   {
-    match tree
-    case MissingSource(path, sm) => record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == CannotStat(Q(path),E(sm.err)) && !ok
-    case ModeFailureSource(path, _, modeErr) => record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == CannotStat(Q(path),E(modeErr)) && !ok
-    case LinkFailureSource(path, _, _, failure) => record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == ReadSymlinkError(Q(path),E(C.IOErrorErrno(failure))) && !ok
-    case OmittedSource(path, _) => record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == Omitting(Q(path)) && !ok
-    case CyclicSource(path, _) => record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == Cycle(Q(path)) && !ok
-    case FileSource(source, sm, mode, linkTarget) =>
-      exists observed: FileTreeObservation ::
-        FileTreeFields(raw,tree,target,before,after,props,now,credentials,provider,streams,
-                       out,err,ok,linkState,record,observed)
-    case DirectorySource(source,sm,mode,children,scanErr) =>
-      exists tm: Metadata :: MetadataFields(before,provider,target,raw.policy.keepDirectorySymlink,tm) &&
-                             (if tm.ok && Identity(sm) == Identity(tm) then record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == SameFile(Q(source),Q(target)) && !ok
-                              else if tm.ok && !tm.value.isDir && BackupMode(raw) == "off" then record == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == before && out == [] && err == DirectoryOverFile(Q(source),Q(target)) && !ok
-                              else exists receipt: CopyReceipt ::
-                                     BackupDirectory(raw,tree,target,tm,before,after,props,now,credentials,mask,provider,streams,(out,err,ok,receipt),linkState) && record == receipt)
+    settings.held.Some? && path == Concat(settings.held.value, BaseName(path))
   }
 
-  datatype DirectoryReadyObservation = DirectoryReadyObservation(created: BW.FileSystem, createOK: bool, createErr: int,
-                                                                 metadata: Metadata, modeOK: bool, mode: bv32, modeErr: int, changeOK: bool, changeErr: int)
-
-  opaque ghost predicate {:isolate_assertions} DirectoryReadyFields(raw: S.CpCmdRaw, target: string, tm: Metadata, sourceMode: bv32,
-                                                                    before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                                                    provider: FilesystemProvider, ok: bool, err: BW.Bytes, observed: DirectoryReadyObservation) {
-    if tm.ok && tm.value.isDir then after == before && ok && err == []
-    else C.CreateDirectorySpec(before,now,provider.filesystem,mask,observed.created,target,DirectoryCreationMode(raw,sourceMode),observed.createOK,observed.createErr) &&
-         (if !observed.createOK then after == observed.created && !ok && err == CreateDirectoryError(Q(target),E(observed.createErr))
-          else MetadataFields(observed.created,provider,target,false,observed.metadata) &&
-               (if !observed.metadata.ok then after == observed.created && !ok && err == CannotStat(Q(target),E(observed.metadata.err))
-                else C.GetFileModeSpec(observed.created,provider.failures,target,false,observed.modeOK,observed.mode,observed.modeErr) &&
-                     (if !observed.modeOK then after == observed.created && !ok && err == CannotStat(Q(target),E(observed.modeErr))
-                      else (if (observed.mode & (448 as bv32)) != (448 as bv32) then
-                              C.SetFileModeSpec(observed.created,now,provider.failures,after,target,false,observed.mode | (448 as bv32),observed.changeOK,observed.changeErr)
-                            else after == observed.created && observed.changeOK && observed.changeErr == 0) &&
-                           ok == observed.changeOK && err == (if ok then [] else ParentSetModeError(Q(target),E(observed.changeErr))))))
-  }
-
-  opaque ghost predicate DirectoryReady(raw: S.CpCmdRaw, target: string, tm: Metadata, sourceMode: bv32,
-                                        before: BW.FileSystem, after: BW.FileSystem, now: int, mask: bv32,
-                                        provider: FilesystemProvider, ok: bool, err: BW.Bytes, createdMode: bv32) {
-    exists observed: DirectoryReadyObservation :: observed.mode == createdMode &&
-                                                  DirectoryReadyFields(raw,target,tm,sourceMode,before,after,now,mask,provider,ok,err,observed)
-  }
-
-  datatype DirectoryBackupObservation = DirectoryBackupObservation(prepared: BW.FileSystem, preparation: BackupPreparationResult,
-                                                                   readyMetadata: Metadata, copied: BW.FileSystem, copyOut: BW.Bytes, copyErr: BW.Bytes, copyOK: bool, receipt: CopyReceipt,
-                                                                   restoreOut: BW.Bytes, restoreErr: BW.Bytes, sourceBase: string, removeOK: bool, removeErr: int)
-
-  opaque ghost predicate BackupDirectoryFields(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                               before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                               credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                               streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), linkState: (LinkMap,LinkMap,bool), observed: DirectoryBackupObservation)
-    requires tree.DirectorySource?
-    decreases TreeHeight(tree),2
+  // Two names are the same directory entry: the same last name in the same directory (gnulib same_name).
+  ghost predicate SameName(
+    context: Observed, fs: FileSystem, a: Path, aHeld: bool, b: Path, bHeld: bool, same: bool)
   {
-    var out,err,ok,receipt := reported.0,reported.1,reported.2,reported.3;
-    if BackupMode(raw) == "off" || !tm.ok || tm.value.isDir then
-      DirectoryEffect(raw,tree,target,tm,before,after,props,now,credentials,mask,provider,streams,reported,linkState)
+    if BaseName(a) != BaseName(b) then !same
     else
-      Paths.BasenameRelation(tree.path,observed.sourceBase) &&
-      (if observed.sourceBase == "." || observed.sourceBase == ".." then
-         (if PreUnlink(raw,tree.metadata,tm) then
-            C.UnlinkPathSpec(before,now,provider.filesystem,observed.prepared,target,observed.removeOK,observed.removeErr)
-          else observed.prepared == before && observed.removeOK && observed.removeErr == 0) &&
-         (if !observed.removeOK && observed.removeErr != 2 then
-            after == observed.prepared && out == [] && err == CannotRemove(Q(target),E(observed.removeErr)) && !ok &&
-            receipt == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0
-          else MetadataFields(observed.prepared,provider,target,raw.policy.keepDirectorySymlink,observed.readyMetadata) &&
-               DirectoryEffect(raw,tree,target,observed.readyMetadata,observed.prepared,after,props,now,credentials,mask,provider,streams,
-                               (observed.copyOut,err,ok,receipt),linkState) &&
-               out == (if raw.policy.verbose && PreUnlink(raw,tree.metadata,tm) then Removed(Q(target)) else []) + observed.copyOut)
-       else
-         BackupPreparation(raw,tree.path,target,tree.metadata,before,observed.prepared,now,provider,observed.preparation) &&
-         (if observed.preparation.BackupRejected? then after == observed.prepared && out == [] && err == observed.preparation.error && !ok &&
-                                                       receipt == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0
-          else MetadataFields(observed.prepared,provider,target,raw.policy.keepDirectorySymlink,observed.readyMetadata) &&
-               DirectoryEffect(raw,tree,target,observed.readyMetadata,observed.prepared,observed.copied,props,now,credentials,mask,provider,streams,
-                               (observed.copyOut,observed.copyErr,observed.copyOK,observed.receipt),linkState) && receipt == observed.receipt &&
-               BackupRestoration(raw,observed.preparation.path,target,!observed.copyOK && !receipt.retained && observed.preparation.renamed,
-                                 observed.copied,after,now,provider,observed.restoreOut,observed.restoreErr) &&
-               out == observed.copyOut+observed.restoreOut && err == observed.copyErr+observed.restoreErr && ok == observed.copyOK))
+      exists first: Lookup, second: Lookup ::
+        Looked(context, fs, DirName(a), aHeld, first) && Looked(context, fs, DirName(b), bHeld, second) &&
+        same == (first.Found? && second.Found? && first.status.hostKey == second.status.hostKey)
   }
 
-  opaque ghost predicate BackupDirectory(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                         before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                         credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                         streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), linkState: (LinkMap,LinkMap,bool))
-    requires tree.DirectorySource?
-    decreases TreeHeight(tree),3
+  // Whether `entries` hold the file `key` under the same name as `path`.
+  ghost predicate Seen(
+    context: Observed, fs: FileSystem, entries: seq<Remembered>, path: Path, key: HostInodeKey, seen: bool)
   {
-    exists observed: DirectoryBackupObservation :: BackupDirectoryFields(raw,tree,target,tm,before,after,props,now,credentials,mask,provider,streams,reported,linkState,observed)
-  }
-
-  opaque ghost predicate DirectoryOutcome(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                          before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                          credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                          streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), observed: (BW.FileSystem,bool,BW.Bytes,BW.FileSystem,BW.Bytes,BW.Bytes,bool,BW.Bytes,bool,bv32,seq<SourceTree>,bool,int,bool),linkState: (LinkMap,LinkMap,bool))
-    requires tree.DirectorySource?
-    decreases TreeHeight(tree), 0
-  {
-    var out,err,ok,receipt := reported.0,reported.1,reported.2,reported.3;
-    var created,createOK,createErr,copied,childOut,childErr,childOK,attributeErr,attributeOK :=
-      observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6,observed.7,observed.8;
-    var createdMode := observed.9;
-    var selected,stopped,scanErr,childStopped := observed.10,observed.11,observed.12,observed.13;
-    DirectoryReady(raw,target,tm,tree.mode,before,created,now,mask,provider,createOK,createErr,createdMode) &&
-    (if !createOK then receipt == CopyReceipt(NoDestinationRecord,false,false) && linkState.1 == linkState.0 && after == created && out == [] && err == createErr && !ok
-     else
-       LiveSelection(S.ChildCommand(raw),tree,linkState.2,created,provider,selected,stopped,scanErr) &&
-       Children(S.ChildCommand(raw),selected,target,created,copied,props,now,credentials,mask,provider,streams,childOut,childErr,childOK,(linkState.0,linkState.1,linkState.2,childStopped)) &&
-       receipt.selfCopy == (stopped || childStopped) && receipt.retained && DestinationRecordFields(copied,provider,target,receipt.record) &&
-       DirectoryAttributes(raw,tree,tm,createdMode,target,copied,after,now,props,provider,attributeErr,attributeOK) &&
-       out == (if raw.policy.verbose && !tm.ok then Verbose(Q(tree.path),Q(target)) else []) + childOut &&
-       err == childErr + (if scanErr == 0 then [] else ReadDirectoryError(Q(tree.path),E(scanErr))) + attributeErr &&
-       ok == (childOK && scanErr == 0 && attributeOK && !stopped))
-  }
-
-  opaque ghost predicate DirectoryEffect(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                         before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                         credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                         streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt),linkState: (LinkMap,LinkMap,bool))
-    requires tree.DirectorySource?
-    decreases TreeHeight(tree), 1
-  {
-    exists observed: (BW.FileSystem,bool,BW.Bytes,BW.FileSystem,BW.Bytes,BW.Bytes,bool,BW.Bytes,bool,bv32,seq<SourceTree>,bool,int,bool) ::
-      DirectoryOutcome(raw,tree,target,tm,before,after,props,now,credentials,mask,provider,streams,reported,observed,linkState)
-  }
-
-  opaque ghost predicate DirectoryAttributes(raw: S.CpCmdRaw, tree: SourceTree, tm: Metadata, createdMode: bv32,
-                                             target: string, before: BW.FileSystem, after: BW.FileSystem, now: int, props: map<string,string>,
-                                             provider: FilesystemProvider, err: BW.Bytes, ok: bool)
-    requires tree.DirectorySource?
-  {
-    exists mask: bv32 :: C.GetUmaskSpec(props,mask) &&
-                         Attributes(raw.(policy := raw.policy.(preserveMode := raw.policy.preserveMode || !tm.ok)),tree.metadata,
-                                    DirectoryFinalMode(raw,tree.mode,mask,createdMode),
-                                    target,true,before,after,now,provider,err,ok)
-  }
-
-  opaque ghost predicate ChildrenFields(raw: S.CpCmdRaw, trees: seq<SourceTree>, target: string,
-                                        before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                        credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                        streams: StreamProvider, out: BW.Bytes, err: BW.Bytes, ok: bool,linkState: (LinkMap,LinkMap,bool,bool), observed: (seq<BW.FileSystem>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<string>,seq<LinkMap>,seq<CopyReceipt>))
-    decreases ForestHeight(trees), 5
-  {
-    var states,outputs,errors,results,targets,maps,records := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6;
-    var count := |results|;
-    count <= |trees| && |records| == count && |maps| == count+1 && maps[0] == linkState.0 && maps[count] == linkState.1 &&
-    |states| == count+1 && |outputs| == count && |errors| == count && |targets| == count &&
-    states[0] == before && states[count] == after &&
-    (forall i | 0 <= i < count ::
-       TargetFields(target,trees[i].path,targets[i]) &&
-       CopyTree(raw,trees[i],targets[i],states[i],states[i+1],props,now,credentials,mask,provider,streams,outputs[i],errors[i],results[i],(maps[i],maps[i+1],linkState.2),records[i])) &&
-    (forall i | 0 <= i < count-1 :: !records[i].selfCopy) &&
-    linkState.3 == (count > 0 && records[count-1].selfCopy) &&
-    (count == |trees| || linkState.3) &&
-    Concatenation(outputs,out) && Concatenation(errors,err) && ok == (forall i | 0 <= i < |results| :: results[i])
-  }
-
-  opaque ghost predicate Children(raw: S.CpCmdRaw, trees: seq<SourceTree>, target: string,
-                                  before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                  credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                  streams: StreamProvider, out: BW.Bytes, err: BW.Bytes, ok: bool,linkState: (LinkMap,LinkMap,bool,bool))
-    decreases ForestHeight(trees), 6
-  {
-    exists observed: (seq<BW.FileSystem>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<string>,seq<LinkMap>,seq<CopyReceipt>) ::
-      ChildrenFields(raw,trees,target,before,after,props,now,credentials,mask,provider,streams,out,err,ok,linkState,observed)
-  }
-
-  opaque ghost predicate SelfDestination(fs: BW.FileSystem, cwd: string, provider: FilesystemProvider, source: string, target: string, result: bool) {
-    exists sourceOK: bool, sourcePath: string, sourceErr: int, parent: string,
-      parentOK: bool, parentPath: string, parentErr: int ::
-      Paths.DirnameRelation(target,parent) &&
-      C.ResolvePathIdentitySpec(fs,cwd,provider.failures,source,sourceOK,sourcePath,sourceErr) &&
-      C.ResolvePathIdentitySpec(fs,cwd,provider.failures,parent,parentOK,parentPath,parentErr) &&
-      result == (sourceOK && parentOK && (sourcePath == "/" || C.HasPathPrefix(sourcePath,parentPath)))
-  }
-
-  opaque ghost predicate RootOutcome(raw: S.CpCmdRaw, tree: SourceTree, target: string, cwd: string,
-                                     before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                     credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                     streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt), observed: (bool,bool,BW.Bytes,bool,bool,Metadata,Metadata),linkState: (LinkMap,LinkMap)) {
-    var out,err,ok,record := reported.0,reported.1,reported.2,reported.3;
-    var candidateSelf,self,childErr,childOK,inside,beforeTarget,afterTarget :=
-      observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6;
-    (if tree.DirectorySource? && tree.scanErr == 0 then
-       SelfDestination(before,cwd,provider,tree.path,target,inside) &&
-       (if inside then MetadataFields(before,provider,target,raw.policy.keepDirectorySymlink,beforeTarget) &&
-                       candidateSelf == (!beforeTarget.ok || (if beforeTarget.value.isDir then Identity(beforeTarget) != Identity(tree.metadata) else BackupMode(raw) != "off"))
-        else !candidateSelf)
-     else !candidateSelf) &&
-    CopyTree(raw,tree,target,before,after,props,now,credentials,mask,provider,streams,out,childErr,childOK,(linkState.0,linkState.1,candidateSelf),record) &&
-    (if candidateSelf then MetadataFields(after,provider,target,true,afterTarget) && self == (record.selfCopy && afterTarget.ok && afterTarget.value.isDir)
-     else !self) &&
-    err == childErr + (if self then IntoSelf(Q(tree.path),Q(target)) else []) && ok == (childOK && !self)
-  }
-
-  opaque ghost predicate RootCopy(raw: S.CpCmdRaw, tree: SourceTree, target: string, cwd: string,
-                                  before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                  credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                  streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool,CopyReceipt),linkState: (LinkMap,LinkMap)) {
-    exists observed: (bool,bool,BW.Bytes,bool,bool,Metadata,Metadata) ::
-      RootOutcome(raw,tree,target,cwd,before,after,props,now,credentials,mask,provider,streams,reported,observed,linkState)
-  }
-
-  type SeenDestinations = seq<(string,int,int)>
-  datatype DestinationGuardResult = GuardContinue | GuardStop(error: BW.Bytes)
-  datatype DestinationGuardObservation = DestinationGuardObservation(target: Metadata, entry: Metadata, mayCopy: bool, same: bool, seen: bool, entrySeen: bool)
-
-  function FollowDestination(raw: S.CpCmdRaw, tree: SourceTree): bool {
-    if tree.DirectorySource? then raw.policy.keepDirectorySymlink
-    else !raw.policy.remove && !raw.policy.symbolic && !raw.policy.hard && !tree.metadata.value.isSymlink && BackupMode(raw) == "off"
-  }
-  function RememberDestination(seen: SeenDestinations, target: string, receipt: CopyReceipt): SeenDestinations {
-    if receipt.record.RecordedDestination? then
-      seen+[(target,receipt.record.metadata.value.device,receipt.record.metadata.value.inode)]
-    else seen
-  }
-  function RememberDirectory(tree: SourceTree, target: string, receipt: CopyReceipt, links: LinkMap): LinkMap {
-    if tree.DirectorySource? && receipt.retained then links[Identity(tree.metadata) := target] else links
-  }
-  function JustCreated(target: BW.Bytes, source: BW.Bytes): BW.Bytes {
-    "cp: will not overwrite just-created " + target + " with " + source + "\n"
-  }
-  function JustCreatedSymlink(target: BW.Bytes, source: BW.Bytes): BW.Bytes {
-    "cp: will not copy " + source + " through just-created symlink " + target + "\n"
-  }
-
-  opaque ghost predicate SeenDestinationFields(fs: BW.FileSystem, provider: FilesystemProvider, target: string, meta: Metadata,
-                                               seen: SeenDestinations, result: bool, matches: seq<bool>) {
-    |matches| == |seen| &&
-    (forall i | 0 <= i < |seen| ::
-       if meta.ok && (meta.value.device,meta.value.inode) == (seen[i].1,seen[i].2) then SameEntryFields(fs,provider,target,seen[i].0,matches[i])
-       else !matches[i]) && result == (exists i | 0 <= i < |matches| :: matches[i])
-  }
-  opaque ghost predicate SeenDestination(fs: BW.FileSystem, provider: FilesystemProvider, target: string, meta: Metadata,
-                                         seen: SeenDestinations, result: bool) {
-    exists matches: seq<bool> :: SeenDestinationFields(fs,provider,target,meta,seen,result,matches)
-  }
-
-  opaque ghost predicate RepeatedSourceFields(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider, tree: SourceTree,
-                                              target: string, previous: seq<SourceTree>, links: LinkMap, repeated: bool, matches: seq<bool>) {
-    if tree.DirectorySource? && Identity(tree.metadata) in links then SameEntryFields(fs,provider,target,links[Identity(tree.metadata)],repeated)
-    else if tree.FileSource? && BackupMode(raw) == "off" then
-      |matches| == |previous| &&
-      (forall i | 0 <= i < |previous| ::
-         if previous[i].FileSource? && Identity(tree.metadata) == Identity(previous[i].metadata) then SameEntryFields(fs,provider,tree.path,previous[i].path,matches[i])
-         else !matches[i]) && repeated == (exists i | 0 <= i < |matches| :: matches[i])
-    else !repeated
-  }
-  opaque ghost predicate RepeatedSource(raw: S.CpCmdRaw, fs: BW.FileSystem, provider: FilesystemProvider, tree: SourceTree,
-                                        target: string, previous: seq<SourceTree>, links: LinkMap, repeated: bool) {
-    exists matches: seq<bool> :: RepeatedSourceFields(raw,fs,provider,tree,target,previous,links,repeated,matches)
-  }
-
-  opaque ghost predicate MayCopyFields(raw: S.CpCmdRaw, tree: SourceTree, target: string, tm: Metadata,
-                                       fs: BW.FileSystem, provider: FilesystemProvider, may: bool, same: bool) {
-    if !tree.FileSource? && !tree.DirectorySource? then !may
-    else if tree.FileSource? && Skip(raw,tree.metadata,tm) then !may
-    else if tm.ok && Identity(tree.metadata) == Identity(tm) then
-      if tree.FileSource? && !raw.policy.hard &&
-         (raw.policy.remove || BackupMode(raw) != "off" || (tree.metadata.value.isSymlink && tm.value.isSymlink)) then
-        SameEntryFields(fs,provider,tree.path,target,same) &&
-        may == (!same && !(tree.metadata.value.isSymlink && tm.value.isSymlink && BackupMode(raw) == "off"))
-      else !may
-    else may == !(tm.ok && tree.FileSource? != !tm.value.isDir && BackupMode(raw) == "off")
-  }
-
-  opaque ghost predicate DestinationGuardFields(raw: S.CpCmdRaw, tree: SourceTree, target: string, fs: BW.FileSystem,
-                                                provider: FilesystemProvider, seen: SeenDestinations, result: DestinationGuardResult,
-                                                observed: DestinationGuardObservation) {
-    if !tree.FileSource? && !tree.DirectorySource? then result == GuardContinue
-    else MetadataFields(fs,provider,target,FollowDestination(raw,tree),observed.target) &&
-         MayCopyFields(raw,tree,target,observed.target,fs,provider,observed.mayCopy,observed.same) &&
-         (if !observed.mayCopy then result == GuardContinue
-          else (if observed.target.ok && !observed.target.value.isDir && BackupMode(raw) != "numbered" then
-                  SeenDestination(fs,provider,target,observed.target,seen,observed.seen)
-                else !observed.seen) &&
-               (if observed.seen then result == GuardStop(JustCreated(Q(target),Q(tree.path)))
-                else if BackupMode(raw) != "off" || PreUnlink(raw,tree.metadata,observed.target) then result == GuardContinue
-                else MetadataFields(fs,provider,target,false,observed.entry) &&
-                     (if observed.entry.ok && observed.entry.value.isSymlink then SeenDestination(fs,provider,target,observed.entry,seen,observed.entrySeen)
-                      else !observed.entrySeen) &&
-                     result == (if observed.entrySeen then GuardStop(JustCreatedSymlink(Q(target),Q(tree.path))) else GuardContinue)))
-  }
-
-  opaque ghost predicate DestinationGuard(raw: S.CpCmdRaw, tree: SourceTree, target: string, fs: BW.FileSystem,
-                                          provider: FilesystemProvider, seen: SeenDestinations, result: DestinationGuardResult) {
-    exists observed: DestinationGuardObservation :: DestinationGuardFields(raw,tree,target,fs,provider,seen,result,observed)
-  }
-
-  datatype OperandObservation = OperandObservation(destination: string, prepared: BW.FileSystem,
-                                                   parentOut: BW.Bytes, parentErr: BW.Bytes, parentOK: bool, parents: seq<ParentInfo>,
-                                                   copied: BW.FileSystem, copyOut: BW.Bytes, copyErr: BW.Bytes, copyOK: bool, restoreErr: BW.Bytes, restoreOK: bool,
-                                                   record: CopyReceipt, repeated: bool, guard: DestinationGuardResult, rootLinks: LinkMap)
-
-  function UncopiedSource(source: string): SourceTree {
-    MissingSource(source,Metadata(false,0,BW.FileTimeStatus(0,0,0,0,false,false,0,0,0)))
-  }
-
-  opaque ghost predicate OperandFields(raw: S.CpCmdRaw, source: string, target: string, directory: bool, cwd: string,
-                                       filesystem: (BW.FileSystem,BW.FileSystem), props: map<string,string>, now: int,
-                                       credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                       reported: (BW.Bytes,BW.Bytes,bool,SourceTree), past: (seq<string>,seq<SourceTree>,LinkMap,LinkMap,SeenDestinations,SeenDestinations), observed: OperandObservation) {
-    var out,err,ok,tree := reported.0,reported.1,reported.2,reported.3;
-    var before,after := filesystem.0,filesystem.1;
-    (if directory then (if raw.policy.creation.parents then ParentsTargetFields(target,source,observed.destination)
-                        else TargetFields(target,source,observed.destination))
-     else observed.destination == target) &&
-    ParentPreparation(raw,source,target,observed.destination,before,observed.prepared,now,mask,provider,
-                      observed.parentOut,observed.parentErr,observed.parentOK,observed.parents) &&
-    (if !observed.parentOK then tree == UncopiedSource(source) && after == observed.prepared && past.3 == past.2 && past.5 == past.4 &&
-                                out == observed.parentOut && err == observed.parentErr && !ok
-     else tree.path == source && SourceTreeFields(raw,observed.prepared,provider,{},0,tree) &&
-          RepeatedSource(raw,observed.prepared,provider,tree,observed.destination,past.1,past.2,observed.repeated) &&
-          (if observed.repeated then observed.copied == observed.prepared && observed.rootLinks == past.2 && observed.record == CopyReceipt(NoDestinationRecord,false,false) &&
-                                     observed.copyOut == [] && observed.copyErr == (if tree.DirectorySource? then DuplicateDirectory(Q(source)) else Duplicate(Q(source))) && observed.copyOK
-           else DestinationGuard(raw,tree,observed.destination,observed.prepared,provider,past.4,observed.guard) &&
-                (if observed.guard.GuardStop? then observed.copied == observed.prepared && observed.rootLinks == past.2 && observed.record == CopyReceipt(NoDestinationRecord,false,false) &&
-                                                   observed.copyOut == [] && observed.copyErr == observed.guard.error && !observed.copyOK
-                 else RootCopy(raw,tree,observed.destination,cwd,observed.prepared,observed.copied,props,now,credentials,mask,provider,streams,
-                               (observed.copyOut,observed.copyErr,observed.copyOK,observed.record),(past.2,observed.rootLinks)))) &&
-          past.3 == RememberDirectory(tree,observed.destination,observed.record,observed.rootLinks) &&
-          past.5 == RememberDestination(past.4,observed.destination,observed.record) &&
-          ParentRestoration(raw,observed.parents,observed.copied,after,now,provider,observed.restoreErr,observed.restoreOK) &&
-          out == observed.parentOut+observed.copyOut && err == observed.parentErr+observed.copyErr+observed.restoreErr &&
-          ok == (observed.copyOK && observed.restoreOK))
-  }
-
-  opaque ghost predicate Operand(raw: S.CpCmdRaw, source: string, target: string, directory: bool, cwd: string,
-                                 filesystem: (BW.FileSystem,BW.FileSystem), props: map<string,string>, now: int,
-                                 credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                 reported: (BW.Bytes,BW.Bytes,bool,SourceTree), past: (seq<string>,seq<SourceTree>,LinkMap,LinkMap,SeenDestinations,SeenDestinations)) {
-    exists observed: OperandObservation :: OperandFields(raw,source,target,directory,cwd,filesystem,props,now,credentials,mask,provider,streams,reported,past,observed)
-  }
-
-  opaque ghost predicate BatchOutcome(raw: S.CpCmdRaw, sources: seq<string>, target: string, directory: bool, cwd: string,
-                                      before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                      credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                                      streams: StreamProvider, reported: (BW.Bytes,BW.Bytes,bool), observed: (seq<BW.FileSystem>,seq<SourceTree>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<string>,seq<LinkMap>,seq<SeenDestinations>)) {
-    var out,err,ok := reported.0,reported.1,reported.2;
-    var states,trees,outputs,errors,results,targets,maps,seens := observed.0,observed.1,observed.2,observed.3,observed.4,observed.5,observed.6,observed.7;
-    |seens| == |sources|+1 && seens[0] == [] && |maps| == |sources|+1 && maps[0] == map[] &&
-    |states| == |sources| + 1 && |trees| == |sources| && |outputs| == |sources| && |errors| == |sources| && |results| == |sources| && |targets| == |sources| &&
-    states[0] == before && states[|sources|] == after &&
-    (forall i {:trigger trees[i]} | 0 <= i < |sources| ::
-       Operand(raw,sources[i],target,directory,cwd,(states[i],states[i+1]),props,now,credentials,mask,provider,streams,
-               (outputs[i],errors[i],results[i],trees[i]),(sources[..i],trees[..i],maps[i],maps[i+1],seens[i],seens[i+1]))) &&
-    Concatenation(outputs,out) && Concatenation(errors,err) && ok == (forall i | 0 <= i < |results| :: results[i])
-  }
-
-  opaque ghost predicate Batch(raw: S.CpCmdRaw, sources: seq<string>, target: string, directory: bool, cwd: string,
-                               before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                               credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider,
-                               streams: StreamProvider, out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    exists observed: (seq<BW.FileSystem>,seq<SourceTree>,seq<BW.Bytes>,seq<BW.Bytes>,seq<bool>,seq<string>,seq<LinkMap>,seq<SeenDestinations>) ::
-      BatchOutcome(raw,sources,target,directory,cwd,before,after,props,now,credentials,mask,provider,streams,(out,err,ok),observed)
-  }
-
-  ghost predicate BlockOffsets(parts: seq<BW.Bytes>, value: BW.Bytes, offsets: seq<nat>) {
-    |offsets| == |parts| + 1 && offsets[0] == 0 && offsets[|parts|] == |value| &&
-    forall i {:trigger parts[i]} | 0 <= i < |parts| ::
-      offsets[i] <= offsets[i+1] <= |value| && value[offsets[i]..offsets[i+1]] == parts[i]
-  }
-
-  ghost predicate Concatenation(parts: seq<BW.Bytes>, value: BW.Bytes) {
-    exists offsets: seq<nat> :: BlockOffsets(parts,value,offsets)
-  }
-
-  opaque ghost predicate PublishedOutcome(beforeOut: BW.Bytes, beforeErr: BW.Bytes,
-                                          afterOut: BW.Bytes, afterErr: BW.Bytes, streams: StreamProvider,
-                                          out: BW.Bytes, err: BW.Bytes, ok: bool, exit: int, observed: (nat,int,nat,int)) {
-    var committed,writeErr,stderrCommitted,stderrErr := observed.0,observed.1,observed.2,observed.3;
-    (if |out| == 0 then afterOut == beforeOut && committed == 0 && writeErr == 0
-     else C.WriteStdoutSpec(beforeOut, streams, afterOut, out, committed, writeErr)) &&
-    (var diagnostic := err + (if writeErr == 0 then [] else StdoutError(E(writeErr)));
-     if |diagnostic| == 0 then afterErr == beforeErr && stderrCommitted == 0 && stderrErr == 0
-     else C.WriteStderrSpec(beforeErr, streams, afterErr, diagnostic, stderrCommitted, stderrErr)) &&
-    exit == (if ok && writeErr == 0 && stderrErr == 0 then 0 else 1)
-  }
-
-  opaque ghost predicate Published(beforeOut: BW.Bytes, beforeErr: BW.Bytes,
-                                   afterOut: BW.Bytes, afterErr: BW.Bytes, streams: StreamProvider,
-                                   out: BW.Bytes, err: BW.Bytes, ok: bool, exit: int) {
-    exists observed: (nat,int,nat,int) ::
-      PublishedOutcome(beforeOut,beforeErr,afterOut,afterErr,streams,out,err,ok,exit,observed)
-  }
-
-  twostate predicate Spec(raw: S.CpCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.dirHandlesRegion, io.propsRegion, io.nowRegion, io.credentialsRegion,
-          io.umaskRegion, io.cwdRegion, io.envRegion, io.trustedFilesystemRegion,io.trustedNativeFailuresRegion, io.trustedStreamsRegion, io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BW.Bytes, err: BW.Bytes, ok: bool ::
-      Command(raw, old(io.fs()), io.fs(), io.cwd(), io.env(), io.props(), io.now(), io.credentials(), io.umask(), FilesystemProvider(io.trustedFilesystem(),io.trustedNativeFailures()), io.trustedStreams(), out, err, ok) &&
-      Published(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(), io.trustedStreams(), out, err, ok, exit)
-  }
-
-  function SpecialSourceBackup(raw: S.CpCmdRaw, source: string, target: string, tm: Metadata): bool {
-    raw.policy.force && BackupMode(raw) != "off" && source == target && tm.ok && !tm.value.isDir && !tm.value.isSymlink
-  }
-  function WithoutBackup(raw: S.CpCmdRaw): S.CpCmdRaw {
-    raw.(policy := raw.policy.(creation := raw.policy.creation.(backup := raw.policy.creation.backup.(enabled := false))))
-  }
-  function MemoryExhausted(): BW.Bytes { "cp: memory exhausted\n" }
-
-  opaque ghost predicate SingleTargetFields(raw: S.CpCmdRaw, source: string, target: string, tm: Metadata, cwd: string,
-                                            before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                            credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                            reported: (BW.Bytes,BW.Bytes,bool), observed: (string,int)) {
-    var out,err,ok := reported.0,reported.1,reported.2;
-    if !SpecialSourceBackup(raw,source,target,tm) then
-      Batch(raw,[source],target,false,cwd,before,after,props,now,credentials,mask,provider,streams,out,err,ok)
-    else BackupSelection(before,provider,target,BackupMode(raw),BackupSuffix(raw),observed.0,observed.1) &&
-         (if observed.1 != 0 then after == before && out == [] && err == MemoryExhausted() && !ok
-          else Batch(WithoutBackup(raw),[source],observed.0,false,cwd,before,after,props,now,credentials,mask,provider,streams,out,err,ok))
-  }
-
-  opaque ghost predicate SingleTarget(raw: S.CpCmdRaw, source: string, target: string, tm: Metadata, cwd: string,
-                                      before: BW.FileSystem, after: BW.FileSystem, props: map<string,string>, now: int,
-                                      credentials: BW.ProcessCredentials, mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                      out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    exists observed: (string,int) :: SingleTargetFields(raw,source,target,tm,cwd,before,after,props,now,credentials,mask,provider,streams,(out,err,ok),observed)
-  }
-
-  opaque ghost predicate CommandOutcome(raw: S.CpCmdRaw, before: BW.FileSystem, after: BW.FileSystem, cwd: string,
-                                        props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                        mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                        out: BW.Bytes, err: BW.Bytes, ok: bool, tm: Metadata)
-    requires |raw.operands| > 0
-    requires raw.target.Some? || |raw.operands| > 1
-  {
-    var target := if raw.target.Some? then raw.target.value else raw.operands[|raw.operands|-1];
-    var sources := if raw.target.Some? then raw.operands else raw.operands[..|raw.operands|-1];
-    MetadataFields(before, provider, target, true, tm) &&
-    (if raw.target.Some? || |sources| > 1 then
-       if !tm.ok || !tm.value.isDir then after == before && out == [] &&
-                                         err == (if raw.target.Some? then DirectoryError(Q(target), E(if tm.ok then 20 else tm.err))
-                                                 else TargetError(Q(target), E(if tm.ok then 20 else tm.err))) && !ok
-       else Batch(raw, sources, target, true, cwd, before, after, props, now, credentials, mask, provider, streams, out, err, ok)
-     else if raw.policy.creation.parents && (raw.noTarget || !tm.ok || !tm.value.isDir) then
-       after == before && out == [] && err == ParentsRequireDirectory() && !ok
-     else if !raw.noTarget && tm.ok && tm.value.isDir then Batch(raw,sources,target,true,cwd,before,after,props,now,credentials,mask,provider,streams,out,err,ok)
-     else SingleTarget(raw,sources[0],target,tm,cwd,before,after,props,now,credentials,mask,provider,streams,out,err,ok))
-  }
-
-  opaque ghost predicate Command(raw: S.CpCmdRaw, before: BW.FileSystem, after: BW.FileSystem, cwd: string,
-                                 env: map<string,string>, props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                 mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                 out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    NormalizedCommand(EnvironmentCommand(raw,env),before,after,cwd,props,now,credentials,mask,provider,streams,out,err,ok)
-  }
-
-  opaque ghost predicate NormalizedCommand(raw: S.CpCmdRaw, before: BW.FileSystem, after: BW.FileSystem, cwd: string,
-                                           props: map<string,string>, now: int, credentials: BW.ProcessCredentials,
-                                           mask: bv32, provider: FilesystemProvider, streams: StreamProvider,
-                                           out: BW.Bytes, err: BW.Bytes, ok: bool) {
-    if raw.mode == S.Help then after == before && out == HelpText() && err == [] && ok
-    else if raw.mode == S.Version then after == before && out == VersionText() && err == [] && ok
-    else if raw.error != S.NoError then after == before && out == [] && err == ConfigurationDiagnostic(raw.error) && !ok
-    else if |raw.operands| == 0 then after == before && out == [] && err == Missing() && !ok
-    else if raw.target.None? && |raw.operands| == 1 then after == before && out == [] && err == MissingDestination(Q(raw.operands[0])) && !ok
-    else if raw.noTarget && |raw.operands| > 2 then after == before && out == [] && err == Extra(C.QuoteArgumentResult(Utf8.Encode(raw.operands[2]))) && !ok
+    if seen then
+      exists i | 0 <= i < |entries| ::
+        entries[i].key == key && SameName(context, fs, entries[i].path, false, path, false, true)
     else
-      exists tm: Metadata :: CommandOutcome(raw,before,after,cwd,props,now,credentials,mask,provider,streams,out,err,ok,tm)
+      forall i | 0 <= i < |entries| && entries[i].key == key ::
+        SameName(context, fs, entries[i].path, false, path, false, false)
+  }
+
+  function WithCopy(memory: Memory, key: HostInodeKey, path: Path): Memory
+  {
+    if key in memory.copies then memory else memory.(copies := memory.copies[key := path])
+  }
+
+  function WithoutCopy(memory: Memory, key: HostInodeKey): Memory
+  {
+    memory.(copies := memory.copies - {key})
+  }
+
+  // ----- One copy -----
+
+  // cp gives up below this depth. The path of a source there is longer than the system accepts.
+  const DepthLimit: nat := 4096
+
+  // One source and its destination.
+  datatype Job = Job(
+    src: Path,
+    dst: Path,
+    vacant: bool,                    // the directory of dst was just made, so that GNU takes dst to be missing
+    unopened: bool,                  // dst is the second operand, and there was nothing to open as a directory
+    ancestors: seq<HostInodeKey>,   // the source directories above src; empty for an operand
+    covered: bool,                  // a directory above dst was made for this operand
+    topSrc: Path,
+    topDst: Path)
+
+  // What a copy did: the file system and the memory after it, what it printed, whether it succeeded, whether it
+  // found that it copies a directory into itself, and the copies of the entries of a source directory.
+  datatype Visit = Visit(
+    after: FileSystem, memory: Memory, parts: seq<Part>, ok: bool, intoSelf: bool, children: seq<Visit>)
+
+  // Whether cp follows a symbolic link that is the source.
+  predicate Follows(settings: Settings, job: Job)
+  {
+    settings.dereference == DerefAlways || (settings.dereference == DerefCommandLine && job.ancestors == [])
+  }
+
+  // Without -r, or with --copy-contents, a special file is read like a regular one.
+  predicate ReadsContents(raw: CpCmdRaw)
+  {
+    !raw.recursive || raw.copyContents
+  }
+
+  // GNU would make a FIFO, a device or a socket, which the benchmark leaves out.
+  predicate NeedsNode(raw: CpCmdRaw, source: FileStatus)
+  {
+    source.kind in {FifoKind, CharacterDeviceKind, BlockDeviceKind, SocketKind} &&
+    !ReadsContents(raw) && !raw.link && !raw.symbolicLink
+  }
+
+  // The destination as GNU finds it. Looping: -f, and following the destination ends in a loop of links.
+  datatype Destination = Absent | Present(status: FileStatus) | Looping | Unreadable(err: int)
+
+  // GNU looks at the destination itself, not at what a symbolic link there leads to.
+  predicate FollowsDestination(settings: Settings, raw: CpCmdRaw, source: FileStatus)
+  {
+    !LooksAtLink(settings, raw, source)
+  }
+
+  predicate LooksAtLink(settings: Settings, raw: CpCmdRaw, source: FileStatus)
+  {
+    (source.kind != RegularKind &&
+     (!ReadsContents(raw) || (IsDirectory(source) && !raw.keepDirectorySymlink) || IsSymlink(source))) ||
+    raw.symbolicLink || raw.link || settings.backup != NoBackups || raw.removeDestination
+  }
+
+  ghost predicate Destined(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, source: FileStatus,
+    destination: Destination)
+  {
+    // cp.c's hint for a second operand that did not exist is used only where GNU would follow dst.
+    if job.vacant || (job.unopened && !LooksAtLink(settings, raw, source)) then destination == Absent
+    else
+      exists result: Lookup ::
+        Looked(context, fs, job.dst, FollowsDestination(settings, raw, source), result) &&
+        destination ==
+        match result
+        case Found(status) => Present(status)
+        case Unfound(err) =>
+          if err == Errno.ENOENT then Absent
+          else if err == Errno.ELOOP && FollowsDestination(settings, raw, source) && raw.force then Looping
+          else Unreadable(err)
+  }
+
+  // ----- An existing destination -----
+
+  // Whether GNU may copy onto a destination that may be the source itself (same_file_ok).
+  datatype Verdict = Proceed | Nothing | SameFile
+
+  // The file that `path`, which has the status `status`, leads to.
+  ghost predicate Referent(context: Observed, fs: FileSystem, path: Path, status: FileStatus, referent: Lookup)
+  {
+    if IsSymlink(status) then Looked(context, fs, path, true, referent) else referent == Found(status)
+  }
+
+  // The last checks of same_file_ok, on the two names as they are (not followed).
+  ghost predicate Judged(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem,
+    source: FileStatus, target: FileStatus, sameLink: bool, verdict: Verdict)
+  {
+    if settings.backup != NoBackups then
+      if !sameLink then
+        verdict == if Follows(settings, job) && IsSymlink(source) && !IsSymlink(target) then SameFile else Proceed
+      else
+        exists same: bool ::
+          SameName(context, fs, job.src, false, job.dst, HeldEntry(settings, job.dst), same) &&
+          verdict == if same then SameFile else Proceed
+    else if raw.removeDestination && IsSymlink(target) then verdict == Proceed
+    else
+      exists same: bool ::
+        SameName(context, fs, job.src, false, job.dst, HeldEntry(settings, job.dst), same) &&
+        if raw.removeDestination && sameLink && target.linkCount > 1 && !same then verdict == Proceed
+        else if !IsSymlink(source) && !IsSymlink(target) && source.hostKey != target.hostKey then verdict == Proceed
+        else if raw.symbolicLink && IsSymlink(target) then verdict == Proceed
+        else if Follows(settings, job) then verdict == SameFile
+        else
+          exists first: Lookup, second: Lookup ::
+            Referent(context, fs, job.src, source, first) && Referent(context, fs, job.dst, target, second) &&
+            verdict ==
+            if first.Unfound? || second.Unfound? || first.status.hostKey != second.status.hostKey then Proceed
+            else if raw.link then (if IsSymlink(target) then Proceed else Nothing)
+            else SameFile
+  }
+
+  ghost predicate SameFileCheck(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem,
+    source: FileStatus, target: FileStatus, verdict: Verdict)
+  {
+    var same := source.hostKey == target.hostKey;
+    if same && raw.link then verdict == Nothing
+    else if !Follows(settings, job) then
+      if IsSymlink(source) && IsSymlink(target) then
+        exists names: bool ::
+          SameName(context, fs, job.src, false, job.dst, HeldEntry(settings, job.dst), names) &&
+          verdict ==
+          if names then SameFile else if settings.backup != NoBackups || !same then Proceed else Nothing
+      else Judged(context, settings, raw, job, fs, source, target, same, verdict)
+    else if !same then verdict == Proceed
+    else
+      exists first: Lookup, second: Lookup ::
+        Looked(context, fs, job.dst, false, first) && Looked(context, fs, job.src, false, second) &&
+        if first.Unfound? || second.Unfound? then verdict == Proceed
+        else if IsSymlink(second.status) && IsSymlink(first.status) && raw.removeDestination then verdict == Proceed
+        else
+          Judged(context, settings, raw, job, fs, second.status, first.status,
+                 second.status.hostKey == first.status.hostKey, verdict)
+  }
+
+  // The destination is not older than the source.
+  predicate NotOlder(target: FileStatus, source: FileStatus)
+  {
+    target.times.mtimeSec > source.times.mtimeSec ||
+    (target.times.mtimeSec == source.times.mtimeSec && target.times.mtimeNsec >= source.times.mtimeNsec)
+  }
+
+  // ----- Backups -----
+
+  ghost predicate NumberedName(base: string, name: string, version: nat)
+  {
+    version >= 1 && name == PathNames.NumberedBackupPath(base, version)
+  }
+
+  // The highest numbered backup of `base` among the entries, 0 if there is none.
+  ghost predicate HighestBackup(base: string, entries: seq<Entry>, highest: nat)
+  {
+    (highest == 0 || exists i | 0 <= i < |entries| :: NumberedName(base, entries[i].name, highest)) &&
+    forall i, version: nat | 0 <= i < |entries| && NumberedName(base, entries[i].name, version) :: version <= highest
+  }
+
+  // The name that the backup of `path` gets.
+  ghost predicate BackupName(
+    context: Observed, kind: BackupKind, suffix: string, fs: FileSystem, path: Path, name: Path)
+    requires kind != NoBackups
+  {
+    if kind == SimpleBackups then name == path + suffix
+    else
+      exists entries: seq<Entry>, err: int, highest: nat ::
+        Listed(context, fs, DirName(path), entries, err) && HighestBackup(BaseName(path), entries, highest) &&
+        name ==
+        if kind == ExistingBackups && highest == 0 then path + suffix
+        else PathNames.NumberedBackupPath(path, highest + 1)
+  }
+
+  // The source is the simple backup of the destination, which the backup would destroy.
+  ghost predicate SourceIsBackup(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, holds: bool)
+  {
+    if settings.backup == NumberedBackups || LastPart(job.src) != LastPart(job.dst) + settings.suffix then !holds
+    else
+      exists result: Lookup ::
+        Looked(context, fs, job.dst + settings.suffix, true, result) &&
+        holds == (result.Found? && result.status.hostKey == source.hostKey)
+  }
+
+  // ----- Before the copy -----
+
+  // Either cp is done with this source, or the way is free: the destination is `vacant` if cp now takes it to be
+  // missing, and `backup` is where the old destination went.
+  datatype Readiness =
+    | Stopped(after: FileSystem, memory: Memory, parts: seq<Part>, ok: bool)
+    | Ready(after: FileSystem, vacant: bool, backup: OptionalString, parts: seq<Part>)
+
+  // A hard link from `path` to the copy that was made of this source before. GNU overwrites a file that is there,
+  // which the benchmark leaves out.
+  ghost predicate Aliased(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, path: Path, after: FileSystem,
+    parts: seq<Part>, ok: bool)
+  {
+    hide *;
+    exists err: int ::
+      C.CreateHardLinkSpec(fs, context.now, context.trusted, after, path, job.dst, ok, err,
+                           Follows(settings, job)) &&
+      parts ==
+      if ok then []
+      else if err == Errno.EEXIST then [Diag(LinkReplacement())]
+      else [Diag(LinkFailure("cp: cannot create hard link", job.dst, path, err))]
+  }
+
+  // --update=older leaves a destination that is not older. It still remembers where the source went, and links
+  // the destination to an earlier copy of the source.
+  ghost predicate LeftNewer(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, source: FileStatus,
+    ready: Readiness)
+  {
+    if source.hostKey !in memory.copies then
+      ready == Stopped(fs, WithCopy(memory, source.hostKey, job.dst), [], true)
+    else
+      exists after: FileSystem, parts: seq<Part>, ok: bool ::
+        Aliased(context, settings, job, fs, memory.copies[source.hostKey], after, parts, ok) &&
+        ready == Stopped(after, memory, parts, ok)
+  }
+
+  // The old destination is moved to the backup name. A name that is too long for the system would be cut short by
+  // GNU, which the benchmark leaves out.
+  ghost predicate BackedUp(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, ready: Readiness)
+    requires settings.backup != NoBackups
+  {
+    hide *;
+    exists name: Path, after: FileSystem, ok: bool, err: int ::
+      BackupName(context, settings.backup, settings.suffix, fs, job.dst, name) &&
+      C.RenamePathSpec(fs, context.now, context.failures, after, job.dst, name, ok, err) &&
+      ready ==
+      if ok then Ready(after, true, Some(name), [])
+      else if err == Errno.ENOENT then Ready(after, true, None, [])
+      else if err == Errno.ENAMETOOLONG then
+        Stopped(after, memory,
+                [Diag(CliText.NotSupportedText("cp", "a backup name that must be shortened"))], false)
+      else Stopped(after, memory, [Diag(Failure("cp: cannot backup", job.dst, err))], false)
+  }
+
+  // The destination is removed before the copy.
+  ghost predicate Unlinked(
+    context: Observed, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory, ready: Readiness)
+  {
+    hide *;
+    exists after: FileSystem, ok: bool, err: int ::
+      C.UnlinkPathSpec(fs, context.now, context.trusted, after, job.dst, ok, err) &&
+      ready ==
+      if !ok && err != Errno.ENOENT then
+        Stopped(after, memory, [Diag(Failure("cp: cannot remove", job.dst, err))], false)
+      else Ready(after, true, None, if raw.verbose then [Out(Removed(job.dst))] else [])
+  }
+
+  // The destination is overwritten, moved aside or removed.
+  ghost predicate Cleared(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, target: FileStatus, ready: Readiness)
+  {
+    hide *;
+    if NeedsNode(raw, source) then
+      ready == Stopped(fs, memory, [Diag(SpecialText(job.src))], false)
+    else if settings.backup != NoBackups && LastPart(job.src) != "." && LastPart(job.src) != ".." &&
+            !IsDirectory(target) then
+      exists holds: bool ::
+        SourceIsBackup(context, settings, job, fs, source, holds) &&
+        if holds then
+          ready == Stopped(fs, memory,
+                           [Diag("cp: backing up " + Quoted(job.dst) + " might destroy source;  " +
+                                 Quoted(job.src) + " not copied\n")], false)
+        else BackedUp(context, settings, job, fs, memory, ready)
+    else if !IsDirectory(target) &&
+            (raw.removeDestination ||
+             (!raw.attributesOnly &&
+              ((settings.keepLinks && target.linkCount > 1) ||
+               (!Follows(settings, job) && source.kind != RegularKind)))) then
+      Unlinked(context, raw, job, fs, memory, ready)
+    else ready == Ready(fs, false, None, [])
+  }
+
+  function SpecialText(path: Path): Bytes
+  {
+    CliText.NotSupportedText("cp", "copying the special file " + Quoted(path))
+  }
+
+  // The destination is what cp made for an earlier operand.
+  ghost predicate JustCreated(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, target: FileStatus, seen: bool)
+  {
+    if !IsDirectory(target) && job.ancestors == [] && settings.backup != NumberedBackups && settings.several then
+      Seen(context, fs, memory.made, job.dst, target.hostKey, seen)
+    else !seen
+  }
+
+  // The refusals for a destination that exists, after the same-file check.
+  ghost predicate Overwritten(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, target: FileStatus, ready: Readiness)
+  {
+    hide *;
+    if IsDirectory(source) != IsDirectory(target) && settings.backup == NoBackups then
+      ready ==
+      Stopped(fs, memory,
+              [Diag(if IsDirectory(source) then
+                      "cp: cannot overwrite non-directory " + Quoted(job.dst) + " with directory " +
+                      Quoted(job.src) + "\n"
+                    else
+                      "cp: cannot overwrite directory " + Quoted(job.dst) + " with non-directory " +
+                      Quoted(job.src) + "\n")], false)
+    else
+      exists seen: bool ::
+        JustCreated(context, settings, job, fs, memory, target, seen) &&
+        if seen then
+          ready == Stopped(fs, memory,
+                           [Diag("cp: will not overwrite just-created " + Quoted(job.dst) + " with " +
+                                 Quoted(job.src) + "\n")], false)
+        else Cleared(context, settings, raw, job, fs, memory, source, target, ready)
+  }
+
+  // Whether an existing destination is replaced at all.
+  predicate Overwrites(settings: Settings)
+  {
+    settings.update != UpdateNone && settings.update != UpdateNoneFail
+  }
+
+  // GNU looks for a copy onto the source itself only if it would overwrite.
+  ghost predicate Checked(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem,
+    source: FileStatus, target: FileStatus, verdict: Verdict)
+  {
+    if Overwrites(settings) then SameFileCheck(context, settings, raw, job, fs, source, target, verdict)
+    else verdict == Proceed
+  }
+
+  ghost predicate Prepared(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, destination: Destination, ready: Readiness)
+    requires !destination.Unreadable?
+  {
+    hide *;
+    match destination
+    case Absent =>
+      ready == if NeedsNode(raw, source) then Stopped(fs, memory, [Diag(SpecialText(job.src))], false)
+      else Ready(fs, true, None, [])
+    case Looping =>
+      ready == Ready(fs, false, None, [])
+    case Present(target) =>
+      var overwrites := Overwrites(settings);
+      exists verdict: Verdict ::
+        Checked(context, settings, raw, job, fs, source, target, verdict) &&
+        if verdict == SameFile then
+          ready == Stopped(fs, memory,
+                           [Diag("cp: " + Quoted(job.src) + " and " + Quoted(job.dst) + " are the same file\n")],
+                           false)
+        else if settings.update == UpdateOlder && !IsDirectory(source) && NotOlder(target, source) then
+          LeftNewer(context, settings, job, fs, memory, source, ready)
+        else if !IsDirectory(source) && !overwrites then
+          ready == if settings.update == UpdateNone then Stopped(fs, memory, [], true)
+          else Stopped(fs, memory, [Diag("cp: not replacing " + Quoted(job.dst) + "\n")], false)
+        else if verdict == Nothing then ready == Stopped(fs, memory, [], true)
+        else Overwritten(context, settings, raw, job, fs, memory, source, target, ready)
+  }
+
+  // ----- Failures after the way was free -----
+
+  // A failed copy gives the destination its backup back.
+  ghost predicate Undone(
+    context: Observed, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory, backup: OptionalString,
+    parts: seq<Part>, intoSelf: bool, visit: Visit)
+  {
+    hide *;
+    if backup.None? then visit == Visit(fs, memory, parts, false, intoSelf, [])
+    else
+      exists after: FileSystem, ok: bool, err: int ::
+        C.RenamePathSpec(fs, context.now, context.failures, after, backup.value, job.dst, ok, err) &&
+        visit == Visit(after, memory,
+                       parts +
+                       (if !ok then [Diag(Failure("cp: cannot un-backup", job.dst, err))]
+                        else if raw.verbose then
+                          [Out(Quoted(backup.value) + " -> " + Quoted(job.dst) + " (unbackup)\n")]
+                        else []), false, intoSelf, [])
+  }
+
+  // ----- Making the copy -----
+
+  // What one step did and printed, and whether it succeeded.
+  datatype Step = Step(after: FileSystem, parts: seq<Part>, ok: bool)
+
+  // The source file is opened and, unless only attributes are copied, read.
+  ghost predicate SourceRead(
+    context: Observed, fs: FileSystem, path: Path, contents: bool, data: Bytes, err: int, stage: FileReadStage)
+  {
+    exists moment: nat ::
+      var input := context.input.(moment := moment);
+      if contents then C.ReadFileSpec(fs, input, context.streams, path, data, err, stage)
+      else C.OpenReadFileSpec(fs, input, context.streams, path, data, err, stage)
+  }
+
+  ghost function WriteText(path: Path, err: int, stage: FileWriteStage): Bytes
+  {
+    match stage
+    case WriteOpenFailed =>
+      // open says EISDIR for a name that ends in a slash and does not exist; GNU then says ENOTDIR.
+      Failure("cp: cannot create regular file", path,
+              if err == Errno.EISDIR && |path| > 0 && path[|path| - 1] == '/' then Errno.ENOTDIR else err)
+    case WriteFailed => Failure("cp: error writing", path, err)
+    case WriteCloseFailed => Failure("cp: failed to close", path, err)
+    case WriteSucceeded => []
+  }
+
+  // One write of `data`: over the file that is there, or appending nothing for --attributes-only.
+  ghost predicate Wrote(
+    context: Observed, raw: CpCmdRaw, fs: FileSystem, path: Path, data: Bytes, createMode: bv32,
+    after: FileSystem, ok: bool, err: int, stage: FileWriteStage)
+  {
+    exists committed: nat ::
+      if raw.attributesOnly then
+        C.AppendFileSpec(fs, context.umask, context.now, context.credentials, context.trusted, after, path, [],
+                         ok, err, committed, stage)
+      else
+        C.WriteFileSpec(fs, context.umask, context.now, context.credentials, context.trusted, after, path, data,
+                        ok, err, committed, stage, createMode)
+  }
+
+  // A new destination file. GNU creates it with O_EXCL, so that a file or a link that is there is an error;
+  // with POSIXLY_CORRECT it writes through a dangling link.
+  ghost predicate Created(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, data: Bytes,
+    createMode: bv32, step: Step)
+  {
+    hide *;
+    exists present: Lookup ::
+      Looked(context, fs, job.dst, false, present) &&
+      if present.Found? && IsSymlink(present.status) && !settings.posixly then
+        step == Step(fs, [Diag("cp: not writing through dangling symlink " + Quoted(job.dst) + "\n")], false)
+      else if present.Found? && !IsSymlink(present.status) then
+        step == Step(fs, [Diag(Failure("cp: cannot create regular file", job.dst, Errno.EEXIST))], false)
+      else if present.Unfound? && present.err != Errno.ENOENT then
+        step == Step(fs, [Diag(Failure("cp: cannot create regular file", job.dst, present.err))], false)
+      else
+        exists ok: bool, err: int, stage: FileWriteStage, committed: nat ::
+          C.WriteFileSpec(fs, context.umask, context.now, context.credentials, context.trusted, step.after,
+                          job.dst, data, ok, err, committed, stage, createMode) &&
+          step.ok == ok && step.parts == if ok then [] else [Diag(WriteText(job.dst, err, stage))]
+  }
+
+  // The destination file gets the data. With -f, a file that cannot be opened is removed and made anew.
+  // `made` says whether the file is now a new one.
+  ghost predicate Stored(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, vacant: bool, data: Bytes,
+    createMode: bv32, step: Step, made: bool)
+  {
+    hide *;
+    if vacant then made && Created(context, settings, raw, job, fs, data, createMode, step)
+    else
+      exists after: FileSystem, ok: bool, err: int, stage: FileWriteStage ::
+        Wrote(context, raw, fs, job.dst, data, createMode, after, ok, err, stage) &&
+        if stage == WriteOpenFailed && err != Errno.ENOENT && raw.force then
+          made &&
+          exists unlinked: FileSystem, removed: bool, unlinkError: int ::
+            C.UnlinkPathSpec(after, context.now, context.trusted, unlinked, job.dst, removed, unlinkError) &&
+            if !removed && unlinkError != Errno.ENOENT then
+              step == Step(unlinked, [Diag(Failure("cp: cannot remove", job.dst, unlinkError))], false)
+            else
+              exists rest: Step ::
+                Created(context, settings, raw, job, unlinked, data, createMode, rest) &&
+                step == rest.(parts :=
+                (if removed && raw.verbose then [Out(Removed(job.dst))] else []) + rest.parts)
+        else
+          !made && step == Step(after, if ok then [] else [Diag(WriteText(job.dst, err, stage))], ok)
+  }
+
+  // --preserve=timestamps: the destination gets the times of the source.
+  ghost predicate Timed(
+    context: Observed, settings: Settings, fs: FileSystem, path: Path, follow: bool, source: FileStatus,
+    what: Bytes, step: Step)
+  {
+    if !settings.keepTimes then step == Step(fs, [], true)
+    else
+      exists err: int ::
+        C.SetFileTimesSpec(fs, context.now, context.trusted, step.after, path, follow, source.times.atimeSec,
+                           source.times.atimeNsec, source.times.mtimeSec, source.times.mtimeNsec, step.ok, err) &&
+        step.parts == if step.ok then [] else [Diag(Failure(what, path, err))]
+  }
+
+  ghost predicate ModeSet(
+    context: Observed, fs: FileSystem, path: Path, mode: bv32, what: Bytes, step: Step)
+  {
+    exists err: int ::
+      C.SetFileModeSpec(fs, context.now, context.failures, step.after, path, true, mode, step.ok, err) &&
+      step.parts == if step.ok then [] else [Diag(Failure(what, path, err))]
+  }
+
+  // Permissions that the group and others do not get before the copy is complete.
+  function Withheld(settings: Settings, source: FileStatus): bv32
+  {
+    source.mode & (if settings.keepOwnership then 63 else if IsDirectory(source) then 18 else 0)
+  }
+
+  // The permissions of a copied regular file. `made` says that the file is new.
+  ghost predicate FileMode(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, made: bool, step: Step)
+  {
+    hide *;
+    if settings.keepMode then
+      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", step)
+    else if settings.defaultMode && made then
+      ModeSet(context, fs, job.dst, Without(438, context.umask), "cp: setting permissions for", step)
+    else if made && !Has(context.umask, Withheld(settings, source)) then
+      ModeSet(context, fs, job.dst, Without(source.mode & 511, context.umask), "cp: preserving permissions for", step)
+    else step == Step(fs, [], true)
+  }
+
+  // Times and then permissions of a copied regular file.
+  ghost predicate FileAttributes(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, made: bool, step: Step)
+  {
+    exists times: Step ::
+      Timed(context, settings, fs, job.dst, true, source, "cp: preserving times for", times) &&
+      if !times.ok then step == times
+      else
+        exists mode: Step ::
+          FileMode(context, settings, job, times.after, source, made, mode) &&
+          step == Step(mode.after, times.parts + mode.parts, mode.ok)
+  }
+
+  // --attributes-only opens the source without reading it.
+  predicate ReadsData(raw: CpCmdRaw)
+  {
+    !raw.attributesOnly
+  }
+
+  // The permissions that a new file is created with.
+  function CreateMode(settings: Settings, source: FileStatus): bv32
+  {
+    source.mode & 511 & !Withheld(settings, source)
+  }
+
+  // The data and then the attributes of a regular file. GNU opens the source first.
+  ghost predicate DataCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, source: FileStatus,
+    vacant: bool, step: Step)
+  {
+    hide *;
+    exists data: Bytes, readError: int, readStage: FileReadStage ::
+      SourceRead(context, fs, job.src, ReadsData(raw), data, readError, readStage) &&
+      if readStage == OpenFailed then
+        step == Step(fs, [Diag("cp: cannot open " + Quoted(job.src) + " for reading: " + Reason(readError) + "\n")],
+                     false)
+      else
+        exists stored: Step, made: bool ::
+          Stored(context, settings, raw, job, fs, vacant, data, CreateMode(settings, source), stored, made) &&
+          if !stored.ok then step == stored
+          else if readStage == ReadFailed then
+            step == Step(stored.after, stored.parts + [Diag(Failure("cp: error reading", job.src, readError))], false)
+          else
+            exists attributes: Step ::
+              FileAttributes(context, settings, job, stored.after, source, made, attributes) &&
+              step ==
+              if readStage == CloseFailed then
+                Step(attributes.after,
+                     stored.parts + attributes.parts + [Diag(Failure("cp: failed to close", job.src, readError))],
+                     false)
+              else Step(attributes.after, stored.parts + attributes.parts, attributes.ok)
+  }
+
+  // A copy of a symbolic link: a new link with the same content.
+  ghost predicate LinkCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, destination: Destination,
+    vacant: bool, step: Step)
+  {
+    hide *;
+    exists content: IOResult<Path> ::
+      C.ReadLinkSpec(fs, context.failures, job.src, content) &&
+      if content.Err? then
+        step == Step(fs, [Diag(Failure("cp: cannot read symbolic link", job.src, C.IOErrorErrno(content.e)))], false)
+      else
+        exists ok: bool, err: int ::
+          C.CreateSymlinkSpec(fs, context.now, context.credentials, context.failures, step.after, job.dst,
+                              content.v, ok, err) &&
+          if err == Errno.EEXIST && raw.force then step == Step(step.after, [Diag(LinkReplacement())], false)
+          else
+            exists untouched: bool ::
+              AlreadyLinked(context, settings, job, step.after, destination, vacant, ok, content.v, untouched) &&
+              step.ok == (ok || untouched) &&
+              step.parts ==
+              if step.ok then [] else [Diag(Failure("cp: cannot create symbolic link", job.dst, err))]
+  }
+
+  // --update=older: a destination that already is the wanted link is no failure.
+  ghost predicate AlreadyLinked(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, destination: Destination, vacant: bool,
+    linked: bool, content: Path, untouched: bool)
+  {
+    if !linked && settings.update == UpdateOlder && !vacant && destination.Present? && IsSymlink(destination.status)
+    then
+      exists previous: IOResult<Path> ::
+        C.ReadLinkSpec(fs, context.failures, job.dst, previous) &&
+        untouched == (previous.Ok? && previous.v == content)
+    else !untouched
+  }
+
+  // A relative name of the source leads to it only from the directory of the destination, unless the two
+  // cannot be compared.
+  ghost predicate InPlace(context: Observed, job: Job, fs: FileSystem, here: bool)
+  {
+    if Rooted(job.src) then here
+    else
+      exists dot: Lookup, parent: Lookup ::
+        Looked(context, fs, ".", true, dot) && Looked(context, fs, DirName(job.dst), true, parent) &&
+        here == !(dot.Found? && parent.Found? && dot.status.hostKey != parent.status.hostKey)
+  }
+
+  // -s: a symbolic link to the source. A relative name of the source is only right in the current directory.
+  ghost predicate SymbolicCopy(context: Observed, raw: CpCmdRaw, job: Job, fs: FileSystem, step: Step)
+  {
+    hide *;
+    exists here: bool ::
+      InPlace(context, job, fs, here) &&
+      if !here then
+        step == Step(fs, [Diag("cp: " + Quote.SpecQuoteFBytes(Utf8.Encode(job.dst)) +
+                               ": can make relative symbolic links only in current directory\n")], false)
+      else
+        exists err: int ::
+          C.CreateSymlinkSpec(fs, context.now, context.credentials, context.failures, step.after, job.dst, job.src,
+                              step.ok, err) &&
+          step.parts ==
+          if step.ok then []
+          else if err == Errno.EEXIST && raw.force then [Diag(LinkReplacement())]
+          else [Diag(LinkFailure("cp: cannot create symbolic link", job.dst, job.src, err))]
+  }
+
+  // -l: a hard link to the source.
+  ghost predicate HardCopy(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, step: Step)
+  {
+    hide *;
+    exists err: int ::
+      C.CreateHardLinkSpec(fs, context.now, context.trusted, step.after, job.src, job.dst, step.ok, err,
+                           Follows(settings, job)) &&
+      step.parts ==
+      if step.ok then []
+      else if err == Errno.EEXIST && raw.force then [Diag(LinkReplacement())]
+      else [Diag(LinkFailure("cp: cannot create hard link", job.dst, job.src, err))]
+  }
+
+  // Whether the source that is not a directory is read and written, rather than linked to.
+  predicate CopiesData(raw: CpCmdRaw, source: FileStatus)
+  {
+    !raw.symbolicLink && !raw.link && (source.kind == RegularKind || (ReadsContents(raw) && !IsSymlink(source)))
+  }
+
+  // The copy of a source that is not a directory, up to the point where GNU remembers the destination.
+  ghost predicate FileMade(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, source: FileStatus,
+    destination: Destination, vacant: bool, step: Step)
+  {
+    if raw.symbolicLink then SymbolicCopy(context, raw, job, fs, step)
+    else if raw.link then HardCopy(context, settings, raw, job, fs, step)
+    else if CopiesData(raw, source) then DataCopied(context, settings, raw, job, fs, source, vacant, step)
+    else LinkCopied(context, settings, raw, job, fs, destination, vacant, step)
+  }
+
+  // GNU remembers the destinations of its operands.
+  ghost predicate Recorded(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, recorded: Memory)
+  {
+    if job.ancestors == [] && settings.several then
+      exists present: Lookup ::
+        Looked(context, fs, job.dst, false, present) &&
+        recorded ==
+        if present.Found? then memory.(made := memory.made + [Remembered(job.dst, present.status.hostKey)])
+        else memory
+    else recorded == memory
+  }
+
+  // A new symbolic link gets the times of the source too.
+  ghost predicate LinkTimed(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, source: FileStatus, step: Step)
+  {
+    if raw.symbolicLink || (!raw.link && !CopiesData(raw, source)) then
+      Timed(context, settings, fs, job.dst, false, source, "cp: preserving times for", step)
+    else step == Step(fs, [], true)
+  }
+
+  // The copy of a source that is not a directory.
+  ghost predicate FileCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, destination: Destination, ready: Readiness, parts: seq<Part>, visit: Visit)
+    requires ready.Ready?
+  {
+    exists copied: Step ::
+      FileMade(context, settings, raw, job, ready.after, source, destination, ready.vacant, copied) &&
+      if !copied.ok then
+        Undone(context, raw, job, copied.after, WithoutCopy(memory, source.hostKey), ready.backup,
+               parts + copied.parts, false, visit)
+      else
+        exists recorded: Memory ::
+          Recorded(context, settings, job, copied.after, memory, recorded) &&
+          exists times: Step ::
+            LinkTimed(context, settings, raw, job, copied.after, source, times) &&
+            visit == Visit(times.after, recorded, parts + copied.parts + times.parts, times.ok, false, [])
+  }
+
+  // ----- Directories -----
+
+  // The destination directory is there for the copy of the entries: a new one, or the one that existed.
+  // `status` is the status of a new one, and `restore` says that cp changed its permissions for the copy.
+  datatype DirectoryReady =
+    | NoDirectory(after: FileSystem, parts: seq<Part>)
+    | DirectoryAt(after: FileSystem, memory: Memory, parts: seq<Part>, made: bool, covered: bool,
+                  status: Lookup, restore: bool)
+
+  function DirectoryCreateMode(settings: Settings, source: FileStatus): bv32
+  {
+    source.mode & !Withheld(settings, source)
+  }
+
+  // A new directory gets the permissions of the source without the withheld ones, and is made searchable and
+  // writable for its owner if it is not. The first one that is made under an operand is remembered, so that cp
+  // notices when it meets it again in the source.
+  ghost predicate DirectoryMade(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, ready: DirectoryReady)
+  {
+    hide *;
+    exists created: FileSystem, ok: bool, err: int ::
+      C.CreateDirectorySpec(fs, context.now, context.trusted, context.umask, created, job.dst,
+                            DirectoryCreateMode(settings, source), ok, err) &&
+      if !ok then ready == NoDirectory(created, [Diag(Failure("cp: cannot create directory", job.dst, err))])
+      else
+        exists status: Lookup ::
+          Looked(context, created, job.dst, false, status) &&
+          if status.Unfound? then
+            ready == NoDirectory(created, [Diag(Failure("cp: cannot stat", job.dst, status.err))])
+          else DirectoryOpened(context, settings, raw, job, created, memory, status.status, ready)
+  }
+
+  // The directory that was just made, which has the status `status`.
+  ghost predicate DirectoryOpened(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, created: FileSystem, memory: Memory,
+    status: FileStatus, ready: DirectoryReady)
+  {
+    var recorded := if job.covered then memory else WithCopy(memory, status.hostKey, job.dst);
+    var said := if raw.verbose then [Out(CopiedText(job.src, job.dst, None))] else [];
+    if OwnerFull(status.mode) then ready == DirectoryAt(created, recorded, said, true, true, Found(status), false)
+    else
+      exists widened: Step ::
+        ModeSet(context, created, job.dst, WithOwnerFull(status.mode), "cp: setting permissions for", widened) &&
+        if !widened.ok then ready == NoDirectory(widened.after, widened.parts)
+        else ready == DirectoryAt(widened.after, recorded, said + widened.parts, true, true, Found(status), true)
+  }
+
+  // The destination directory that is there is used; otherwise one is made.
+  ghost predicate DirectoryPrepared(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, memory: Memory, source: FileStatus,
+    destination: Destination, ready: Readiness, directory: DirectoryReady)
+    requires ready.Ready?
+  {
+    if !ready.vacant && destination.Present? && IsDirectory(destination.status) then
+      directory == DirectoryAt(ready.after, memory, [], false, job.covered, Found(destination.status), false)
+    else DirectoryMade(context, settings, raw, job, ready.after, memory, source, directory)
+  }
+
+  // --one-file-system: a directory on another device than the directory above it is copied without its entries.
+  predicate Crosses(raw: CpCmdRaw, job: Job, source: FileStatus)
+  {
+    raw.oneFileSystem && job.ancestors != [] &&
+    job.ancestors[|job.ancestors| - 1].device != source.hostKey.device
+  }
+
+  function Child(job: Job, source: FileStatus, name: string, vacant: bool, covered: bool): Job
+  {
+    Job(Concat(job.src, name), Concat(job.dst, name), vacant, false, job.ancestors + [source.hostKey], covered,
+        job.topSrc, job.topDst)
+  }
+
+  // The copies of the entries, one after the other. A copy that finds it copies a directory into itself is the
+  // last one.
+  ghost predicate Traversed(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, source: FileStatus, names: seq<Entry>,
+    vacant: bool, covered: bool, fs: FileSystem, memory: Memory, visit: Visit)
+    decreases visit, 0
+  {
+    var children := visit.children;
+    |children| <= |names| &&
+    (|children| < |names| ==> |children| > 0 && children[|children| - 1].intoSelf) &&
+    (forall i | 0 <= i < |children| - 1 :: !children[i].intoSelf) &&
+    forall i: nat | i < |children| ::
+      EntryCopied(context, settings, raw, job, source, names, vacant, covered, fs, memory, children, i)
+  }
+
+  // The copy of the entry `i` starts where the copy of the entry before it ended.
+  ghost predicate EntryCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, source: FileStatus, names: seq<Entry>,
+    vacant: bool, covered: bool, fs: FileSystem, memory: Memory, children: seq<Visit>, i: nat)
+    requires i < |children| <= |names|
+    decreases children[i], 6
+  {
+    Copied(context, settings, raw, Child(job, source, names[i].name, vacant, covered),
+           if i == 0 then fs else children[i - 1].after, if i == 0 then memory else children[i - 1].memory,
+           children[i])
+  }
+
+  function ChildParts(children: seq<Visit>): seq<Part>
+  {
+    Sequences.Concat(seq(|children|, i requires 0 <= i < |children| => children[i].parts))
+  }
+
+  predicate AllSucceeded(children: seq<Visit>)
+  {
+    forall i | 0 <= i < |children| :: children[i].ok
+  }
+
+  predicate AnyIntoSelf(children: seq<Visit>)
+  {
+    exists i | 0 <= i < |children| :: children[i].intoSelf
+  }
+
+  // What copying the entries of a directory did.
+  datatype Gathered = Gathered(after: FileSystem, memory: Memory, parts: seq<Part>, ok: bool, intoSelf: bool)
+
+  // The entries of a source directory are copied into the destination directory. `visit` is the copy of the
+  // directory, whose children are the copies of the entries.
+  ghost predicate Entries(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, source: FileStatus, vacant: bool,
+    covered: bool, fs: FileSystem, memory: Memory, visit: Visit, gathered: Gathered)
+    decreases visit, 1
+  {
+    hide *;
+    if Crosses(raw, job, source) then visit.children == [] && gathered == Gathered(fs, memory, [], true, false)
+    else
+      exists listed: seq<Entry>, err: int ::
+        Listed(context, fs, job.src, listed, err) &&
+        if err != 0 then
+          visit.children == [] &&
+          gathered == Gathered(fs, memory, [Diag(Failure("cp: cannot access", job.src, err))], false, false)
+        else
+          exists names: seq<Entry> ::
+            InodeOrder(listed, names) &&
+            Traversed(context, settings, raw, job, source, names, vacant, covered, fs, memory, visit) &&
+            var children := visit.children;
+            gathered == Gathered(if children == [] then fs else children[|children| - 1].after,
+                                 if children == [] then memory else children[|children| - 1].memory,
+                                 ChildParts(children), AllSucceeded(children), AnyIntoSelf(children))
+  }
+
+  // All permissions, and the set-group-ID bit that the new directory got from its parent.
+  function NewDirectoryMode(status: FileStatus): bv32
+  {
+    511 | (status.mode & 1024)
+  }
+
+  // The permissions of a destination directory after its entries are in it. cp gives a new one back what it
+  // withheld or added.
+  ghost predicate DirectoryMode(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, ready: DirectoryReady,
+    step: Step)
+    requires ready.DirectoryAt?
+  {
+    hide *;
+    if settings.keepMode then ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", step)
+    else if !ready.made then step == Step(fs, [], true)
+    else
+      var status := ready.status;
+      status.Found? &&
+      if settings.defaultMode then
+        ModeSet(context, fs, job.dst, Without(NewDirectoryMode(status.status), context.umask),
+                "cp: setting permissions for", step)
+      else WithheldRestored(context, settings, job, fs, source, status.status, ready.restore, step)
+  }
+
+  // A new directory gets back the permissions that were withheld from it.
+  ghost predicate WithheldRestored(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, status: FileStatus,
+    restore: bool, step: Step)
+  {
+    hide *;
+    var withheld := Without(Withheld(settings, source), context.umask);
+    if restore then Restored(context, settings, job, fs, Union(status.mode, withheld), step)
+    else if withheld == 0 then step == Step(fs, [], true)
+    else
+      exists present: Lookup ::
+        Looked(context, fs, job.dst, false, present) &&
+        if present.Unfound? then step == Step(fs, [Diag(Failure("cp: cannot stat", job.dst, present.err))], false)
+        else if Has(present.status.mode, withheld) then step == Step(fs, [], true)
+        else Restored(context, settings, job, fs, Union(present.status.mode, withheld), step)
+  }
+
+  // Restoring permissions fails the run only if attributes were asked for.
+  ghost predicate Restored(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, mode: bv32, step: Step)
+  {
+    exists restored: Step ::
+      ModeSet(context, fs, job.dst, mode, "cp: preserving permissions for", restored) &&
+      step == restored.(ok := restored.ok || !settings.strict)
+  }
+
+  // Times and then permissions of a destination directory.
+  ghost predicate DirectoryAttributes(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, ready: DirectoryReady,
+    step: Step)
+    requires ready.DirectoryAt?
+  {
+    exists times: Step ::
+      Timed(context, settings, fs, job.dst, true, source, "cp: preserving times for", times) &&
+      if !times.ok then step == times
+      else
+        exists mode: Step ::
+          DirectoryMode(context, settings, job, times.after, source, ready, mode) &&
+          step == Step(mode.after, times.parts + mode.parts, mode.ok)
+  }
+
+  // The copy of a directory: the destination directory, the entries, and then the attributes.
+  ghost predicate DirectoryCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, destination: Destination, ready: Readiness, parts: seq<Part>, visit: Visit)
+    requires ready.Ready?
+    decreases visit, 2
+  {
+    hide *;
+    if source.hostKey in job.ancestors then
+      Undone(context, raw, job, ready.after, WithoutCopy(memory, source.hostKey), ready.backup,
+             parts + [Diag("cp: cannot copy cyclic symbolic link " + Quoted(job.src) + "\n")], false, visit)
+    else
+      exists directory: DirectoryReady ::
+        DirectoryPrepared(context, settings, raw, job, memory, source, destination, ready, directory) &&
+        if directory.NoDirectory? then
+          Undone(context, raw, job, directory.after, WithoutCopy(memory, source.hostKey), ready.backup,
+                 parts + directory.parts, false, visit)
+        else
+          exists gathered: Gathered ::
+            Entries(context, settings, raw, job, source, directory.made, directory.covered, directory.after,
+                    directory.memory, visit, gathered) &&
+            exists recorded: Memory ::
+              Recorded(context, settings, job, gathered.after, gathered.memory, recorded) &&
+              exists attributes: Step ::
+                DirectoryAttributes(context, settings, job, gathered.after, source, directory, attributes) &&
+                visit == Visit(attributes.after, recorded,
+                               parts + directory.parts + gathered.parts + attributes.parts,
+                               gathered.ok && attributes.ok, gathered.intoSelf, visit.children)
+  }
+
+  // ----- The table of copied files -----
+
+  // Whether cp remembers the destination of this source, to link later names of the same file to it.
+  predicate Remembers(settings: Settings, raw: CpCmdRaw, job: Job, source: FileStatus)
+  {
+    if IsDirectory(source) then job.ancestors == []
+    else
+      settings.keepLinks && !raw.link &&
+      (source.linkCount > 1 || (job.ancestors == [] && settings.dereference == DerefCommandLine) ||
+       settings.dereference == DerefAlways)
+  }
+
+  // The source was copied before if the table has its identity and cp looks there. Such a source is a second
+  // name of a file, or a directory that cp meets again.
+  ghost predicate Tabulated(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory,
+    source: FileStatus, destination: Destination, ready: Readiness, parts: seq<Part>, visit: Visit)
+    requires ready.Ready?
+    decreases visit, 3
+  {
+    hide *;
+    var remembers := Remembers(settings, raw, job, source);
+    if (IsDirectory(source) || remembers) && source.hostKey in memory.copies then
+      var earlier := memory.copies[source.hostKey];
+      if IsDirectory(source) then
+        exists itself: bool ::
+          SameName(context, ready.after, job.src, false, earlier, HeldEntry(settings, earlier), itself) &&
+          if itself then
+            Undone(context, raw, job, ready.after, memory, ready.backup,
+                   parts + [Diag("cp: cannot copy a directory, " + Quoted(job.topSrc) + ", into itself, " +
+                                 Quoted(job.topDst) + "\n")], true, visit)
+          else
+            exists repeated: bool ::
+              SameName(context, ready.after, job.dst, HeldEntry(settings, job.dst), earlier,
+                       HeldEntry(settings, earlier), repeated) &&
+              if repeated then
+                visit == Visit(ready.after, memory,
+                               parts + [Diag("cp: warning: source directory " + Quoted(job.topSrc) +
+                                             " specified more than once\n")], true, false, [])
+              else if Follows(settings, job) then
+                DirectoryCopied(context, settings, raw, job, ready.after, memory, source, destination, ready, parts,
+                                visit)
+              else
+                Undone(context, raw, job, ready.after, memory, ready.backup,
+                       parts + [Diag("cp: will not create hard link " + Quoted(job.dst) + " to directory " +
+                                     Quoted(earlier) + "\n")], false, visit)
+      else
+        exists after: FileSystem, linked: seq<Part>, ok: bool ::
+          Aliased(context, settings, job, ready.after, earlier, after, linked, ok) &&
+          if ok then visit == Visit(after, memory, parts + linked, true, false, [])
+          else Undone(context, raw, job, after, memory, ready.backup, parts + linked, false, visit)
+    else
+      var table := if remembers then WithCopy(memory, source.hostKey, job.dst) else memory;
+      if IsDirectory(source) then
+        DirectoryCopied(context, settings, raw, job, ready.after, table, source, destination, ready, parts, visit)
+      else
+        FileCopied(context, settings, raw, job, ready.after, table, source, destination, ready, parts, visit)
+  }
+
+  // ----- One source -----
+
+  // The destination is a symbolic link that cp made for an earlier operand.
+  ghost predicate ThroughMadeLink(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, through: bool)
+  {
+    if job.ancestors == [] && settings.several && settings.backup == NoBackups then
+      exists present: Lookup ::
+        Looked(context, fs, job.dst, false, present) &&
+        if present.Found? && IsSymlink(present.status) then
+          Seen(context, fs, memory.made, job.dst, present.status.hostKey, through)
+        else !through
+    else !through
+  }
+
+  // The way is free. cp refuses to write through a link that it made for an earlier operand, then it names the
+  // copy and looks into the table.
+  ghost predicate Delivered(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, memory: Memory, source: FileStatus,
+    destination: Destination, ready: Readiness, visit: Visit)
+    requires ready.Ready?
+    decreases visit, 4
+  {
+    hide *;
+    exists through: bool ::
+      ThroughMadeLink(context, settings, job, ready.after, memory, through) &&
+      if through then
+        visit == Visit(ready.after, memory,
+                       ready.parts + [Diag("cp: will not copy " + Quoted(job.src) + " through just-created symlink " +
+                                           Quoted(job.dst) + "\n")], false, false, [])
+      else
+        var said := if raw.verbose && !IsDirectory(source) then [Out(CopiedText(job.src, job.dst, ready.backup))]
+                    else [];
+        Tabulated(context, settings, raw, job, ready.after, memory, source, destination, ready,
+                  ready.parts + said, visit)
+  }
+
+  // The operand was given before. Directories are left to the table of copied files.
+  ghost predicate Repeated(
+    context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, source: FileStatus, seen: bool)
+  {
+    if job.ancestors == [] && settings.several && !IsDirectory(source) && settings.backup == NoBackups then
+      Seen(context, fs, memory.sources, job.src, source.hostKey, seen)
+    else !seen
+  }
+
+  // The source is looked at; an operand that was given before is only warned about.
+  ghost predicate Copied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, job: Job, fs: FileSystem, memory: Memory, visit: Visit)
+    decreases visit, 5
+  {
+    hide *;
+    if |job.ancestors| >= DepthLimit then
+      visit == Visit(fs, memory, [Diag(Failure("cp: cannot stat", job.src, Errno.ENAMETOOLONG))], false, false, [])
+    else
+      exists found: Lookup ::
+        Looked(context, fs, job.src, Follows(settings, job), found) &&
+        if found.Unfound? then
+          visit == Visit(fs, memory, [Diag(Failure("cp: cannot stat", job.src, found.err))], false, false, [])
+        else
+          var source := found.status;
+          if IsDirectory(source) && !raw.recursive then
+            visit == Visit(fs, memory, [Diag("cp: -r not specified; omitting directory " + Quoted(job.src) + "\n")],
+                           false, false, [])
+          else
+            var tracked := job.ancestors == [] && settings.several;
+            exists seen: bool ::
+              Repeated(context, settings, job, fs, memory, source, seen) &&
+              if seen then
+                visit == Visit(fs, memory,
+                               [Diag("cp: warning: source file " + Quoted(job.src) + " specified more than once\n")],
+                               true, false, [])
+              else
+                var noted := if tracked then
+                               memory.(sources := memory.sources + [Remembered(job.src, source.hostKey)])
+                             else memory;
+                exists destination: Destination ::
+                  Destined(context, settings, raw, job, fs, source, destination) &&
+                  if destination.Unreadable? then
+                    visit == Visit(fs, noted, [Diag(Failure("cp: cannot stat", job.dst, destination.err))], false,
+                                   false, [])
+                  else
+                    exists ready: Readiness ::
+                      Prepared(context, settings, raw, job, fs, noted, source, destination, ready) &&
+                      if ready.Stopped? then
+                        visit == Visit(ready.after, ready.memory, ready.parts, ready.ok, false, [])
+                      else Delivered(context, settings, raw, job, noted, source, destination, ready, visit)
+  }
+
+  // ----- --parents -----
+
+  // A directory name of `arg` ends before the slash at `i`.
+  predicate Boundary(arg: string, i: nat)
+  {
+    0 < i < |arg| && arg[i] == '/' && arg[i - 1] != '/'
+  }
+
+  // The directories above the last name of `arg`, the outermost first: "a" and "a/b" for "a/b/c".
+  ghost predicate ParentNames(arg: string, parents: seq<string>)
+  {
+    (forall k | 0 <= k < |parents| :: |parents[k]| < |arg| && Boundary(arg, |parents[k]|) &&
+                                      parents[k] == arg[..|parents[k]|]) &&
+    (forall k, l | 0 <= k < l < |parents| :: |parents[k]| < |parents[l]|) &&
+    forall i: nat | Boundary(arg, i) :: exists k | 0 <= k < |parents| :: |parents[k]| == i
+  }
+
+  // A parent directory whose attributes cp restores after the copy: the source directory `name`, the destination
+  // directory `path`, the status of the source, and the permissions to give back if cp changed them.
+  datatype Protection = Protection(name: string, path: Path, source: FileStatus, restore: bool, mode: bv32)
+
+  datatype ParentStep = ParentStep(after: FileSystem, parts: seq<Part>, ok: bool, missing: bool,
+                                   protection: seq<Protection>)
+
+  // GNU reads the status of the source directory of a parent only if it makes the destination directory or
+  // restores attributes.
+  ghost predicate SourceWanted(
+    context: Observed, fs: FileSystem, name: string, wanted: bool, found: Lookup)
+  {
+    if wanted then Looked(context, fs, name, true, found) else found == Unfound(0)
+  }
+
+  predicate FoundDirectory(found: Lookup)
+  {
+    found.Found? && IsDirectory(found.status)
+  }
+
+  predicate RestoresParents(settings: Settings)
+  {
+    settings.keepOwnership || settings.keepMode || settings.keepTimes
+  }
+
+  ghost predicate AttributesFailure(name: string, err: int, fs: FileSystem, step: ParentStep)
+  {
+    step == ParentStep(fs, [Diag(Failure("cp: failed to get attributes of", name, err))], false, step.missing, [])
+  }
+
+  // The permissions that are withheld from a new parent directory, and those it is made with.
+  function ParentWithheld(settings: Settings, source: FileStatus): bv32
+  {
+    source.mode & (if settings.keepOwnership then 63 else if settings.keepMode then 18 else 0)
+  }
+
+  function ParentCreateMode(settings: Settings, source: FileStatus): bv32
+  {
+    (if settings.defaultMode then 511 else source.mode) & 4095 & !ParentWithheld(settings, source)
+  }
+
+  // A missing parent directory: cp makes it with the permissions of the source directory.
+  ghost predicate MissingParent(
+    context: Observed, settings: Settings, fs: FileSystem, name: string, path: Path, source: FileStatus,
+    said: bool, step: ParentStep)
+  {
+    hide *;
+    step.missing &&
+    exists created: FileSystem, ok: bool, err: int ::
+      C.CreateDirectorySpec(fs, context.now, context.trusted, context.umask, created, path,
+                            ParentCreateMode(settings, source), ok, err) &&
+      if !ok then
+        step == ParentStep(created, [Diag(Failure("cp: cannot make directory", path, err))], false, true, [])
+      else
+        CreatedParent(context, settings, created, name, path, source, said, step)
+  }
+
+  // The parent directory that was just made.
+  ghost predicate CreatedParent(
+    context: Observed, settings: Settings, created: FileSystem, name: string, path: Path, source: FileStatus,
+    said: bool, step: ParentStep)
+  {
+    hide *;
+    var verbose := if said then [Out(name + " -> " + path + "\n")] else [];
+    exists made: Lookup ::
+      Looked(context, created, path, false, made) &&
+      if made.Unfound? then
+        step == ParentStep(created, verbose + [Diag(Failure("cp: failed to get attributes of", path, made.err))],
+                           false, true, [])
+      else KeptParent(context, settings, created, name, path, source, made.status, verbose, step)
+  }
+
+  // The permissions of the new parent directory: what was withheld is given back after the copy, and the
+  // directory is made searchable and writable for its owner until then.
+  ghost predicate KeptParent(
+    context: Observed, settings: Settings, created: FileSystem, name: string, path: Path, source: FileStatus,
+    status: FileStatus, verbose: seq<Part>, step: ParentStep)
+  {
+    hide *;
+    var withheld := ParentWithheld(settings, source);
+    var back := if Has(status.mode, withheld) then withheld else Without(withheld, context.umask);
+    var restore := !settings.keepMode && (!Has(status.mode, back) || !OwnerFull(status.mode));
+    var protection := [Protection(name, path, source, restore, Union(status.mode, back))];
+    if OwnerFull(status.mode) then step == ParentStep(created, verbose, true, true, protection)
+    else
+      exists widened: Step ::
+        ModeSet(context, created, path, WithOwnerFull(status.mode), "cp: setting permissions for", widened) &&
+        step == ParentStep(widened.after, verbose + widened.parts, widened.ok, true,
+                           if widened.ok then protection else [])
+  }
+
+  // One parent directory of the destination.
+  ghost predicate ParentMade(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, name: string, fs: FileSystem,
+    step: ParentStep)
+  {
+    hide *;
+    reveal FoundDirectory();
+    var path := Concat(directory, name);
+    exists present: Lookup ::
+      Looked(context, fs, path, true, present) &&
+      step.missing == present.Unfound? &&
+      var wanted := present.Unfound? || RestoresParents(settings);
+      exists found: Lookup ::
+        SourceWanted(context, fs, name, wanted, found) &&
+        if wanted && !FoundDirectory(found) then
+          AttributesFailure(name, if found.Unfound? then found.err else Errno.ENOTDIR, fs, step)
+        else if present.Unfound? then
+          MissingParent(context, settings, fs, name, path, found.status, raw.verbose, step)
+        else if !IsDirectory(present.status) then
+          step == ParentStep(fs, [Diag("cp: " + Quoted(path) + " exists but is not a directory\n")], false, false, [])
+        else
+          step == ParentStep(fs, [], true, false,
+                             if wanted then [Protection(name, path, found.status, false, 0)] else [])
+  }
+
+  // The parent directories of a destination. `newParent` says that the last one that cp looked at was missing;
+  // GNU then takes the destination to be missing, and keeps the answer for operands without a parent.
+  datatype ParentsMade = ParentsMade(after: FileSystem, parts: seq<Part>, ok: bool, newParent: bool,
+                                     protections: seq<Protection>)
+
+  function StepParts(steps: seq<ParentStep>): seq<Part>
+  {
+    Sequences.Concat(seq(|steps|, i requires 0 <= i < |steps| => steps[i].parts))
+  }
+
+  function StepProtections(steps: seq<ParentStep>): seq<Protection>
+  {
+    Sequences.Concat(seq(|steps|, i requires 0 <= i < |steps| => steps[i].protection))
+  }
+
+  ghost predicate StepsMade(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, names: seq<string>, fs: FileSystem,
+    steps: seq<ParentStep>)
+  {
+    |steps| <= |names| &&
+    (|steps| < |names| ==> |steps| > 0 && !steps[|steps| - 1].ok) &&
+    (forall i | 0 <= i < |steps| - 1 :: steps[i].ok) &&
+    forall i: nat | i < |steps| :: ParentStepMade(context, settings, raw, directory, names, fs, steps, i)
+  }
+
+  ghost predicate ParentStepMade(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, names: seq<string>, fs: FileSystem,
+    steps: seq<ParentStep>, i: nat)
+    requires i < |steps| <= |names|
+  {
+    ParentMade(context, settings, raw, directory, names[i], if i == 0 then fs else steps[i - 1].after, steps[i])
+  }
+
+  ghost predicate MadeParents(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, arg: string, fs: FileSystem,
+    newParent: bool, made: ParentsMade)
+  {
+    hide *;
+    if !exists i: nat :: Boundary(arg, i) then made == ParentsMade(fs, [], true, newParent, [])
+    else
+      var above := DirName(Concat(directory, arg));
+      exists present: Lookup ::
+        Looked(context, fs, above, true, present) &&
+        if present.Found? && IsDirectory(present.status) then made == ParentsMade(fs, [], true, false, [])
+        else if present.Found? then
+          made == ParentsMade(fs, [Diag("cp: " + Quoted(above) + " exists but is not a directory\n")], false,
+                              newParent, [])
+        else
+          exists names: seq<string>, steps: seq<ParentStep> ::
+            ParentNames(arg, names) && StepsMade(context, settings, raw, directory, names, fs, steps) &&
+            |steps| > 0 &&
+            var last := steps[|steps| - 1];
+            made == ParentsMade(last.after, StepParts(steps), last.ok, last.missing, StepProtections(steps))
+  }
+
+  // The attributes of one parent directory after the copy.
+  ghost predicate Protected(context: Observed, settings: Settings, fs: FileSystem, protection: Protection, step: Step)
+  {
+    exists times: Step ::
+      Timed(context, settings, fs, protection.path, true, protection.source, "cp: failed to preserve times for",
+            times) &&
+      if !times.ok then step == times
+      else
+        exists mode: Step ::
+          ProtectedMode(context, settings, times.after, protection, mode) &&
+          step == Step(mode.after, times.parts + mode.parts, mode.ok)
+  }
+
+  ghost predicate ProtectedMode(
+    context: Observed, settings: Settings, fs: FileSystem, protection: Protection, step: Step)
+  {
+    if settings.keepMode then
+      ModeSet(context, fs, protection.path, protection.source.mode, "cp: preserving permissions for", step)
+    else if protection.restore then
+      ModeSet(context, fs, protection.path, protection.mode, "cp: failed to preserve permissions for", step)
+    else step == Step(fs, [], true)
+  }
+
+  // GNU restores the attributes from the innermost directory outwards, and stops at the first failure.
+  ghost predicate Reprotected(
+    context: Observed, settings: Settings, fs: FileSystem, protections: seq<Protection>, step: Step)
+    decreases |protections|
+  {
+    if protections == [] then step == Step(fs, [], true)
+    else
+      exists first: Step ::
+        Protected(context, settings, fs, protections[|protections| - 1], first) &&
+        if !first.ok then step == first
+        else
+          exists rest: Step ::
+            Reprotected(context, settings, first.after, protections[..|protections| - 1], rest) &&
+            step == Step(rest.after, first.parts + rest.parts, rest.ok)
+  }
+
+  // ----- The operands -----
+
+  // What the copy of one operand into a directory did.
+  datatype Operand = Operand(after: FileSystem, memory: Memory, newParent: bool, parts: seq<Part>, ok: bool)
+
+  function OperandJob(src: string, dst: Path, vacant: bool, unopened: bool): Job
+  {
+    Job(src, dst, vacant, unopened, [], false, src, dst)
+  }
+
+  // One source operand in the directory `directory`.
+  ghost predicate CopiedInto(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, arg: string, fs: FileSystem,
+    memory: Memory, newParent: bool, operand: Operand)
+  {
+    var source := if raw.stripTrailingSlashes then Stripped(arg) else arg;
+    if raw.parents then
+      var trimmed := Stripped(source);
+      exists made: ParentsMade ::
+        MadeParents(context, settings, raw, directory, trimmed, fs, newParent, made) &&
+        if !made.ok then operand == Operand(made.after, memory, made.newParent, made.parts, false)
+        else
+          exists visit: Visit ::
+            Copied(context, settings, raw, OperandJob(source, Concat(directory, trimmed), made.newParent, false),
+                   made.after,
+                   memory, visit) &&
+            exists protected: Step ::
+              Reprotected(context, settings, visit.after, made.protections, protected) &&
+              operand == Operand(protected.after, visit.memory, made.newParent,
+                                 made.parts + visit.parts + protected.parts, visit.ok && protected.ok)
+    else
+      var base := BaseName(source);
+      // For "dir/.." the copy goes into the directory itself.
+      var name := if base == ".." then "." else base;
+      exists visit: Visit ::
+        Copied(context, settings, raw, OperandJob(source, Concat(directory, name), newParent, false), fs, memory,
+               visit) &&
+        operand == Operand(visit.after, visit.memory, newParent, visit.parts, visit.ok)
+  }
+
+  function OperandParts(operands: seq<Operand>): seq<Part>
+  {
+    Sequences.Concat(seq(|operands|, i requires 0 <= i < |operands| => operands[i].parts))
+  }
+
+  predicate AllOperandsCopied(operands: seq<Operand>)
+  {
+    forall i | 0 <= i < |operands| :: operands[i].ok
+  }
+
+  const NoMemory := Memory(map[], [], [])
+
+  // The sources in the directory `directory`, one after another.
+  ghost predicate CopiedAll(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, sources: seq<string>,
+    fs: FileSystem, after: FileSystem, report: Report)
+  {
+    var each := settings.(several := |sources| >= 2, held := Some(directory));
+    exists operands: seq<Operand> ::
+      |operands| == |sources| &&
+      (forall i: nat | i < |operands| :: OperandCopied(context, each, raw, directory, sources, fs, operands, i)) &&
+      after == (if operands == [] then fs else operands[|operands| - 1].after) &&
+      report == Report(OperandParts(operands), if AllOperandsCopied(operands) then 0 else 1)
+  }
+
+  // The copy of the source `i` starts where the copy of the source before it ended.
+  ghost predicate OperandCopied(
+    context: Observed, settings: Settings, raw: CpCmdRaw, directory: string, sources: seq<string>,
+    fs: FileSystem, operands: seq<Operand>, i: nat)
+    requires i < |operands| <= |sources|
+  {
+    CopiedInto(context, settings, raw, directory, sources[i], if i == 0 then fs else operands[i - 1].after,
+               if i == 0 then NoMemory else operands[i - 1].memory, i > 0 && operands[i - 1].newParent, operands[i])
+  }
+
+  // Where the single source goes, and whether a backup is still made of what is there.
+  ghost predicate Redirected(
+    context: Observed, settings: Settings, raw: CpCmdRaw, source: string, dest: string, newDst: bool,
+    fs: FileSystem, target: Path, kind: BackupKind)
+  {
+    if raw.force && settings.backup != NoBackups && source == dest && !newDst then
+      exists present: Lookup ::
+        Looked(context, fs, dest, true, present) &&
+        if present.Found? && present.status.kind == RegularKind then
+          kind == NoBackups && BackupName(context, settings.backup, settings.suffix, fs, dest, target)
+        else target == dest && kind == settings.backup
+    else target == dest && kind == settings.backup
+  }
+
+  // Two operands whose second is not a directory. `newDst` says that there is nothing at the destination.
+  ghost predicate CopiedOnto(
+    context: Observed, settings: Settings, raw: CpCmdRaw, source: string, dest: string, newDst: bool,
+    fs: FileSystem, after: FileSystem, report: Report)
+  {
+    hide *;
+    if raw.parents then
+      after == fs &&
+      report == Rejected(UsageText("cp: with --parents, the destination must be a directory"), 1)
+    else
+      // With -f and a backup, "cp a a" copies a to its backup name.
+      exists target: Path, kind: BackupKind ::
+        Redirected(context, settings, raw, source, dest, newDst, fs, target, kind) &&
+        exists visit: Visit ::
+          Copied(context, settings.(backup := kind), raw, OperandJob(source, target, false, newDst), fs, NoMemory,
+                 visit) &&
+          after == visit.after && report == Report(visit.parts, if visit.ok then 0 else 1)
+  }
+
+  // ----- The run -----
+
+  ghost function TargetText(what: Bytes, path: Path, found: Lookup): Bytes
+  {
+    Failure(what, path, if found.Unfound? then found.err else Errno.ENOTDIR)
+  }
+
+  // The operands, after GNU's do_copy.
+  ghost predicate Ran(
+    context: Observed, settings: Settings, raw: CpCmdRaw, fs: FileSystem, after: FileSystem, report: Report)
+  {
+    hide *;
+    var operands := raw.operands;
+    var target := raw.targetDirectory;
+    if operands == [] then
+      after == fs && report == Rejected(UsageText("cp: missing file operand"), 1)
+    else if |operands| == 1 && target.None? then
+      after == fs &&
+      report == Rejected(UsageText("cp: missing destination file operand after " + Quoted(operands[0])), 1)
+    else if raw.noTargetDirectory && target.Some? then
+      after == fs &&
+      report == Rejected("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n", 1)
+    else if raw.noTargetDirectory && |operands| > 2 then
+      after == fs && report == Rejected(UsageText("cp: extra operand " + Quoted(operands[2])), 1)
+    else if raw.noTargetDirectory then
+      CopiedOnto(context, settings, raw, operands[0], operands[1], false, fs, after, report)
+    else if target.Some? then
+      exists found: Lookup ::
+        Looked(context, fs, target.value, true, found) &&
+        if found.Found? && IsDirectory(found.status) then
+          CopiedAll(context, settings, raw, target.value, operands, fs, after, report)
+        else after == fs && report == Rejected(TargetText("cp: target directory", target.value, found), 1)
+    else
+      var last := operands[|operands| - 1];
+      exists found: Lookup ::
+        Looked(context, fs, last, true, found) &&
+        if found.Found? && IsDirectory(found.status) then
+          CopiedAll(context, settings, raw, last, operands[..|operands| - 1], fs, after, report)
+        else if |operands| > 2 then
+          after == fs && report == Rejected(TargetText("cp: target", last, found), 1)
+        else
+          CopiedOnto(context, settings, raw, operands[0], last,
+                     found.Unfound? && found.err == Errno.ENOENT, fs, after, report)
+  }
+
+  // The file system effect of the run and what it prints.
+  twostate predicate PreparedSpec(raw: CpCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+  {
+    hide *;
+    io.dirHandles() == old(io.dirHandles()) && io.stdin().bytes == old(io.stdin()).bytes &&
+    var context := Observed(old(io.now()), old(io.umask()), old(io.credentials()), old(io.trustedFilesystem()),
+                            old(io.trustedStreams()), old(io.stdin()), old(io.trustedNativeFailures()),
+                            io.statusObservations(), old(io.dirHandles()));
+    var untouched := io.fs() == old(io.fs());
+    match raw.mode
+    case ModeRun =>
+      exists setup: Setup ::
+        Configure(old(io.env()), raw, setup) &&
+        if setup.Refused? then untouched && report == setup.report
+        else Ran(context, setup.settings, raw, old(io.fs()), io.fs(), report)
+    case ModeHelp => untouched && report == Printed(Utf8.Encode(HelpText()), 0)
+    case ModeVersion => untouched && report == Printed(Utf8.Encode(VersionText()), 0)
+    case ModeManyTargets => untouched && report == Rejected("cp: multiple target directories specified\n", 1)
+    case ModeInvalidUpdate(text) =>
+      untouched && report == Rejected(CliText.InvalidWordText("cp", "--update", text, UpdateWords()), 1)
+    case ModeInvalidPreserve(text) =>
+      untouched && report == Rejected(CliText.InvalidWordText("cp", "--preserve", text, AttributeWords()), 1)
+    case ModeInvalidNoPreserve(text) =>
+      untouched && report == Rejected(CliText.InvalidWordText("cp", "--no-preserve", text, AttributeWords()), 1)
+    case ModeInvalidSparse(text) =>
+      untouched && report == Rejected(CliText.InvalidWordText("cp", "--sparse", text, SparseWords()), 1)
+    case ModeInvalidReflink(text) =>
+      untouched && report == Rejected(CliText.InvalidWordText("cp", "--reflink", text, ReflinkWords()), 1)
+    case ModeUnsupported(option) =>
+      untouched && report == Rejected(CliText.UnsupportedOptionText("cp", option), 1)
+  }
+
+  twostate predicate Spec(raw: CpCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion,
+          io.stderrRegion
+  {
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
