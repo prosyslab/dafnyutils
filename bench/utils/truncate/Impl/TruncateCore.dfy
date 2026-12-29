@@ -1,453 +1,374 @@
-include "../../../core/Utf8.dfy"
 include "../Spec/TruncateSpec.dfy"
 include "../Proof/TruncateProof.dfy"
 
 module TruncateCore {
-  import S = TruncateSchema
-  import Spec = TruncateSpec
-  import Proof = TruncateProof
   import BenchIO
-  import W = BenchWorld
   import C = IOContract
+  import Errnos
   import Utf8 = Utf8Semantics
+  import Proof = TruncateProof
+  import opened BenchWorld
+  import opened Emission
+  import opened TruncateSchema
+  import opened TruncateSpec
 
-  method SkipSpaces(text: string, start: nat) returns (end: nat)
+  method SkipSpacesFrom(text: string, start: nat) returns (end: nat)
     requires start <= |text|
-    ensures Spec.SpaceBoundary(text, start, end)
+    ensures start <= end <= |text| && text[end..] == SkipSpaces(text[start..])
   {
     end := start;
-    while end < |text| && Spec.IsSpace(text[end])
-      invariant start <= end <= |text|
-      invariant forall i :: start <= i < end ==> Spec.IsSpace(text[i])
-      decreases |text| - end
-    { end := end + 1; }
-  }
-
-  method ParseSize(text: string, io: BenchIO.IO) returns (parsed: S.ParsedSize)
-    ensures Spec.SizeRelation(text, parsed)
-  {
-    reveal Spec.SizeRelation();
-    var a := SkipSpaces(text, 0);
-    var prefix := Spec.PrefixModifier(text, a);
-    var b := SkipSpaces(text, a + (if prefix == S.Absolute then 0 else 1));
-    var signed := b < |text| && text[b] in {'+', '-'};
-    var c := b + (if signed then 1 else 0);
-    var end := c;
-    var magnitude: nat := 0;
-    while end < |text| && Spec.IsDigit(text[end])
-      invariant c <= end <= |text|
-      invariant Spec.Digits(text[c..end])
-      invariant magnitude == Spec.Decimal(text[c..end])
-      decreases |text| - end
+    while end < |text| && IsSpace(text[end])
+      invariant start <= end <= |text| && SkipSpaces(text[end..]) == SkipSpaces(text[start..])
     {
-      magnitude := magnitude * 10 + Spec.Digit(text[end]);
+      assert text[end..][1..] == text[end + 1..];
       end := end + 1;
-      assert text[c..end][..|text[c..end]| - 1] == text[c..end - 1];
     }
-    assert Spec.NumberLayout(text, a, b, c, end);
-    if c == end { magnitude := 1; }
-    var scale := Spec.Scale(text[end..]);
-    var value := (if b < |text| && text[b] == '-' then -1 else 1) * magnitude * scale;
-    var modifier := if prefix != S.Absolute then prefix else if signed then S.Relative else S.Absolute;
-    var error: W.Bytes := [];
-    if prefix != S.Absolute && signed {
-      error := Spec.MultipleModifiers();
-    } else if scale == 0 || (c == end && (signed || text[end..] == "")) {
-      var quote := io.QuoteArgument(Utf8.Encode(text[b..]));
-      error := Spec.InvalidNumberText(quote, false);
-    } else if value < Spec.MinSize || value > Spec.MaxSize {
-      var quote := io.QuoteArgument(Utf8.Encode(text[b..]));
-      error := Spec.InvalidNumberText(quote, true);
-    }
-    parsed := S.ParsedSize(modifier, signed, value, error);
   }
 
-  method Resolve(raw: S.TruncateCmdRaw, io: BenchIO.IO)
-    returns (mode: S.Modifier, value: int, error: W.Bytes)
-    ensures Spec.Resolved(raw, mode, value, error)
+  // The digits at the start of `text`, read in one pass.
+  method ReadDigits(text: string) returns (end: nat, value: nat)
+    ensures end <= |text| && text[..end] == LeadingDigits(text) && value == DigitsValue(LeadingDigits(text))
   {
-    reveal Spec.Resolved();
-    var parsed: seq<S.ParsedSize> := [];
-    var i := 0;
-    while i < |raw.sizes|
-      invariant 0 <= i <= |raw.sizes|
-      invariant |parsed| == i
-      invariant forall j :: 0 <= j < i ==> Spec.SizeRelation(raw.sizes[j], parsed[j])
-      decreases |raw.sizes| - i
+    end, value := 0, 0;
+    while end < |text| && IsDigit(text[end])
+      invariant end <= |text|
+      invariant LeadingDigits(text) == text[..end] + LeadingDigits(text[end..])
+      invariant forall i | 0 <= i < end :: IsDigit(text[i])
+      invariant value == DigitsValue(text[..end])
     {
-      var next := ParseSize(raw.sizes[i], io);
-      parsed := parsed + [next];
-      i := i + 1;
+      assert text[end..][1..] == text[end + 1..];
+      assert text[..end + 1][..end] == text[..end];
+      value := value * 10 + (text[end] as int - '0' as int);
+      end := end + 1;
     }
-    mode, value, error := S.Absolute, 0, [];
-    i := 0;
-    while i < |parsed|
-      invariant 0 <= i <= |parsed|
-      invariant Spec.ModeAt(parsed, i, mode)
-      invariant value == (if i == 0 then 0 else parsed[i - 1].value)
-      invariant error == [] ==> forall j :: 0 <= j < i ==> Spec.ErrorAt(parsed, j, [])
-      invariant error != [] ==>
-                  (exists j: nat :: j < i && Spec.ErrorAt(parsed, j, error) &&
-                                    (forall k :: 0 <= k < j ==> Spec.ErrorAt(parsed, k, [])))
-      decreases |parsed| - i
+    assert LeadingDigits(text[end..]) == "";
+  }
+
+  method ParseSize(text: string) returns (size: Size)
+    ensures size == ReadSize(text)
+  {
+    var at := SkipSpacesFrom(text, 0);
+    assert text[0..] == text;
+    var prefix := if at == |text| then Absolute else PrefixModifier(text[at]);
+    if !prefix.Absolute? {
+      assert text[at..][1..] == text[at + 1..];
+      at := SkipSpacesFrom(text, at + 1);
+    }
+    var number := text[at..];
+    var signed := number != "" && (number[0] == '+' || number[0] == '-');
+    var unsigned := if signed then number[1..] else number;
+    var end, value := ReadDigits(unsigned);
+    var multiplier := Multiplier(unsigned[end..]);
+    var magnitude := (if end == 0 then 1 else value) * multiplier;
+    var count := if signed && number[0] == '-' then -magnitude else magnitude;
+    size := Size(
+      if !prefix.Absolute? then prefix else if signed then Relative else Absolute,
+      signed,
+      number,
+      if multiplier == 0 || (end == 0 && (signed || unsigned == "")) then NotANumber
+      else if MinSize <= count <= MaxSize then Number(count)
+      else OutOfRange);
+  }
+
+  // Judges the sizes in order. `refused` is the position of the first refused one, or the number of sizes.
+  method ScanSizes(texts: seq<string>) returns (sizes: seq<Size>, refused: nat, verdict: Verdict, modifier: Modifier)
+    ensures sizes == Sizes(texts) && refused <= |sizes|
+    ensures refused < |sizes| ==> FirstRefused(sizes, refused) && verdict == VerdictAt(sizes, refused)
+    ensures refused == |sizes| ==> !Refuses(sizes) && modifier == ModifierAfter(sizes)
+  {
+    hide *;
+    reveal Sizes(), ModifierAfter(), VerdictAt(), Refuses(), FirstRefused();
+    sizes := [];
+    for i := 0 to |texts|
+      invariant |sizes| == i && forall k: nat | k < i :: sizes[k] == ReadSize(texts[k])
     {
-      var prior := mode;
-      Proof.ModeAppend(parsed, i, prior);
-      if parsed[i].modifier != S.Absolute { mode := parsed[i].modifier; }
-      var step :=
-        if parsed[i].signed && prior != S.Absolute then Spec.MultipleModifiers()
-        else if parsed[i].error != [] then parsed[i].error
-        else if mode in {S.RoundDown, S.RoundUp} && parsed[i].value == 0 then Spec.DivisionByZero()
-        else [];
-      assert (prior != S.Absolute) <==>
-             (exists j: nat :: j < i && parsed[j].modifier != S.Absolute);
-      assert Spec.ErrorAt(parsed, i, step);
-      if error == [] { error := step; }
-      value := parsed[i].value;
-      i := i + 1;
+      var size := ParseSize(texts[i]);
+      sizes := sizes + [size];
     }
+    assert sizes == Sizes(texts);
+    refused, verdict, modifier := 0, Accepted, Absolute;
+    while refused < |sizes|
+      invariant refused <= |sizes|
+      invariant modifier == ModifierAfter(sizes[..refused])
+      invariant forall j: nat | j < refused :: VerdictAt(sizes, j) == Accepted
+    {
+      var size := sizes[refused];
+      var next := if !size.modifier.Absolute? then size.modifier else modifier;
+      assert sizes[..refused + 1][..refused] == sizes[..refused];
+      assert next == ModifierAfter(sizes[..refused + 1]);
+      if size.signed && (!size.modifier.Relative? || !modifier.Absolute?) {
+        verdict := ModifierTwice;
+      } else {
+        match size.value {
+          case NotANumber => verdict := Invalid;
+          case OutOfRange => verdict := TooLarge;
+          case Number(count) =>
+            verdict := if (next.RoundDown? || next.RoundUp?) && count == 0 then ZeroDivisor else Accepted;
+        }
+      }
+      assert verdict == VerdictAt(sizes, refused);
+      if verdict != Accepted {
+        return;
+      }
+      modifier, refused := next, refused + 1;
+    }
+    assert sizes[..refused] == sizes;
   }
 
-  method OpenMessage(io: BenchIO.IO, path: string, err: int) returns (message: W.Bytes)
-    ensures message == Spec.CannotOpen(path, err)
-  {
-    var quote := io.QuoteafPath(path);
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Spec.OpenText(quote, reason);
-  }
-  method StatMessage(io: BenchIO.IO, path: string, err: int, reference: bool) returns (message: W.Bytes)
-    ensures message == Spec.CannotStat(path, err, reference)
-  {
-    var quote := io.QuoteafPath(path);
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Spec.StatText(quote, reason, reference);
-  }
-  method ResizeMessage(io: BenchIO.IO, path: string, size: nat, err: int) returns (message: W.Bytes)
-    ensures message == Spec.TruncateError(path, size, err)
-  {
-    var quote := io.QuoteafPath(path);
-    var reason := io.GetCLocaleErrnoText(err);
-    message := Spec.ResizeText(quote, size, reason);
-  }
-
-  method OpenOne(io: BenchIO.IO, path: string, noCreate: bool) returns (isOpen: bool, err: int)
+  method Truncate(path: string, length: nat, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion
-    ensures Spec.OpenRelation(old(io.trustedFilesystem()), old(io.now()), path, noCreate,
-                              old(io.fs()), io.fs(), isOpen, err)
+    ensures Truncated(calls, old(io.fs()), io.fs(), path, length, diagnostic)
   {
-    reveal Spec.OpenRelation();
+    hide *;
+    ghost var fs := io.fs();
+    var result := io.TruncateFile(path, length);
+    var err := C.ResultErrno(result);
+    assert result.Ok? <==> err == 0 by {
+      reveal C.TruncateFileSpec(), C.TrustedFilesystemEffectContractFields();
+    }
+    diagnostic := [];
+    if err != 0 {
+      var quoted := io.QuoteafPath(path);
+      var reason := io.GetCLocaleErrnoText(err);
+      diagnostic := CannotTruncateText(quoted, length, reason);
+    }
+    assert Truncated(calls, fs, io.fs(), path, length, diagnostic) by {
+      reveal Truncated();
+      assert C.TruncateFileSpec(fs, calls.now, calls.files, io.fs(), path, length, result.Ok?, err);
+    }
+  }
+
+  method SetSize(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures SizeSet(job, path, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostic)
+  {
+    hide *;
+    ghost var fs, cursor := io.fs(), io.statusCursor();
+    var found, status, statusErr := true, DEFAULT_FILE_STATUS, 0;
+    if job.blocks || (!job.modifier.Absolute? && job.base.OwnSize?) {
+      var result := io.GetFileStatus(path, true);
+      found, status, statusErr := result.Ok?, C.ResultValue(result, DEFAULT_FILE_STATUS), C.ResultErrno(result);
+    }
+    ghost var next := io.statusCursor();
+    if !found {
+      var quoted := io.QuoteafPath(path);
+      var reason := io.GetCLocaleErrnoText(statusErr);
+      diagnostic := CannotText("fstat", quoted, reason);
+    } else {
+      var block := if job.blocks then BlockSize(status) else 1;
+      var count := job.count * block;
+      var current := if job.base.OwnSize? then status.storage.size else job.base.size;
+      var wanted := WantedSize(job.modifier, current, count);
+      if count < MinSize || MaxSize < count {
+        var quoted := io.QuoteafPath(path);
+        diagnostic := BlockOverflowText(job.count, block, quoted);
+      } else if MaxSize < wanted {
+        var quoted := io.QuoteafPath(path);
+        diagnostic := ExtendOverflowText(quoted);
+      } else {
+        diagnostic := Truncate(path, if wanted < 0 then 0 else wanted, io, calls);
+      }
+    }
+    assert Resized(job, path, calls, fs, io.fs(), found, status, statusErr, diagnostic) by {
+      reveal Resized();
+    }
+    assert SizeSet(job, path, calls, fs, cursor, io.fs(), next, diagnostic) by {
+      reveal SizeSet();
+    }
+  }
+
+  // Opens one file, creating it unless --no-create was given.
+  method Open(noCreate: bool, path: string, io: BenchIO.IO, ghost calls: Calls) returns (ok: bool, err: int)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
+    modifies io.fsRegion
+    ensures Opened(calls, old(io.fs()), io.fs(), path, noCreate, ok, err)
+  {
+    hide *;
+    reveal Opened();
     if noCreate {
       var query := io.PathExists(path, true);
       if query.Err? {
-        isOpen := false;
-        err := if C.ResultErrno(query) == 2 then 0 else C.ResultErrno(query);
+        var lookup := C.ResultErrno(query);
+        ok, err := false, if lookup == Errnos.ENOENT then 0 else lookup;
         return;
       }
     }
     var created := io.CreateFile(path);
-    isOpen, err := created.Ok?, C.ResultErrno(created);
+    ok, err := created.Ok?, C.ResultErrno(created);
   }
 
-  method Status(io: BenchIO.IO, path: string) returns (result: W.IOResult<W.FileStatus>)
-    modifies io.statusObservationsRegion
-    ensures Spec.StatusRelation(Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), old(io.statusCursor()), io.statusCursor(),
-                                old(io.fs()), path, result.Ok?, C.ResultValue(result, W.DEFAULT_FILE_STATUS), C.ResultErrno(result))
-  {
-    reveal Spec.StatusRelation();
-    result := io.GetFileStatus(path, true);
-  }
-
-  method TruncateOne(io: BenchIO.IO, path: string, size: nat) returns (error: W.Bytes)
-    modifies io.fsRegion
-    ensures Spec.Truncation(old(io.trustedFilesystem()), old(io.now()), path, size,
-                            old(io.fs()), io.fs(), error)
-  {
-    reveal Spec.Truncation();
-    var result := io.TruncateFile(path, size);
-    if result.Ok? { error := []; }
-    else { error := ResizeMessage(io, path, size, C.ResultErrno(result)); }
-  }
-
-  method {:vcs_split_on_every_assert} ResizeOne(io: BenchIO.IO, path: string, mode: S.Modifier, delta: int, blocks: bool, reference: int)
-    returns (error: W.Bytes)
+  method ResizeFile(job: Job, path: string, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures Spec.ResizeRelation(old(io.trustedFilesystem()), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), old(io.now()),
-                                path, mode, delta, blocks, reference, old(io.fs()), old(io.statusCursor()),
-                                io.fs(), io.statusCursor(), error)
-  {
-    ghost var observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult := io.trustedFilesystem();
-    ghost var timeSamples := Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures());
-    ghost var instant := io.now();
-    ghost var before := io.fs();
-    ghost var cursor := io.statusCursor();
-    var status := W.DEFAULT_FILE_STATUS;
-    var statOk, statErr := true, 0;
-    if blocks || (mode != S.Absolute && reference < 0) {
-      var result := Status(io, path);
-      statOk, statErr := result.Ok?, C.ResultErrno(result);
-      status := C.ResultValue(result, W.DEFAULT_FILE_STATUS);
-      if result.Err? {
-        error := StatMessage(io, path, statErr, false);
-        assert Spec.ResizeOutcome(observations, timeSamples, instant,
-                                  path, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                                  error, status, statOk, statErr) by { hide *; reveal Spec.ResizeOutcome(); }
-        assert Spec.ResizeRelation(observations, timeSamples, instant, path,
-                                   mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-          hide *;
-          Proof.ResizeWitness(observations, timeSamples, instant, path,
-                              mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                              error, status, statOk, statErr);
-        }
-        return;
-      }
-    }
-    ghost var afterCursor := io.statusCursor();
-    assert (if blocks || (mode != S.Absolute && reference < 0) then
-              Spec.StatusRelation(timeSamples, cursor, afterCursor, before,
-                                  path, statOk, status, statErr)
-            else afterCursor == cursor && statOk && status == W.DEFAULT_FILE_STATUS && statErr == 0);
-    var scaled := delta * (if blocks then Spec.BlockSize(status) else 1);
-    var base := if reference >= 0 then reference as nat else status.storage.size;
-    var requested := Spec.AdjustedSize(mode, base, scaled);
-    if scaled < Spec.MinSize || scaled > Spec.MaxSize {
-      var quote := io.QuoteafPath(path);
-      error := Spec.BlockOverflowText(quote, delta, Spec.BlockSize(status));
-      assert error == Spec.BlockOverflow(path, delta, Spec.BlockSize(status));
-      assert Spec.ResizeOutcome(observations, timeSamples, instant,
-                                path, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                                error, status, statOk, statErr) by { hide *; reveal Spec.ResizeOutcome(); }
-      assert Spec.ResizeRelation(observations, timeSamples, instant, path,
-                                 mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-        hide *;
-        Proof.ResizeWitness(observations, timeSamples, instant, path,
-                            mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                            error, status, statOk, statErr);
-      }
-    } else if requested > Spec.MaxSize {
-      var quote := io.QuoteafPath(path);
-      error := Spec.ExtendOverflowText(quote);
-      assert error == Spec.ExtendOverflow(path);
-      assert Spec.ResizeOutcome(observations, timeSamples, instant,
-                                path, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                                error, status, statOk, statErr) by { hide *; reveal Spec.ResizeOutcome(); }
-      assert Spec.ResizeRelation(observations, timeSamples, instant, path,
-                                 mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-        hide *;
-        Proof.ResizeWitness(observations, timeSamples, instant, path,
-                            mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                            error, status, statOk, statErr);
-      }
-    } else {
-      error := TruncateOne(io, path, Spec.Clamped(requested));
-      assert Spec.ResizeOutcome(observations, timeSamples, instant,
-                                path, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                                error, status, statOk, statErr) by { hide *; reveal Spec.ResizeOutcome(); }
-      assert Spec.ResizeRelation(observations, timeSamples, instant, path,
-                                 mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-        hide *;
-        Proof.ResizeWitness(observations, timeSamples, instant, path,
-                            mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(),
-                            error, status, statOk, statErr);
-      }
-    }
-  }
-
-  method {:vcs_split_on_every_assert} File(io: BenchIO.IO, path: string, noCreate: bool, mode: S.Modifier,
-                                           delta: int, blocks: bool, reference: int) returns (error: W.Bytes)
-    modifies io.fsRegion, io.statusObservationsRegion
-    ensures Spec.FileStep(old(io.trustedFilesystem()), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), old(io.now()),
-                          path, noCreate, mode, delta, blocks, reference, old(io.fs()), old(io.statusCursor()),
-                          io.fs(), io.statusCursor(), error)
+    ensures FileDone(job, path, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostic)
   {
     hide *;
-    ghost var observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult := io.trustedFilesystem();
-    ghost var timeSamples := Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures());
-    ghost var instant := io.now();
-    ghost var before := io.fs();
-    ghost var cursor := io.statusCursor();
-    var isOpen, err := OpenOne(io, path, noCreate);
-    ghost var openedFs := io.fs();
-    if !isOpen {
-      if err == 0 { error := []; }
-      else { error := OpenMessage(io, path, err); }
-      assert Spec.FileStep(observations, timeSamples, instant, path,
-                           noCreate, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-        hide *;
-        Proof.FileWitness(observations, timeSamples, instant, path,
-                          noCreate, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error,
-                          openedFs, isOpen, err);
+    ghost var fs, cursor := io.fs(), io.statusCursor();
+    var ok, err := Open(job.noCreate, path, io, calls);
+    ghost var afterOpen := io.fs();
+    if !ok {
+      diagnostic := [];
+      if err != 0 {
+        var quoted := io.QuoteafPath(path);
+        var reason := io.GetCLocaleErrnoText(err);
+        diagnostic := CannotOpenText(quoted, reason);
       }
     } else {
-      error := ResizeOne(io, path, mode, delta, blocks, reference);
-      assert Spec.FileStep(observations, timeSamples, instant, path,
-                           noCreate, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error) by {
-        hide *;
-        Proof.FileWitness(observations, timeSamples, instant, path,
-                          noCreate, mode, delta, blocks, reference, before, cursor, io.fs(), io.statusCursor(), error,
-                          openedFs, isOpen, err);
-      }
+      diagnostic := SetSize(job, path, io, calls);
+    }
+    assert FileDone(job, path, calls, fs, cursor, io.fs(), io.statusCursor(), diagnostic) by {
+      reveal FileDone();
     }
   }
 
-  method {:vcs_split_on_every_assert} Files(raw: S.TruncateCmdRaw, mode: S.Modifier, delta: int, reference: int, io: BenchIO.IO)
-    returns (errors: W.Bytes, exit: int)
+  method ResizeAll(job: Job, files: seq<string>, io: BenchIO.IO, ghost calls: Calls)
+    returns (report: Report, ghost diagnostics: seq<Bytes>)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures Spec.FilesRelation(raw, mode, delta, reference, old(io.trustedFilesystem()),
-                               Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), old(io.now()), old(io.fs()), old(io.statusCursor()),
-                               io.fs(), io.statusCursor(), errors, exit)
+    ensures FilesDone(job, files, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), diagnostics)
+    ensures report == FilesReport(diagnostics)
   {
-    ghost var before := io.fs();
-    ghost var cursor := io.statusCursor();
-    ghost var states := [Spec.FileState(before, cursor, [], false)];
-    errors := [];
+    hide *;
+    var parts: seq<Part> := [];
     var failed := false;
-    var i := 0;
-    while i < |raw.files|
-      invariant 0 <= i <= |raw.files|
-      invariant |states| == i + 1
-      invariant states[0] == Spec.FileState(before, cursor, [], false)
-      invariant states[i] == Spec.FileState(io.fs(), io.statusCursor(), errors, failed)
-      invariant forall j :: 0 <= j < i ==>
-                              Spec.FileRelation(io.trustedFilesystem(), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), io.now(), raw.files[j],
-                                                raw.noCreate, mode, delta, raw.blocks, reference, states[j], states[j + 1])
-      decreases |raw.files| - i
+    ghost var states, cursors := [io.fs()], [io.statusCursor()];
+    diagnostics := [];
+    assert Proof.Chain(job, files[..0], calls, states, cursors, diagnostics) by {
+      reveal Proof.Chain();
+    }
+    for i := 0 to |files|
+      invariant |states| == i + 1 && |cursors| == i + 1
+      invariant states[0] == old(io.fs()) && cursors[0] == old(io.statusCursor())
+      invariant states[i] == io.fs() && cursors[i] == io.statusCursor()
+      invariant Proof.Chain(job, files[..i], calls, states, cursors, diagnostics)
+      invariant |diagnostics| == i && |parts| == i
+      invariant forall k: nat | k < i :: parts[k] == Diag(diagnostics[k])
+      invariant failed <==> exists k: nat | k < i :: diagnostics[k] != []
     {
-      ghost var previous := states[i];
-      var error := File(io, raw.files[i], raw.noCreate, mode, delta, raw.blocks, reference);
-      errors := errors + error;
-      failed := failed || error != [];
-      ghost var next := Spec.FileState(io.fs(), io.statusCursor(), errors, failed);
-      Proof.FileStepImpliesRelation(io.trustedFilesystem(), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), io.now(),
-                                    raw.files[i], raw.noCreate, mode, delta, raw.blocks, reference, previous, next, error);
-      ghost var priorStates := states;
-      states := states + [next];
-      forall j | 0 <= j < i + 1
-        ensures Spec.FileRelation(io.trustedFilesystem(), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()), io.now(),
-                                  raw.files[j], raw.noCreate, mode, delta, raw.blocks, reference, states[j], states[j + 1])
-      {
-        if j == i { assert states[j] == previous && states[j + 1] == next; }
-        else { assert states[j] == priorStates[j] && states[j + 1] == priorStates[j + 1]; }
-      }
-      i := i + 1;
+      var diagnostic := ResizeFile(job, files[i], io, calls);
+      Proof.ExtendChain(job, files[..i], calls, states, cursors, diagnostics, files[i], io.fs(), io.statusCursor(),
+                        diagnostic);
+      assert files[..i] + [files[i]] == files[..i + 1];
+      ghost var earlier := diagnostics;
+      states, cursors := states + [io.fs()], cursors + [io.statusCursor()];
+      diagnostics := diagnostics + [diagnostic];
+      parts := parts + [Diag(diagnostic)];
+      assert diagnostics[i] == diagnostic;
+      assert forall k: nat | k < i :: diagnostics[k] == earlier[k];
+      failed := failed || diagnostic != [];
     }
-    exit := if failed then 1 else 0;
-    Proof.FilesWitness(raw, mode, delta, reference, io.trustedFilesystem(), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()),
-                       io.now(), before, cursor, io.fs(), io.statusCursor(), errors, exit, states);
+    assert files[..|files|] == files;
+    Proof.ChainDone(job, files, calls, states, cursors, diagnostics);
+    report := Report(parts, if failed then 1 else 0);
+    assert report == FilesReport(diagnostics) by {
+      reveal FilesReport();
+    }
   }
 
-  method {:vcs_split_on_every_assert} Run(raw: S.TruncateCmdRaw, mode: S.Modifier, value: int, io: BenchIO.IO)
-    returns (errors: W.Bytes, exit: int)
+  method ResizeByReference(
+    raw: TruncateCmdRaw, modifier: Modifier, count: int, io: BenchIO.IO, ghost calls: Calls)
+    returns (report: Report)
+    requires raw.reference.Some?
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
     modifies io.fsRegion, io.statusObservationsRegion
-    ensures Spec.RunRelation(raw, mode, value, old(io.trustedFilesystem()), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()),
-                             old(io.now()), old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), errors, exit)
+    ensures ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(),
+                          io.statusCursor(), report)
   {
-    ghost var observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult := io.trustedFilesystem();
-    ghost var timeSamples := Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures());
-    ghost var instant := io.now();
-    ghost var before := io.fs();
-    ghost var cursor := io.statusCursor();
-    if raw.hasReference {
-      var result := Status(io, raw.reference);
-      ghost var next := io.statusCursor();
-      if result.Err? {
-        errors := StatMessage(io, raw.reference, C.ResultErrno(result), true);
-        exit := 1;
-      } else {
-        var size := result.v.storage.size;
-        errors, exit := Files(raw, mode, if |raw.sizes| == 0 then size else value,
-                              if |raw.sizes| == 0 then -1 else size, io);
-      }
-      Proof.ReferenceRunWitness(raw, mode, value, observations, timeSamples, instant,
-                                before, cursor, io.fs(), io.statusCursor(), errors, exit,
-                                result.Ok?, C.ResultValue(result, W.DEFAULT_FILE_STATUS), C.ResultErrno(result), next);
-    } else {
-      errors, exit := Files(raw, mode, value, -1, io);
-      Proof.NoReferenceRunWitness(raw, mode, value, observations, timeSamples, instant,
-                                  before, cursor, io.fs(), io.statusCursor(), errors, exit);
-    }
     hide *;
-  }
-
-  method Diagnostic(message: W.Bytes, io: BenchIO.IO) returns (err: int)
-    modifies io.stderrRegion
-    ensures Spec.DiagnosticResult(old(io.stderr()), io.stderr(), io.trustedStreams(), message, err)
-  {
-    reveal Spec.DiagnosticResult();
-    err := 0;
-    if message != [] {
-      var result := io.WriteStderr(message);
-      err := C.ResultErrno(result);
+    ghost var fs, cursor := io.fs(), io.statusCursor();
+    var path := raw.reference.value;
+    var result := io.GetFileStatus(path, true);
+    ghost var read := io.statusCursor();
+    var found := result.Ok?;
+    var status := C.ResultValue(result, DEFAULT_FILE_STATUS);
+    var err := C.ResultErrno(result);
+    if !found {
+      var quoted := io.QuoteafPath(path);
+      var reason := io.GetCLocaleErrnoText(err);
+      report := Rejected(CannotText("stat", quoted, reason), 1);
+    } else if !status.kind.RegularKind? {
+      var quoted := io.QuoteafPath(path);
+      report := Rejected(UnsupportedReferenceText(quoted), 1);
+    } else {
+      var job :=
+        if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, status.storage.size, OwnSize)
+        else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(status.storage.size));
+      ghost var diagnostics;
+      report, diagnostics := ResizeAll(job, raw.files, io, calls);
+    }
+    assert ReferenceDone(raw, modifier, count, calls, fs, cursor, io.fs(), io.statusCursor(), report) by {
+      reveal ReferenceDone();
     }
   }
 
-  method Information(mode: S.Mode, io: BenchIO.IO) returns (exit: int)
+  method Prepare(raw: TruncateCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
+  {
+    hide *;
+    reveal PreparedSpec();
+    var sizes, refused, verdict, modifier := ScanSizes(raw.sizes);
+    if refused < |sizes| {
+      var quoted := io.QuoteArgument(Utf8.Encode(sizes[refused].number));
+      assert Refuses(sizes) by {
+        reveal Refuses(), FirstRefused();
+      }
+      assert verdict != Accepted by {
+        reveal FirstRefused();
+      }
+      return Rejected(RefusalText(verdict, quoted), 1);
+    }
+    if !raw.mode.ModeRun? {
+      return Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0);
+    }
+    var count := if sizes != [] && sizes[|sizes| - 1].value.Number? then sizes[|sizes| - 1].value.count else 0;
+    var incomplete := Incomplete(raw, modifier);
+    if incomplete != [] {
+      return Rejected(incomplete, 1);
+    }
+    ghost var calls := Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now());
+    if raw.reference.Some? {
+      report := ResizeByReference(raw, modifier, count, io, calls);
+    } else {
+      var job := Job(raw.noCreate, raw.blocks, modifier, count, OwnSize);
+      ghost var diagnostics;
+      report, diagnostics := ResizeAll(job, raw.files, io, calls);
+    }
+  }
+
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.HelpResult(mode, old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                            io.trustedStreams(), exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    reveal Spec.DiagnosticResult();
-    var payload := if mode == S.Help then Spec.HelpText() else Spec.VersionText();
-    var write := io.WriteStdout(payload);
-    ghost var committed := C.WriteResultCommitted(write);
-    var writeErr := C.ResultErrno(write);
-    var diagnosticErr := 0;
-    if writeErr == 0 { exit := 0; }
-    else {
-      var reason := io.GetCLocaleErrnoText(writeErr);
-      diagnosticErr := Diagnostic(Spec.WriteErrorText(reason), io);
-      exit := 1;
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    Proof.HelpOutputWitness(old(io.stdout()), io.trustedStreams(), io.stdout(), mode,
-                            old(io.stderr()), io.stderr(), exit, committed, writeErr, diagnosticErr);
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
+    if errors != [] {
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+    }
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method {:vcs_split_on_every_assert} RunCore(raw: S.TruncateCmdRaw, io: BenchIO.IO) returns (exit: int)
+  method RunCore(raw: TruncateCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
     modifies io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
-    ensures Spec.Spec(raw, io, exit)
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    hide *;
-    var mode, value, error := Resolve(raw, io);
-    if error != [] {
-      var diagnosticErr := Diagnostic(error, io);
-      exit := 1;
-      assert Spec.ExecutionRelation(raw, mode, value, error, io, exit) by {
-        reveal Spec.ExecutionRelation();
-      }
-    } else if raw.mode != S.Run {
-      exit := Information(raw.mode, io);
-      assert Spec.ExecutionRelation(raw, mode, value, error, io, exit) by {
-        reveal Spec.ExecutionRelation();
-      }
-    } else if raw.parseError != [] {
-      var diagnosticErr := Diagnostic(raw.parseError, io);
-      exit := 1;
-      assert Spec.ExecutionRelation(raw, mode, value, error, io, exit) by {
-        reveal Spec.ExecutionRelation();
-      }
-    } else if Spec.ConfigurationError(raw, mode) != [] {
-      var diagnosticErr := Diagnostic(Spec.ConfigurationError(raw, mode), io);
-      exit := 1;
-      assert Spec.ExecutionRelation(raw, mode, value, error, io, exit) by {
-        reveal Spec.ExecutionRelation();
-      }
-    } else {
-      var errors: W.Bytes;
-      var normalExit: int;
-      errors, normalExit := Run(raw, mode, value, io);
-      var diagnosticErr := Diagnostic(errors, io);
-      exit := if diagnosticErr == 0 then normalExit else 1;
-      assert Spec.RunRelation(raw, mode, value, old(io.trustedFilesystem()), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()),
-                              old(io.now()), old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), errors, normalExit);
-      assert Spec.DiagnosticResult(old(io.stderr()), io.stderr(), old(io.trustedStreams()), errors, diagnosticErr);
-      assert Spec.ExecutionRelation(raw, mode, value, error, io, exit) by {
-        reveal Spec.ExecutionRelation();
-        assert exists emitted: W.Bytes, runExit: int, err: int ::
-            Spec.RunRelation(raw, mode, value, old(io.trustedFilesystem()), Spec.StatusObservations(io.statusObservations(),io.trustedNativeFailures()),
-                             old(io.now()), old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), emitted, runExit) &&
-            Spec.DiagnosticResult(old(io.stderr()), io.stderr(), old(io.trustedStreams()), emitted, err) &&
-            exit == (if err == 0 then runExit else 1);
-      }
-    }
-    Proof.RunWitness(raw, mode, value, error, io, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
 }

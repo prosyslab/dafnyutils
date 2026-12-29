@@ -325,28 +325,21 @@ publication; it does not prove the native date parser or timestamp syscall.
 
 ### Implementation
 
-[TruncateCore.Resolve](../bench/utils/truncate/Impl/TruncateCore.dfy#L65) parses size
-operands and resolves modifier and configuration errors before filesystem work.
-For each file it opens or creates the path, unless no-create permits an absent
-path to be skipped. [ResizeOne](../bench/utils/truncate/Impl/TruncateCore.dfy#L171)
-obtains status when relative sizing or IO-block scaling needs it, chooses the
-reference or current size, calculates the requested size, checks overflow, clamps
-negative results to zero, and calls `TruncateFile`. Supported adjustments include
-relative changes, upper/lower bounds, and rounding to a multiple. Later files
-continue after errors.
+[`ScanSizes`](../bench/utils/truncate/Impl/TruncateCore.dfy) reads the `--size` texts and judges them
+in order, as GNU does while it reads options; `EndsEarly` uses the same method. `Prepare` then handles
+help, version and the checks of the command line. With `--reference`, `ResizeByReference` reads the
+status of the reference file first and refuses one that is not a regular file. `Open` opens or creates
+each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
+blocks or relative to the file, computes the new size and truncates. A failure does not stop the run.
 
 ### Proof idea
 
-[TruncateSpec.AdjustedSize](../bench/utils/truncate/Spec/TruncateSpec.dfy#L302) gives the
-arithmetic meaning of the requested adjustment.
-[ResizeOutcome](../bench/utils/truncate/Spec/TruncateSpec.dfy#L351) relates needed status
-observations, block scaling, overflow diagnostics, and the trusted truncation
-effect. [FilesRelation](../bench/utils/truncate/Spec/TruncateSpec.dfy#L411) requires an
-ordered sequence of filesystem and status-cursor states, concatenated errors,
-and a cumulative failure flag. [TruncateProof.FilesWitness](../bench/utils/truncate/Proof/TruncateProof.dfy#L68)
-packages the loop's states into this relation. Reference lookup and configuration
-cases are joined by `RunWitness`. Opening/creation precedes resizing, so an error
-in sizing or truncation need not undo a newly created file.
+[`ReadSize`](../bench/utils/truncate/Spec/TruncateSpec.dfy) gives the modifier, sign and value of one
+size text, and `VerdictAt` says which texts GNU refuses. `WantedSize` is the arithmetic of the six
+modifiers. `FileDone` states one file as the open, the status and the truncate call with their results,
+and `FilesDone` chains the files through the file system and the status cursor.
+[`ExtendChain`](../bench/utils/truncate/Proof/TruncateProof.dfy) adds one file to that chain as the
+loop goes on. Opening comes before sizing, so a later failure keeps a file that was created.
 
 ## unlink
 

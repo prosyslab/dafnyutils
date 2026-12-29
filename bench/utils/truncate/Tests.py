@@ -81,7 +81,12 @@ def snapshot(directory: Path) -> dict[str, tuple[object, ...]]:
     return observed
 
 
-def assert_parity(executables: tuple[Path, Path], args: list[str], directory: Path) -> None:
+def assert_parity(
+    executables: tuple[Path, Path],
+    args: list[str],
+    directory: Path,
+    env: dict[str, str] | None = None,
+) -> None:
     """Run one GNU scenario in two small, independent benchmark oracle fixtures."""
     reference_dir = directory / "reference"
     candidate_dir = directory / "candidate"
@@ -89,8 +94,8 @@ def assert_parity(executables: tuple[Path, Path], args: list[str], directory: Pa
     fixture(candidate_dir)
     reference, candidate = executables
     try:
-        expected = run_coreutils_utility(reference, UTILITY, args, reference_dir)
-        actual = run_bench_utility(candidate, args, candidate_dir)
+        expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
+        actual = run_bench_utility(candidate, args, candidate_dir, env=env)
         assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
         assert snapshot(candidate_dir) == snapshot(reference_dir)
     finally:
@@ -234,6 +239,56 @@ def test_filesystem_scenario(
 ) -> None:
     # upstream: coreutils/tests/truncate/truncate-dangling-symlink.sh
     assert_parity(executables, args, tmp_path)
+
+
+# A later size keeps the modifier of an earlier one; a bad size wins over everything read after it.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-s", "/3", "-s", "4", "a"],
+        ["-s", "<2", "-s", "9", "a"],
+        ["-s", "/1", "-s", "0", "a"],
+        ["-s", "0", "-s", "/1", "a"],
+        ["-s", "+1", "-s", "<", "a"],
+        ["-s", "  <+1", "a"],
+        ["-s", "99999999999999999999x", "a"],
+        ["-s", "99999999999999999999", "a"],
+        ["-s", "bad", "-Z"],
+        ["-Z", "-s", "bad"],
+        ["-s", "/0", "--version"],
+        ["-cZs1", "a"],
+        ["-r", "x" * 256, "a"],
+    ],
+)
+def test_size_sequence(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/truncate/truncate-relative.sh
+    assert_parity(executables, args, tmp_path)
+
+
+# With POSIXLY_CORRECT the first operand ends the options.
+@pytest.mark.parametrize(
+    "args", [["a", "-s", "1"], ["-s", "1", "a", "-c"], ["-s", "1", "a", "--help"]]
+)
+def test_posixly_correct(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    assert_parity(executables, args, tmp_path, env=parity_env() | {"POSIXLY_CORRECT": "1"})
+
+
+# A reference file that is not regular is refused before any FILE is opened.
+@pytest.mark.parametrize("name", ["dir", "device"])
+def test_unsupported_reference(executables: tuple[Path, Path], tmp_path: Path, name: str) -> None:
+    # upstream: none - Documents an input that the benchmark leaves out.
+    directory = tmp_path / "candidate"
+    fixture(directory)
+    (directory / "device").symlink_to("/dev/null")
+    before = snapshot(directory)
+    try:
+        result = run_bench_utility(executables[1], ["-r", name, "a", "new"], directory)
+        message = f"truncate: reference file '{name}' is not supported by this benchmark\n"
+        assert result == (b"", message.encode(), 1)
+        assert snapshot(directory) == before
+    finally:
+        (directory / "blocked").chmod(0o755)
 
 
 # Apostrophe diagnostics use GNU's positional double-quote shortcut for these bytes.

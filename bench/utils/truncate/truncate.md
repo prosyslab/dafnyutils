@@ -58,21 +58,21 @@ the size of each file based on its current size:
 
 ## Benchmark scope
 
-Implemented: decimal absolute sizes from 0 through `9223372036854775807`, the six relative size
-modifiers, the GNU size suffixes, `-c`/`--no-create`, `-o`/`--io-blocks`,
-`-r`/`--reference`, `-s`/`--size`, long-option abbreviations, option permutation, `--`, `--help`
-and `--version`. Regular files, hard-link aliases, symbolic links including dangling ones,
-repeated operands and continuing after operand failures are in scope, as are directory, missing
-path, symlink-loop, access-control and size-limit failures. No GNU option is left out because of
-`IO.dfy`; only the environments below are.
+Implemented: `-c`/`--no-create`, `-o`/`--io-blocks`, `-r`/`--reference`, `-s`/`--size` with the six size
+modifiers and the GNU size suffixes, sizes from `-9223372036854775808` through `9223372036854775807`,
+long-option abbreviations, option permutation, `--`, `--help` and `--version`. Regular files, hard-link
+aliases, symbolic links including dangling ones, repeated operands and continuing after operand failures are
+in scope, as are directory, missing path, symlink-loop, access-control and size-limit failures. No GNU option
+is left out.
 
 Not implemented:
 
-- Descriptor-specific injected faults and concurrent path replacement: there is no descriptor
-  open, `fstat`, `lseek`, `ftruncate` or close interface, so path-based metadata cannot
-  reproduce a descriptor kept across a rename, and `CreateFile` combines open and close into
-  one result.
-- Devices, FIFOs, sockets and seeking in nonregular reference files.
-- Overlong reference pathnames: `GetFileStatus` maps native `ENAMETOOLONG` to `ENOENT`.
-- Signal delivery and externally closed output pipes: the IO interface returns errno outcomes,
-  not process signals.
+- A reference file that is not a regular file, such as a directory, device or FIFO: GNU opens it and seeks to
+  its end, which the IO interface cannot do. It is refused as unsupported.
+- A new file without write permission for its owner, as under `umask 222`: GNU resizes it through the
+  descriptor that created it, the IO interface truncates by path. The utility creates the file and reports
+  `failed to truncate` with `Permission denied`.
+- Other effects of having no descriptor: a failed close is reported as a failed open, a file replaced between
+  the calls is resized by name, and with `-c` a file that exists is opened with `O_CREAT`.
+- Block devices as FILE operands: GNU takes their size from a seek, the utility from the status.
+- Signals and externally closed output pipes: the IO interface returns errno outcomes, not process signals.

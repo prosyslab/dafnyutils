@@ -1,600 +1,460 @@
 include "TruncateSchema.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/Utf8.dfy"
-include "../Impl/CliSupport.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
 
 module TruncateSpec {
-  import S = TruncateSchema
   import BenchIO
-  import W = BenchWorld
   import C = IOContract
+  import CliText
+  import Decimal
+  import Errnos
   import Utf8 = Utf8Semantics
-  import CliTypes
-  import CliModel
+  import opened BenchWorld
+  import opened CliTypes
+  import opened Emission
+  import opened TruncateSchema
 
-  function HelpText(): W.Bytes { "Usage: truncate OPTION... FILE...\nShrink or extend the size of each FILE to the specified size\n\nA FILE argument that does not exist is created.\n\nIf a FILE is larger than the specified size, the extra data is lost.\nIf a FILE is shorter, it is extended and the sparse extended part (hole)\nreads as zero bytes.\n\nMandatory arguments to long options are mandatory for short options too.\n  -c, --no-create        do not create any files\n  -o, --io-blocks        treat SIZE as number of IO blocks instead of bytes\n  -r, --reference=RFILE  base size on RFILE\n  -s, --size=SIZE        set or adjust the file size by SIZE bytes\n      --help\n         display this help and exit\n      --version\n         output version information and exit\n\nThe SIZE argument is an integer and optional unit (example: 10K is 10*1024).\nUnits are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n\nSIZE may also be prefixed by one of the following modifying characters:\n'+' extend by, '-' reduce by, '<' at most, '>' at least,\n'/' round down to multiple of, '%' round up to multiple of.\n\nReport bugs to: bug-coreutils@gnu.org\nGNU coreutils home page: <https://www.gnu.org/software/coreutils/>\nGeneral help using GNU software: <https://www.gnu.org/gethelp/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/truncate>\nor available locally via: info '(coreutils) truncate invocation'\n" }
+  function HelpText(): Bytes
+  {
+    @"Usage: truncate OPTION... FILE...
+Shrink or extend the size of each FILE to the specified size
 
-  function VersionText(): W.Bytes { "truncate (GNU coreutils) 9.10.13-2cf49\nCopyright (C) 2026 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Padraig Brady.\n" }
+A FILE argument that does not exist is created.
 
-  const MaxSize: int := 9223372036854775807
+If a FILE is larger than the specified size, the extra data is lost.
+If a FILE is shorter, it is extended and the sparse extended part (hole)
+reads as zero bytes.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -c, --no-create        do not create any files
+  -o, --io-blocks        treat SIZE as number of IO blocks instead of bytes
+  -r, --reference=RFILE  base size on RFILE
+  -s, --size=SIZE        set or adjust the file size by SIZE bytes
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+The SIZE argument is an integer and optional unit (example: 10K is 10*1024).
+Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).
+Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
+
+SIZE may also be prefixed by one of the following modifying characters:
+'+' extend by, '-' reduce by, '<' at most, '>' at least,
+'/' round down to multiple of, '%' round up to multiple of.
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/truncate>
+or available locally via: info '(coreutils) truncate invocation'
+"
+  }
+
+  function VersionText(): Bytes
+  {
+    @"truncate (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Padraig Brady.
+"
+  }
+
+  const OnWriteError := OutputFailure("truncate: write error", 1, AtExit)
+
+  // The range of off_t. Every size stays within it.
   const MinSize: int := -9223372036854775808
+  const MaxSize: int := 9223372036854775807
 
-  function WriteErrorTextPart1(): W.Bytes
+  // What a size does with the current size of a file. "+" and "-" make it Relative; the other modifiers are the
+  // characters "<", ">", "/" and "%" before the number.
+  datatype Modifier = Absolute | Relative | AtMost | AtLeast | RoundDown | RoundUp
+
+  // The number of a size, with its unit applied.
+  datatype SizeValue = Number(count: int) | NotANumber | OutOfRange
+
+  // One -s argument. `number` is what stands behind the white space and the prefix modifier.
+  datatype Size = Size(modifier: Modifier, signed: bool, number: string, value: SizeValue)
+
+  predicate IsSpace(c: char)
   {
-    "truncate: write error: "
+    c == ' ' || '\t' <= c <= '\r'
   }
 
-  function WriteErrorTextPart2(): W.Bytes
+  function SkipSpaces(text: string): string
   {
-    "\n"
+    if text != "" && IsSpace(text[0]) then SkipSpaces(text[1..]) else text
   }
 
-  function WriteErrorText(reason: string): W.Bytes
+  function PrefixModifier(c: char): Modifier
   {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
+    match c
+    case '<' => AtMost
+    case '>' => AtLeast
+    case '/' => RoundDown
+    case '%' => RoundUp
+    case _ => Absolute
   }
-  ghost function WriteError(err: int): W.Bytes
+
+  predicate IsDigit(c: char)
   {
-    WriteErrorText(C.CLocaleErrnoTextResult(err))
+    '0' <= c <= '9'
   }
-  function UsageHint(): W.Bytes { "Try 'truncate --help' for more information.\n" }
-  function MultipleModifiers(): W.Bytes {
-    "truncate: multiple relative modifiers specified\n" + UsageHint()
-  }
-  function DivisionByZero(): W.Bytes { "truncate: division by zero\n" }
-  function MissingSize(): W.Bytes {
-    "truncate: you must specify either '--size' or '--reference'\n" + UsageHint()
-  }
-  function AbsoluteReference(): W.Bytes {
-    "truncate: you must specify a relative '--size' with '--reference'\n" + UsageHint()
-  }
-  function BlocksWithoutSize(): W.Bytes {
-    "truncate: '--io-blocks' was specified but '--size' was not\n" + UsageHint()
-  }
-  function MissingFile(): W.Bytes { "truncate: missing file operand\n" + UsageHint() }
-  ghost function InvalidNumber(text: string, overflow: bool): W.Bytes
+
+  // The longest run of digits at the start of `text`.
+  function LeadingDigits(text: string): (digits: string)
+    ensures digits <= text && forall i | 0 <= i < |digits| :: IsDigit(digits[i])
   {
-    InvalidNumberText(C.QuoteArgumentResult(Utf8.Encode(text)), overflow)
+    if text != "" && IsDigit(text[0]) then [text[0]] + LeadingDigits(text[1..]) else ""
   }
-  function InvalidNumberText(quoted: W.Bytes, overflow: bool): W.Bytes {
-    "truncate: Invalid number: " + quoted +
-    (if overflow then ": Value too large for defined data type" else "") + "\n"
-  }
-  function IsSpace(c: char): bool { c in {' ', '\t', '\n', '\r', (11 as char), (12 as char)} }
-  function IsDigit(c: char): bool { '0' <= c <= '9' }
-  function Digit(c: char): nat
-    requires IsDigit(c)
-  { ((c as int) - ('0' as int)) as nat }
-  predicate Digits(text: string) {
-    forall i :: 0 <= i < |text| ==> IsDigit(text[i])
-  }
-  function Decimal(text: string): nat
-    requires Digits(text)
-    decreases |text|
+
+  function DigitsValue(digits: string): int
+    requires forall i | 0 <= i < |digits| :: IsDigit(digits[i])
   {
-    if |text| == 0 then 0 else Decimal(text[..|text| - 1]) * 10 + Digit(text[|text| - 1])
+    if digits == "" then 0
+    else DigitsValue(digits[..|digits| - 1]) * 10 + (digits[|digits| - 1] as int - '0' as int)
   }
+
   function Power(base: nat, exponent: nat): nat
-    decreases exponent
-  { if exponent == 0 then 1 else base * Power(base, exponent - 1) }
-  function UnitPower(c: char): nat {
-    if c in {'k', 'K'} then 1 else if c in {'m', 'M'} then 2
-    else if c in {'g', 'G'} then 3 else if c in {'t', 'T'} then 4
-    else if c == 'P' then 5 else if c == 'E' then 6 else if c == 'Z' then 7
-    else if c == 'Y' then 8 else if c == 'R' then 9 else if c == 'Q' then 10 else 0
+  {
+    if exponent == 0 then 1 else base * Power(base, exponent - 1)
   }
-  function Scale(suffix: string): nat {
-    if suffix == "" then 1
-    else if UnitPower(suffix[0]) == 0 then 0
-    else if |suffix| == 1 || suffix[1..] == "iB" then Power(1024, UnitPower(suffix[0]))
-    else if suffix[1..] == "B" || suffix[1..] == "D" then Power(1000, UnitPower(suffix[0]))
+
+  // The power of the unit letter, 0 for a character that is no unit.
+  function UnitExponent(c: char): nat
+  {
+    match c
+    case 'k' | 'K' => 1
+    case 'm' | 'M' => 2
+    case 'g' | 'G' => 3
+    case 't' | 'T' => 4
+    case 'P' => 5
+    case 'E' => 6
+    case 'Z' => 7
+    case 'Y' => 8
+    case 'R' => 9
+    case 'Q' => 10
+    case _ => 0
+  }
+
+  // "K" and "KiB" count in 1024, "KB" and "KD" in 1000, and so for the other letters. 0 marks a bad unit.
+  function Multiplier(unit: string): nat
+  {
+    if unit == "" then 1
+    else if UnitExponent(unit[0]) == 0 then 0
+    else if unit[1..] == "" || unit[1..] == "iB" then Power(1024, UnitExponent(unit[0]))
+    else if unit[1..] == "B" || unit[1..] == "D" then Power(1000, UnitExponent(unit[0]))
     else 0
   }
-  function PrefixModifier(text: string, index: nat): S.Modifier
-    requires index <= |text|
+
+  // White space, an optional prefix modifier, white space, an optional sign, digits and a unit. A unit without
+  // digits stands for one of it, unless there is a sign.
+  function ReadSize(text: string): Size
   {
-    if index == |text| then S.Absolute
-    else if text[index] == '<' then S.AtMost else if text[index] == '>' then S.AtLeast
-    else if text[index] == '/' then S.RoundDown else if text[index] == '%' then S.RoundUp
-    else S.Absolute
-  }
-  predicate SpaceBoundary(text: string, start: nat, end: nat)
-  {
-    start <= end <= |text| &&
-    (forall i :: start <= i < end ==> IsSpace(text[i])) &&
-    (end == |text| || !IsSpace(text[end]))
-  }
-  ghost predicate NumberLayout(text: string, a: nat, b: nat, c: nat, end: nat)
-  {
-    SpaceBoundary(text, 0, a) &&
-    SpaceBoundary(text, a + (if PrefixModifier(text, a) == S.Absolute then 0 else 1), b) &&
-    c == b + (if b < |text| && text[b] in {'+', '-'} then 1 else 0) &&
-    c <= end <= |text| && Digits(text[c..end]) &&
-    (end == |text| || !IsDigit(text[end]))
-  }
-  opaque ghost predicate SizeRelation(text: string, parsed: S.ParsedSize)
-  {
-    exists a: nat, b: nat, c: nat, end: nat ::
-      NumberLayout(text, a, b, c, end) &&
-      parsed.signed == (b < |text| && text[b] in {'+', '-'}) &&
-      parsed.modifier == (if PrefixModifier(text, a) != S.Absolute then PrefixModifier(text, a)
-                          else if parsed.signed then S.Relative else S.Absolute) &&
-      parsed.value == (if b < |text| && text[b] == '-' then -1 else 1) *
-      (if c < end then Decimal(text[c..end]) else 1) * Scale(text[end..]) &&
-      parsed.error ==
-      (if PrefixModifier(text, a) != S.Absolute && parsed.signed then MultipleModifiers()
-       else if Scale(text[end..]) == 0 || (c == end && (parsed.signed || text[end..] == "")) then
-         InvalidNumber(text[b..], false)
-       else if parsed.value < MinSize || MaxSize < parsed.value then
-         InvalidNumber(text[b..], true)
-       else [])
-  }
-  predicate ModeAt(parsed: seq<S.ParsedSize>, limit: nat, mode: S.Modifier)
-    requires limit <= |parsed|
-  {
-    (mode == S.Absolute && forall i :: 0 <= i < limit ==> parsed[i].modifier == S.Absolute) ||
-    (exists i: nat :: i < limit && parsed[i].modifier != S.Absolute &&
-                      mode == parsed[i].modifier &&
-                      forall j :: i < j < limit ==> parsed[j].modifier == S.Absolute)
-  }
-  ghost predicate ErrorAt(parsed: seq<S.ParsedSize>, index: nat, error: W.Bytes)
-    requires index < |parsed|
-  {
-    exists mode: S.Modifier {:trigger ModeAt(parsed, index + 1, mode)} :: ModeAt(parsed, index + 1, mode) &&
-                                                                          error == (if parsed[index].signed &&
-                                                                                       (exists j: nat :: j < index && parsed[j].modifier != S.Absolute)
-                                                                                    then MultipleModifiers()
-                                                                                    else if parsed[index].error != [] then parsed[index].error
-                                                                                      else if mode in {S.RoundDown, S.RoundUp} && parsed[index].value == 0
-                                                                                      then DivisionByZero() else [])
-  }
-  opaque ghost predicate Resolved(raw: S.TruncateCmdRaw, mode: S.Modifier, value: int, error: W.Bytes)
-  {
-    exists parsed: seq<S.ParsedSize> ::
-      |parsed| == |raw.sizes| &&
-      (forall i :: 0 <= i < |parsed| ==> SizeRelation(raw.sizes[i], parsed[i])) &&
-      ModeAt(parsed, |parsed|, mode) &&
-      value == (if |parsed| == 0 then 0 else parsed[|parsed| - 1].value) &&
-      ((error == [] && forall i :: 0 <= i < |parsed| ==> ErrorAt(parsed, i, [])) ||
-       (exists i: nat :: i < |parsed| && error != [] && ErrorAt(parsed, i, error) &&
-                         forall j :: 0 <= j < i ==> ErrorAt(parsed, j, [])))
-  }
-  function ConfigurationError(raw: S.TruncateCmdRaw, mode: S.Modifier): W.Bytes {
-    if !raw.hasReference && |raw.sizes| == 0 then MissingSize()
-    else if raw.hasReference && |raw.sizes| > 0 && mode == S.Absolute then AbsoluteReference()
-    else if raw.blocks && |raw.sizes| == 0 then BlocksWithoutSize()
-    else if |raw.files| == 0 then MissingFile() else []
-  }
-  opaque function NatText(n: nat): string
-    decreases n
-  {
-    if n < 10 then [('0' as int + n) as char]
-    else NatText(n / 10) + [('0' as int + n % 10) as char]
-  }
-  function IntTextPart1(): W.Bytes
-  {
-    "-"
+    var start := SkipSpaces(text);
+    var prefix := if start == "" then Absolute else PrefixModifier(start[0]);
+    var number := if prefix.Absolute? then start else SkipSpaces(start[1..]);
+    var signed := number != "" && (number[0] == '+' || number[0] == '-');
+    var unsigned := if signed then number[1..] else number;
+    var digits := LeadingDigits(unsigned);
+    var multiplier := Multiplier(unsigned[|digits|..]);
+    var magnitude := (if digits == "" then 1 else DigitsValue(digits)) * multiplier;
+    var count := if signed && number[0] == '-' then -magnitude else magnitude;
+    Size(
+      if !prefix.Absolute? then prefix else if signed then Relative else Absolute,
+      signed,
+      number,
+      if multiplier == 0 || (digits == "" && (signed || unsigned == "")) then NotANumber
+      else if MinSize <= count <= MaxSize then Number(count)
+      else OutOfRange)
   }
 
-  function IntText(n: int): string
-  { if n < 0 then IntTextPart1() + NatText(-n) else NatText(n) }
-  function OpenTextPart1(): W.Bytes
+  function Sizes(texts: seq<string>): seq<Size>
   {
-    "truncate: cannot open "
+    seq(|texts|, i requires 0 <= i < |texts| => ReadSize(texts[i]))
   }
 
-  function OpenTextPart2(): W.Bytes
+  // A later size without a modifier keeps the modifier of an earlier one.
+  function ModifierAfter(sizes: seq<Size>): Modifier
   {
-    " for writing: "
+    if sizes == [] then Absolute
+    else if !sizes[|sizes| - 1].modifier.Absolute? then sizes[|sizes| - 1].modifier
+    else ModifierAfter(sizes[..|sizes| - 1])
   }
 
-  function OpenTextPart3(): W.Bytes
+  // GNU judges each size when it reads it.
+  datatype Verdict = Accepted | ModifierTwice | Invalid | TooLarge | ZeroDivisor
+
+  function VerdictAt(sizes: seq<Size>, i: nat): Verdict
+    requires i < |sizes|
   {
-    "\n"
+    var size := sizes[i];
+    if size.signed && (!size.modifier.Relative? || !ModifierAfter(sizes[..i]).Absolute?) then ModifierTwice
+    else
+      match size.value
+      case NotANumber => Invalid
+      case OutOfRange => TooLarge
+      case Number(count) =>
+        var modifier := ModifierAfter(sizes[..i + 1]);
+        if (modifier.RoundDown? || modifier.RoundUp?) && count == 0 then ZeroDivisor else Accepted
   }
 
-  function OpenText(quoted: W.Bytes, reason: string): W.Bytes
+  predicate Refuses(sizes: seq<Size>)
   {
-    OpenTextPart1() + quoted + OpenTextPart2() + Utf8.Encode(reason) + OpenTextPart3()
-  }
-  function StatTextPart1(): W.Bytes
-  {
-    "truncate: cannot "
+    exists i: nat | i < |sizes| :: VerdictAt(sizes, i) != Accepted
   }
 
-  function StatTextPart2(): W.Bytes
+  predicate FirstRefused(sizes: seq<Size>, i: nat)
   {
-    "stat "
+    i < |sizes| && VerdictAt(sizes, i) != Accepted && forall j: nat | j < i :: VerdictAt(sizes, j) == Accepted
   }
 
-  function StatTextPart3(): W.Bytes
+  function UsageText(line: Bytes): Bytes
   {
-    "fstat "
+    "truncate: " + line + "\n" + CliText.TryHelpText("truncate")
   }
 
-  function StatTextPart4(): W.Bytes
+  function RefusalText(verdict: Verdict, quoted: Bytes): Bytes
+    requires verdict != Accepted
   {
-    ": "
+    match verdict
+    case ModifierTwice => UsageText("multiple relative modifiers specified")
+    case Invalid => "truncate: Invalid number: " + quoted + "\n"
+    case TooLarge => "truncate: Invalid number: " + quoted + ": Value too large for defined data type\n"
+    case ZeroDivisor => "truncate: division by zero\n"
   }
 
-  function StatTextPart5(): W.Bytes
+  // What GNU checks behind the options, in its order. Empty if the command line is complete.
+  function Incomplete(raw: TruncateCmdRaw, modifier: Modifier): Bytes
   {
-    "\n"
+    if raw.reference.None? && raw.sizes == [] then UsageText("you must specify either '--size' or '--reference'")
+    else if raw.reference.Some? && raw.sizes != [] && modifier.Absolute? then
+      UsageText("you must specify a relative '--size' with '--reference'")
+    else if raw.blocks && raw.sizes == [] then UsageText("'--io-blocks' was specified but '--size' was not")
+    else if raw.files == [] then UsageText("missing file operand")
+    else []
   }
 
-  function StatText(quoted: W.Bytes, reason: string, reference: bool): W.Bytes
+  function CannotText(action: Bytes, quoted: Bytes, reason: string): Bytes
   {
-    StatTextPart1() + (if reference then StatTextPart2() else StatTextPart3()) + quoted + StatTextPart4() +
-    Utf8.Encode(reason) + StatTextPart5()
-  }
-  function ResizeTextPart1(): W.Bytes
-  {
-    "truncate: failed to truncate "
+    "truncate: cannot " + action + " " + quoted + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function ResizeTextPart2(): W.Bytes
+  function CannotOpenText(quoted: Bytes, reason: string): Bytes
   {
-    " at "
+    "truncate: cannot open " + quoted + " for writing: " + Utf8.Encode(reason) + "\n"
   }
 
-  function ResizeTextPart3(): W.Bytes
+  function BlockOverflowText(count: int, block: nat, quoted: Bytes): Bytes
   {
-    " bytes: "
+    "truncate: overflow in " + Utf8.Encode(Decimal.IntText(count)) + " * " + Utf8.Encode(Decimal.NatText(block)) +
+    " byte blocks for file " + quoted + "\n"
   }
 
-  function ResizeTextPart4(): W.Bytes
+  function ExtendOverflowText(quoted: Bytes): Bytes
   {
-    "\n"
-  }
-
-  function ResizeText(quoted: W.Bytes, size: nat, reason: string): W.Bytes
-  {
-    ResizeTextPart1() + quoted + ResizeTextPart2() + Utf8.Encode(NatText(size)) +
-    ResizeTextPart3() + Utf8.Encode(reason) + ResizeTextPart4()
-  }
-  function BlockOverflowTextPart1(): W.Bytes
-  {
-    "truncate: overflow in "
-  }
-
-  function BlockOverflowTextPart2(): W.Bytes
-  {
-    " * "
-  }
-
-  function BlockOverflowTextPart3(): W.Bytes
-  {
-    " byte blocks for file "
-  }
-
-  function BlockOverflowTextPart4(): W.Bytes
-  {
-    "\n"
-  }
-
-  function BlockOverflowText(quoted: W.Bytes, delta: int, block: nat): W.Bytes
-  {
-    BlockOverflowTextPart1() + Utf8.Encode(IntText(delta)) + BlockOverflowTextPart2() + Utf8.Encode(NatText(block)) +
-    BlockOverflowTextPart3() + quoted + BlockOverflowTextPart4()
-  }
-  function ExtendOverflowText(quoted: W.Bytes): W.Bytes {
     "truncate: overflow extending size of file " + quoted + "\n"
   }
-  ghost function CannotOpen(path: string, err: int): W.Bytes
+
+  function CannotTruncateText(quoted: Bytes, length: nat, reason: string): Bytes
   {
-    OpenText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err))
+    "truncate: failed to truncate " + quoted + " at " + Utf8.Encode(Decimal.NatText(length)) + " bytes: " +
+    Utf8.Encode(reason) + "\n"
   }
-  ghost function CannotStat(path: string, err: int, reference: bool): W.Bytes
+
+  function UnsupportedReferenceText(quoted: Bytes): Bytes
   {
-    StatText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err), reference)
+    CliText.NotSupportedText("truncate", "reference file " + quoted)
   }
-  ghost function TruncateError(path: string, size: nat, err: int): W.Bytes
+
+  // The unit of --io-blocks: st_blksize, or 512 if it is not a plausible block size.
+  function BlockSize(status: FileStatus): nat
   {
-    ResizeText(C.QuoteafPathResult(path), size, C.CLocaleErrnoTextResult(err))
-  }
-  ghost function BlockOverflow(path: string, delta: int, block: nat): W.Bytes
-  {
-    BlockOverflowText(C.QuoteafPathResult(path), delta, block)
-  }
-  ghost function ExtendOverflow(path: string): W.Bytes {
-    ExtendOverflowText(C.QuoteafPathResult(path))
-  }
-  opaque function AdjustedSize(mode: S.Modifier, base: nat, delta: int): int
-  {
-    if mode == S.Absolute then delta
-    else if mode == S.AtMost then (if base < delta then base else delta)
-    else if mode == S.AtLeast then (if base > delta then base else delta)
-    else if mode == S.RoundDown && delta > 0 then base - base % delta
-    else if mode == S.RoundUp && delta > 0 then
-      base + (if base % delta == 0 then 0 else delta - base % delta)
-    else base + delta
-  }
-  function Clamped(n: int): nat { if n < 0 then 0 else n }
-  function BlockSize(status: W.FileStatus): nat {
     var block := status.storage.preferredIoBlockBytes;
-    if 0 < block <= 2305843009213693952 then block else 4096
+    if 0 < block <= 2305843009213693952 then block else 512
   }
-  datatype FileState = FileState(fs: W.FileSystem, cursor: nat, errors: W.Bytes, failed: bool)
 
-  opaque ghost predicate OpenRelation(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    now: int, path: string, noCreate: bool,
-    before: W.FileSystem, after: W.FileSystem, isOpen: bool, err: int
-  )
+  // The size for a file of `current` bytes. A negative result is raised to 0 later.
+  function WantedSize(modifier: Modifier, current: int, count: int): int
   {
-    if noCreate then
-      exists found: bool, queryErr: int ::
-        C.PathExistsSpec(before, observations, path, true, found, queryErr) &&
-        (if found then C.CreateFileSpec(before, now, observations, after, path, isOpen, err)
-         else after == before && !isOpen && err == (if queryErr == 2 then 0 else queryErr))
-    else C.CreateFileSpec(before, now, observations, after, path, isOpen, err)
+    match modifier
+    case Absolute => count
+    case Relative => current + count
+    case AtMost => if current < count then current else count
+    case AtLeast => if current > count then current else count
+    case RoundDown => if count > 0 then current - current % count else current
+    case RoundUp => if count > 0 then current + (count - current % count) % count else current
   }
-  datatype StatusObservations = StatusObservations(times: W.StatusTimeObservations,
-                                                   failures: (W.NativeFailureRequest) -> int)
 
-  opaque ghost predicate StatusRelation(
-    observations: StatusObservations, cursor: nat, cursor2: nat, fs: W.FileSystem,
-    path: string, ok: bool, status: W.FileStatus, err: int
+  // The size that a modifier starts from: that of the file itself, or that of RFILE.
+  datatype Base = OwnSize | ReferenceSize(size: nat)
+
+  // What the run does with every FILE.
+  datatype Job = Job(noCreate: bool, blocks: bool, modifier: Modifier, count: int, base: Base)
+
+  // What the system answers during the run.
+  datatype Calls = Calls(
+    files: TrustedFilesystemRequest -> TrustedFilesystemResult,
+    statusTimes: StatusTimeObservations,
+    failures: NativeFailureRequest -> int,
+    now: int
   )
+
+  // A file is opened for writing and created if it is not there. With --no-create a missing file is left out
+  // without a diagnostic: `err` is then 0.
+  ghost predicate Opened(
+    calls: Calls, before: FileSystem, after: FileSystem, path: string, noCreate: bool, ok: bool, err: int)
   {
-    C.GetFileStatusSpec(observations.times, observations.failures, cursor, cursor2, fs, path, true, ok, status, err)
+    if !noCreate then C.CreateFileSpec(before, calls.now, calls.files, after, path, ok, err)
+    else
+      exists found: bool, lookup: int ::
+        C.PathExistsSpec(before, calls.files, path, true, found, lookup) &&
+        if found then C.CreateFileSpec(before, calls.now, calls.files, after, path, ok, err)
+        else after == before && !ok && err == (if lookup == Errnos.ENOENT then 0 else lookup)
   }
-  opaque ghost predicate Truncation(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    now: int, path: string, size: nat, before: W.FileSystem, after: W.FileSystem, error: W.Bytes
-  )
+
+  // The open file is truncated or extended to `length` bytes.
+  ghost predicate Truncated(
+    calls: Calls, fs: FileSystem, after: FileSystem, path: string, length: nat, diagnostic: Bytes)
   {
     exists ok: bool, err: int ::
-      C.TruncateFileSpec(before, now, observations, after, path, size, ok, err) &&
-      error == (if ok then [] else TruncateError(path, size, err))
+      C.TruncateFileSpec(fs, calls.now, calls.files, after, path, length, ok, err) &&
+      diagnostic ==
+      if ok then []
+      else CannotTruncateText(C.QuoteafPathResult(path), length, C.CLocaleErrnoTextResult(err))
   }
-  opaque ghost predicate ResizeOutcome(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int, path: string,
-    mode: S.Modifier, delta: int, blocks: bool, reference: int,
-    before: W.FileSystem, cursor: nat, after: W.FileSystem, cursor2: nat,
-    error: W.Bytes,
-    status: W.FileStatus, statOk: bool, statErr: int
-  )
+
+  // What happens to an open file once its status is known, or was not needed.
+  ghost predicate Resized(
+    job: Job, path: string, calls: Calls, fs: FileSystem, after: FileSystem,
+    found: bool, status: FileStatus, statusErr: int, diagnostic: Bytes)
   {
-    (if blocks || (mode != S.Absolute && reference < 0) then
-       StatusRelation(statusTimes, cursor, cursor2, before, path, statOk, status, statErr)
-     else cursor2 == cursor && statOk && status == W.DEFAULT_FILE_STATUS && statErr == 0) &&
-    (if !statOk then after == before && error == CannotStat(path, statErr, false)
-     else
-       var scaled := delta * (if blocks then BlockSize(status) else 1);
-       var base := if reference >= 0 then reference as nat else status.storage.size;
-       var requested := AdjustedSize(mode, base, scaled);
-       if scaled < MinSize || MaxSize < scaled then
-         after == before && error == BlockOverflow(path, delta, BlockSize(status))
-       else if requested > MaxSize then after == before && error == ExtendOverflow(path)
-       else Truncation(observations, now, path, Clamped(requested), before, after, error))
-  }
-  opaque ghost predicate ResizeRelation(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int, path: string,
-    mode: S.Modifier, delta: int, blocks: bool, reference: int,
-    before: W.FileSystem, cursor: nat, after: W.FileSystem, cursor2: nat,
-    error: W.Bytes
-  )
-  {
-    exists status: W.FileStatus, statOk: bool, statErr: int ::
-      ResizeOutcome(observations, statusTimes, now, path, mode, delta, blocks, reference,
-                    before, cursor, after, cursor2, error, status, statOk, statErr)
-  }
-  opaque ghost predicate FileStep(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int, path: string,
-    noCreate: bool, mode: S.Modifier, delta: int, blocks: bool, reference: int,
-    before: W.FileSystem, cursor: nat, after: W.FileSystem, cursor2: nat, error: W.Bytes
-  )
-  {
-    exists openedFs: W.FileSystem, isOpen: bool, openErr: int ::
-      OpenRelation(observations, now, path, noCreate, before, openedFs, isOpen, openErr) &&
-      (if !isOpen then after == openedFs && cursor2 == cursor &&
-                       error == (if openErr == 0 then [] else CannotOpen(path, openErr))
-       else ResizeRelation(observations, statusTimes, now, path, mode, delta, blocks, reference,
-                           openedFs, cursor, after, cursor2, error))
-  }
-  opaque ghost predicate FileRelation(
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int, path: string,
-    noCreate: bool, mode: S.Modifier, delta: int, blocks: bool, reference: int,
-    before: FileState, after: FileState
-  )
-  {
-    exists error: W.Bytes ::
-      FileStep(observations, statusTimes, now, path, noCreate, mode, delta, blocks, reference,
-               before.fs, before.cursor, after.fs, after.cursor, error) &&
-      after.errors == before.errors + error && after.failed == (before.failed || error != [])
-  }
-  opaque ghost predicate FilesRelation(
-    raw: S.TruncateCmdRaw, mode: S.Modifier, delta: int, reference: int,
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int,
-    before: W.FileSystem, cursor: nat, after: W.FileSystem, cursor2: nat,
-    errors: W.Bytes, exit: int
-  )
-  {
-    exists states: seq<FileState> :: |states| == |raw.files| + 1 &&
-                                     states[0] == FileState(before, cursor, [], false) &&
-                                     states[|raw.files|].fs == after && states[|raw.files|].cursor == cursor2 &&
-                                     states[|raw.files|].errors == errors && exit == (if states[|raw.files|].failed then 1 else 0) &&
-                                     forall i :: 0 <= i < |raw.files| ==>
-                                                   FileRelation(observations, statusTimes, now, raw.files[i], raw.noCreate,
-                                                                mode, delta, raw.blocks, reference, states[i], states[i + 1])
-  }
-  opaque ghost predicate RunRelation(
-    raw: S.TruncateCmdRaw, mode: S.Modifier, value: int,
-    observations: (W.TrustedFilesystemRequest) -> W.TrustedFilesystemResult,
-    statusTimes: StatusObservations, now: int,
-    before: W.FileSystem, cursor: nat, after: W.FileSystem, cursor2: nat,
-    errors: W.Bytes, exit: int
-  )
-  {
-    if raw.hasReference then
-      exists ok: bool, status: W.FileStatus, err: int, next: nat ::
-        StatusRelation(statusTimes, cursor, next, before, raw.reference, ok, status, err) &&
-        (if !ok then after == before && cursor2 == next && exit == 1 &&
-                     errors == CannotStat(raw.reference, err, true)
-         else FilesRelation(raw, mode, if |raw.sizes| == 0 then status.storage.size else value,
-                            if |raw.sizes| == 0 then -1 else status.storage.size,
-                            observations, statusTimes, now, before, next, after, cursor2, errors, exit))
-    else FilesRelation(raw, mode, value, -1,
-                       observations, statusTimes, now, before, cursor, after, cursor2, errors, exit)
-  }
-  opaque ghost predicate DiagnosticResult(
-    before: W.Bytes, after: W.Bytes,
-    observations: (W.TrustedStreamRequest) -> W.TrustedStreamResult,
-    message: W.Bytes, err: int
-  )
-  {
-    if message == [] then after == before && err == 0
+    var quoted := C.QuoteafPathResult(path);
+    if !found then
+      after == fs && diagnostic == CannotText("fstat", quoted, C.CLocaleErrnoTextResult(statusErr))
     else
-      var observed := observations(W.StreamWriteStderr(before, message));
-      observed.StreamWriteResult? &&
-      C.WriteStderrSpec(before, observations, after, message, observed.committed, err) &&
-      err == observed.err
+      var block := if job.blocks then BlockSize(status) else 1;
+      var count := job.count * block;
+      var current := if job.base.OwnSize? then status.storage.size else job.base.size;
+      var wanted := WantedSize(job.modifier, current, count);
+      if count < MinSize || MaxSize < count then
+        after == fs && diagnostic == BlockOverflowText(job.count, block, quoted)
+      else if MaxSize < wanted then after == fs && diagnostic == ExtendOverflowText(quoted)
+      else Truncated(calls, fs, after, path, if wanted < 0 then 0 else wanted, diagnostic)
   }
 
-  opaque ghost predicate HelpResult(
-    mode: S.Mode, beforeOut: W.Bytes, afterOut: W.Bytes,
-    beforeErr: W.Bytes, afterErr: W.Bytes,
-    observations: (W.TrustedStreamRequest) -> W.TrustedStreamResult, exit: int
-  )
+  // The status of the open file is read only for a size in blocks or relative to its own size.
+  ghost predicate SizeSet(
+    job: Job, path: string, calls: Calls,
+    fs: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostic: Bytes)
   {
-    var payload := if mode == S.Help then HelpText() else VersionText();
-    var observed := observations(W.StreamWriteStdout(beforeOut, payload));
-    observed.StreamWriteResult? &&
-    C.WriteStdoutSpec(beforeOut, observations, afterOut, payload, observed.committed, observed.err) &&
-    var diagnostic := if observed.err == 0 then [] else WriteError(observed.err);
-    var diagnosticObservation := observations(W.StreamWriteStderr(beforeErr, diagnostic));
-    (if diagnostic == [] then afterErr == beforeErr
-     else diagnosticObservation.StreamWriteResult? &&
-          DiagnosticResult(beforeErr, afterErr, observations, diagnostic, diagnosticObservation.err)) &&
-    exit == (if observed.err == 0 then 0 else 1)
+    exists found: bool, status: FileStatus, statusErr: int ::
+      (if job.blocks || (!job.modifier.Absolute? && job.base.OwnSize?) then
+         C.GetFileStatusSpec(
+           calls.statusTimes, calls.failures, cursor, next, fs, path, true, found, status, statusErr)
+       else next == cursor && found && status == DEFAULT_FILE_STATUS) &&
+      Resized(job, path, calls, fs, after, found, status, statusErr, diagnostic)
   }
 
-  twostate predicate ExecutionRelation(
-    raw: S.TruncateCmdRaw, mode: S.Modifier, value: int, error: W.Bytes, io: BenchIO.IO, exit: int
-  )
-    reads io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion,
-          io.nowRegion, io.trustedFilesystemRegion, io.trustedNativeFailuresRegion, io.trustedStreamsRegion
+  // One FILE: it is opened and its size is set. `diagnostic` is empty if nothing failed.
+  ghost predicate FileDone(
+    job: Job, path: string, calls: Calls,
+    before: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostic: Bytes)
   {
-    if error != [] then
-      io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor()) &&
-      io.stdout() == old(io.stdout()) && exit == 1 &&
-      (exists err: int :: DiagnosticResult(old(io.stderr()), io.stderr(),
-                                           old(io.trustedStreams()), error, err))
-    else if raw.mode != S.Run then
-      io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor()) &&
-      HelpResult(raw.mode, old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                 old(io.trustedStreams()), exit)
-    else if raw.parseError != [] then
-      io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor()) &&
-      io.stdout() == old(io.stdout()) && exit == 1 &&
-      (exists err: int :: DiagnosticResult(old(io.stderr()), io.stderr(),
-                                           old(io.trustedStreams()), raw.parseError, err))
-    else if ConfigurationError(raw, mode) != [] then
-      io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor()) &&
-      io.stdout() == old(io.stdout()) &&
-      exit == 1 &&
-      (exists err: int :: DiagnosticResult(old(io.stderr()), io.stderr(),
-                                           old(io.trustedStreams()), ConfigurationError(raw, mode), err))
-    else
-      exists errors: W.Bytes, normalExit: int, diagnosticErr: int ::
-        io.stdout() == old(io.stdout()) &&
-        DiagnosticResult(old(io.stderr()), io.stderr(), old(io.trustedStreams()), errors, diagnosticErr) &&
-        exit == (if diagnosticErr == 0 then normalExit else 1) &&
-        RunRelation(raw, mode, value, old(io.trustedFilesystem()), StatusObservations(io.statusObservations(),io.trustedNativeFailures()), old(io.now()),
-                    old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(), errors, normalExit)
-  }
-  twostate predicate Spec(raw: S.TruncateCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion,
-          io.nowRegion, io.trustedFilesystemRegion, io.trustedNativeFailuresRegion, io.trustedStreamsRegion
-  {
-    exists mode: S.Modifier, value: int, error: W.Bytes ::
-      Resolved(raw, mode, value, error) && ExecutionRelation(raw, mode, value, error, io, exit)
+    exists afterOpen: FileSystem, ok: bool, err: int ::
+      Opened(calls, before, afterOpen, path, job.noCreate, ok, err) &&
+      if !ok then
+        after == afterOpen && next == cursor &&
+        diagnostic ==
+        if err == 0 then []
+        else CannotOpenText(C.QuoteafPathResult(path), C.CLocaleErrnoTextResult(err))
+      else SizeSet(job, path, calls, afterOpen, cursor, after, next, diagnostic)
   }
 
-  function LongOption(token: string): string {
-    var eq := CliModel.FindChar(token, '=');
-    var name := if eq >= 0 then token[..eq] else token;
-    if |name| <= 2 then name else
-    var word := name[2..];
-    if CliModel.HasPrefix("no-create", word) then "--no-create"
-    else if CliModel.HasPrefix("io-blocks", word) then "--io-blocks"
-    else if CliModel.HasPrefix("reference", word) then "--reference"
-    else if CliModel.HasPrefix("size", word) then "--size"
-    else if CliModel.HasPrefix("help", word) then "--help"
-    else if CliModel.HasPrefix("version", word) then "--version" else name
-  }
-  ghost predicate UnknownShortRelation(text: string, character: char) {
-    (character == '?' && forall i :: 0 <= i < |text| ==> text[i] in {'c', 'o'}) ||
-    (exists index: nat :: index < |text| && text[index] !in {'c', 'o'} &&
-                          character == text[index] && forall i :: 0 <= i < index ==> text[i] in {'c', 'o'})
-  }
-  function ParseErrorTextPart1(): W.Bytes
+  // The files are handled in the order of the command line. A failure does not stop the run.
+  ghost predicate FilesDone(
+    job: Job, files: seq<string>, calls: Calls,
+    before: FileSystem, cursor: nat, after: FileSystem, next: nat, diagnostics: seq<Bytes>)
   {
-    "truncate: option '"
+    |diagnostics| == |files| &&
+    exists states: seq<FileSystem>, cursors: seq<nat> ::
+      |states| == |files| + 1 && |cursors| == |files| + 1 &&
+      states[0] == before && cursors[0] == cursor && states[|files|] == after && cursors[|files|] == next &&
+      forall i: nat | i < |files| ::
+        FileDone(job, files[i], calls, states[i], cursors[i], states[i + 1], cursors[i + 1], diagnostics[i])
   }
 
-  function ParseErrorTextPart2(): W.Bytes
+  ghost function FilesReport(diagnostics: seq<Bytes>): Report
   {
-    "' requires an argument\n"
+    Report(seq(|diagnostics|, i requires 0 <= i < |diagnostics| => Diag(diagnostics[i])),
+           if forall i | 0 <= i < |diagnostics| :: diagnostics[i] == [] then 0 else 1)
   }
 
-  function ParseErrorTextPart3(): W.Bytes
+  // RFILE is read before the first FILE. Without --size its size is the new size of every file.
+  ghost predicate ReferenceDone(
+    raw: TruncateCmdRaw, modifier: Modifier, count: int, calls: Calls,
+    before: FileSystem, cursor: nat, after: FileSystem, next: nat, report: Report)
+    requires raw.reference.Some?
   {
-    "truncate: option requires an argument -- '"
-  }
-
-  function ParseErrorTextPart4(): W.Bytes
-  {
-    "'\n"
-  }
-
-  function ParseErrorTextPart5(): W.Bytes
-  {
-    "' is ambiguous; possibilities: '--no-create' '--io-blocks' '--reference' '--size' '--help' '--version'\n"
-  }
-
-  function ParseErrorTextPart6(): W.Bytes
-  {
-    "' doesn't allow an argument\n"
-  }
-
-  function ParseErrorTextPart7(): W.Bytes
-  {
-    "truncate: unrecognized option '"
-  }
-
-  function ParseErrorTextPart8(): W.Bytes
-  {
-    "truncate: invalid option -- '"
-  }
-
-  function ParseErrorText(err: CliTypes.ParseError, invalidShort: char): W.Bytes
-    requires |err.rawToken| > 1 ==> UnknownShortRelation(err.rawToken[1..], invalidShort)
-  {
-    var long := |err.rawToken| > 2 && err.rawToken[0] == '-' && err.rawToken[1] == '-';
-    var detail :=
-      if err.kind == CliTypes.MissingValue then
-        (if long then
-           ParseErrorTextPart1() + Utf8.Encode(LongOption(err.rawToken)) + ParseErrorTextPart2()
-         else
-           ParseErrorTextPart3() +
-           (if |err.rawToken| > 1 then Utf8.Encode([err.rawToken[|err.rawToken| - 1]]) else []) + ParseErrorTextPart4())
-      else if err.kind == CliTypes.Ambiguous then
-        ParseErrorTextPart1() + Utf8.Encode(err.rawToken) +
-        ParseErrorTextPart5()
-      else if err.kind == CliTypes.UnexpectedValue then
-        ParseErrorTextPart1() + Utf8.Encode(LongOption(err.rawToken)) + ParseErrorTextPart6()
-      else if long then
-        ParseErrorTextPart7() + Utf8.Encode(err.rawToken) + ParseErrorTextPart4()
+    var path := raw.reference.value;
+    var quoted := C.QuoteafPathResult(path);
+    exists found: bool, status: FileStatus, err: int, read: nat ::
+      C.GetFileStatusSpec(
+        calls.statusTimes, calls.failures, cursor, read, before, path, true, found, status, err) &&
+      if !found then
+        after == before && next == read &&
+        report == Rejected(CannotText("stat", quoted, C.CLocaleErrnoTextResult(err)), 1)
+      else if !status.kind.RegularKind? then
+        after == before && next == read &&
+        report == Rejected(UnsupportedReferenceText(quoted), 1)
       else
-        ParseErrorTextPart8() +
-        (if |err.rawToken| > 1 then Utf8.EncodeChar(invalidShort)[..1] else []) + ParseErrorTextPart4();
-    detail + UsageHint()
+        var job :=
+          if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, status.storage.size, OwnSize)
+          else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(status.storage.size));
+        exists diagnostics: seq<Bytes> ::
+          FilesDone(job, raw.files, calls, before, read, after, next, diagnostics) &&
+          report == FilesReport(diagnostics)
+  }
+
+  // A refused size decides first, then --help or --version, then the checks of the whole command line.
+  twostate predicate PreparedSpec(raw: TruncateCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.statusObservationsRegion
+  {
+    var sizes := Sizes(raw.sizes);
+    var modifier := ModifierAfter(sizes);
+    // Every accepted size is a number; the last one counts.
+    var count := if sizes != [] && sizes[|sizes| - 1].value.Number? then sizes[|sizes| - 1].value.count else 0;
+    var calls := Calls(old(io.trustedFilesystem()), io.statusObservations(), old(io.trustedNativeFailures()),
+                       old(io.now()));
+    var untouched := io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor());
+    if Refuses(sizes) then
+      untouched &&
+      exists i: nat ::
+        FirstRefused(sizes, i) &&
+        report == Rejected(
+          RefusalText(VerdictAt(sizes, i), C.QuoteArgumentResult(Utf8.Encode(sizes[i].number))), 1)
+    else if !raw.mode.ModeRun? then
+      untouched && report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
+    else if Incomplete(raw, modifier) != [] then untouched && report == Rejected(Incomplete(raw, modifier), 1)
+    else if raw.reference.Some? then
+      ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(),
+                    report)
+    else
+      var job := Job(raw.noCreate, raw.blocks, modifier, count, OwnSize);
+      exists diagnostics: seq<Bytes> ::
+        FilesDone(job, raw.files, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(),
+                  diagnostics) &&
+        report == FilesReport(diagnostics)
+  }
+
+  twostate predicate Spec(raw: TruncateCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+  {
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

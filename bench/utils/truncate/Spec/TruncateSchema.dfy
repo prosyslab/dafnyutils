@@ -1,61 +1,49 @@
 include "../../../core/CliTypes.dfy"
-include "../../../core/World.dfy"
 
 module TruncateSchema {
-  import CliTypes
-  import BenchWorld
+  import opened CliTypes
 
-  datatype Modifier = Absolute | Relative | AtMost | AtLeast | RoundDown | RoundUp
-  datatype Mode = Run | Help | Version
+  datatype TruncateMode = ModeRun | ModeHelp | ModeVersion
+
+  // `sizes` are the texts of -s, in the order in which they were read. `reference` is the file of the last -r.
   datatype TruncateCmdRaw = TruncateCmdRaw(
-    noCreate: bool, blocks: bool, hasReference: bool, reference: string,
-    sizes: seq<string>, mode: Mode, files: seq<string>, parseError: BenchWorld.Bytes
-  )
-  datatype ParsedSize = ParsedSize(
-    modifier: Modifier, signed: bool, value: int, error: BenchWorld.Bytes
+    mode: TruncateMode,
+    noCreate: bool,
+    blocks: bool,
+    reference: OptionalString,
+    sizes: seq<string>,
+    files: seq<string>
   )
 
-  method Schema() returns (schema: CliTypes.CliSchema)
+  method Schema() returns (schema: CliSchema)
   {
-    schema := CliTypes.CliSchema([
-                                   CliTypes.OptionDecl("truncate.no-create", ['c'], ["no-create"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("truncate.io-blocks", ['o'], ["io-blocks"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("truncate.reference", ['r'], ["reference"], CliTypes.ReqArg),
-                                   CliTypes.OptionDecl("truncate.size", ['s'], ["size"], CliTypes.ReqArg),
-                                   CliTypes.OptionDecl("truncate.help", [], ["help"], CliTypes.NoArg),
-                                   CliTypes.OptionDecl("truncate.version", [], ["version"], CliTypes.NoArg)
-                                 ], true);
+    schema := CliSchema([
+                          OptionDecl("truncate.no-create", ['c'], ["no-create"], NoArg),
+                          OptionDecl("truncate.io-blocks", ['o'], ["io-blocks"], NoArg),
+                          OptionDecl("truncate.reference", ['r'], ["reference"], ReqArg),
+                          OptionDecl("truncate.size", ['s'], ["size"], ReqArg),
+                          OptionDecl("truncate.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("truncate.version", [], ["version"], NoArg, Exits)
+                        ]);
   }
 
-  method ParserConfig() returns (config: CliTypes.ParseConfig)
+  // The reader stops at the first --help or --version.
+  method Decode(parsed: ParsedArgs) returns (raw: TruncateCmdRaw)
   {
-    config := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(parsed: CliTypes.ParsedArgs) returns (raw: TruncateCmdRaw)
-  {
-    var noCreate, blocks, hasReference := false, false, false;
-    var reference := "";
-    var sizes: seq<string> := [];
-    var mode := Run;
-    var i := 0;
-    while i < |parsed.options| && mode == Run
-      decreases |parsed.options| - i
+    raw := TruncateCmdRaw(ModeRun, false, false, None, [], parsed.positionals);
+    for i := 0 to |parsed.options|
     {
       var option := parsed.options[i];
-      if option.key == "truncate.no-create" { noCreate := true; }
-      if option.key == "truncate.io-blocks" { blocks := true; }
-      if option.key == "truncate.reference" && option.value.Some? {
-        hasReference := true;
-        reference := option.value.value;
-      }
-      if option.key == "truncate.size" && option.value.Some? {
-        sizes := sizes + [option.value.value];
-      }
-      if option.key == "truncate.help" { mode := Help; }
-      if option.key == "truncate.version" { mode := Version; }
-      i := i + 1;
+      match option.key
+      case "truncate.help" => return raw.(mode := ModeHelp);
+      case "truncate.version" => return raw.(mode := ModeVersion);
+      case "truncate.no-create" => raw := raw.(noCreate := true);
+      case "truncate.io-blocks" => raw := raw.(blocks := true);
+      case "truncate.reference" => raw := raw.(reference := option.value);
+      case _ =>
+        if option.value.Some? {
+          raw := raw.(sizes := raw.sizes + [option.value.value]);
+        }
     }
-    raw := TruncateCmdRaw(noCreate, blocks, hasReference, reference, sizes, mode, parsed.positionals, []);
   }
 }
