@@ -555,8 +555,8 @@ without calling libc, in these cases:
   directory was removed, for example below an unreachable mount: every relative
   operand.
 
-This differs from GNU: `stat .`, `ls`, `du` or `touch .` succeed natively in a
-removed directory, and here they fail. Absolute operands are not affected. The
+This differs from GNU: `stat .` or `touch .` succeed natively in a removed
+directory, and here they fail. Absolute operands are not affected. The
 AtCwd and AtDir methods resolve from the live directory and are not refused; use
 them when a removed working directory must be supported. Path-based filesystem
 mutations have no general transport theorem between their FS-indexed directory
