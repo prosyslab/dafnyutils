@@ -234,6 +234,3 @@ Not implemented:
 - A format with such a directive is refused before any FILE is looked at, unless GNU's invalid directive
   comes first in the format.
 - The `-` operand (metadata of the standard input descriptor). A run with it is refused.
-- A FILE that names a descriptor which the program was not given, such as `/dev/fd/9`, or `/dev/fd/0` with
-  a closed standard input, can show a file that the runtime of the program holds open there, where GNU
-  reports that there is no such file.

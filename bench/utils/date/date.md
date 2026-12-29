@@ -47,9 +47,6 @@ Which `-d` texts name a time, and which time, is what the pinned gnulib parser a
 specification does not restate it. The text is resolved against the clock in whole seconds, so a
 result that depends on the current fraction of a second shows zeros there.
 
-With standard input closed, a path that names it, as in `-r /dev/stdin`, finds a file that the
-.NET runtime has opened on that number, where GNU reports that there is no such file.
-
 The following is refused with a diagnostic that says it is not supported by this benchmark, and
 exit status 1:
 

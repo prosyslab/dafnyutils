@@ -105,10 +105,7 @@ Not implemented:
 - Standard input as both operands (`comm - -`): reported as `reading standard input twice`.
 - Locale collation and multibyte behavior: lines are ordered by their bytes.
 
-Differences from GNU:
+Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-api.md#reports-and-failed-writes):
 
 - FILE1 is read to its end before FILE2 is opened. GNU reads only the first line of FILE1 by then,
   so when FILE2 cannot be opened or read, GNU has taken less of a standard input that is FILE1.
-- A FILE that names a descriptor which the program was not given, such as `/dev/fd/9`, or
-  `/dev/fd/0` with a closed standard input, can reach a file that the runtime of the program holds
-  open there, where GNU reports that there is no such file.

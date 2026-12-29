@@ -77,5 +77,3 @@ Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-
   a shared standard input gets what follows. The utility has read the whole input.
 - With standard output closed, GNU opens a named file on the free descriptor 1. If it then rejects that input
   while decoding, it prints `base64: write error` without a reason; the utility adds `: Bad file descriptor`.
-- With standard input closed, the operand `/dev/stdin` does not fail to open: the program waits without end. GNU
-  reports `No such file or directory`.

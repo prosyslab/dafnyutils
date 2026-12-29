@@ -170,31 +170,39 @@ A closed standard output (`EBADF`) always gives a reason and never stops a run o
 
 `EBADF` is taken as a closed descriptor; a descriptor that is open only for reading gives the same error.
 
-Four differences from GNU belong to this shared design. They hold for every utility and are not listed again
+Five differences from GNU belong to this shared design. They hold for every utility and are not listed again
 in the `## Benchmark scope` sections.
 
 - Whole inputs. A utility reads each input to its end before it writes any output, so after a failed write the
-  inputs are already read. An input without an end is not supported, and neither is a FILE above 2 GiB, which
-  the adapter cannot collect in one buffer. Measured with `head -c 5`, `cat` and `wc -c` on the operand
-  `/dev/zero`, and with `head -c 5` on a file of 2.3 GB: after a few seconds and 3.9 GiB of resident memory the
-  program prints no output, ends by `SIGABRT` and reports an unhandled
-  `System.IO.IOException: Stream was too long`. With `/dev/zero` on standard input, `head -c 5` and `cat` print
-  nothing and their memory grows without bound: 15 GiB after 80 to 90 seconds, when the measurement was
-  stopped. GNU `head -c 5 /dev/zero` prints its five bytes at once.
+  inputs are already read. A later program that shares a seekable standard input then finds it at its end. GNU
+  can leave the rest there: after `head -n 1`, after `join --nocheck-order - FILE` once FILE has ended, after
+  `comm - FILE` when FILE cannot be opened, and after `base64 -d` on an input that it rejects. An input without
+  an end is not supported, and neither is a FILE above 2 GiB, which the adapter cannot collect in one buffer.
+  Measured with `head -c 5`, `cat` and `wc -c` on the operand `/dev/zero`, and with `head -c 5` on a file of
+  2.3 GB: after a few seconds and 3.9 GiB of resident memory the program prints no output, ends by `SIGABRT`
+  and reports an unhandled `System.IO.IOException: Stream was too long`. With `/dev/zero` on standard input,
+  `head -c 5` and `cat` print nothing and their memory grows without bound: 15 GiB after 80 to 90 seconds,
+  when the measurement was stopped. GNU `head -c 5 /dev/zero` prints its five bytes at once.
 - A closed pipe. GNU dies by `SIGPIPE` and prints nothing. A utility reports a failed write, as in
   `echo: write error: Broken pipe`, and exits with its failure status. With `SIGPIPE` ignored, GNU prints the
   same, except `tee`, which differs (see `tee.md`).
 - More than 4096 bytes of output that cannot be written. The model has one standard output buffer without a size
   limit and writes at the end; GNU writes each time its buffer of 4096 bytes is full, so it can notice the failure
-  before the end. Some programs check their writes and then stop, as `expand`, `fold`, `nl`, `paste` and `uniq`
-  do: they read no further input and print no diagnostic of later work, while the utility prints them all. A
-  program that checks only at exit can
-  have nothing left to write by then, so its last line has no reason: with a long value, `printenv` says
-  `printenv: write error` where the utility adds `: No space left on device`.
+  before the end. Some programs check their writes and then stop, as `cut`, `expand`, `fold`, `nl`, `paste` and
+  `uniq` do: they read no further input and print no diagnostic of later work, while the utility prints them all.
+  A program that checks only at exit can have nothing left to write by then, so its last line has no reason: with
+  a long value, `printenv` says `printenv: write error` where the utility adds `: No space left on device`.
 - Both streams in one file or pipe (`2>&1`). The model keeps standard output and standard error as two streams
   and states no order between them. A utility that prints a `Report` writes all of its standard output first and
   then its diagnostics. Each stream holds GNU's bytes, but here the diagnostics come last, where GNU flushes
   standard output before each diagnostic and so mixes the lines in the order of its work.
+- A path to a descriptor that the program was not given, because it is closed or above those passed. GNU finds
+  no usable file under `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` or `/proc/self/fd/N` then and
+  reports an error. Here the .NET runtime can hold a file of its own on that number, and the path reaches it.
+  `cat /dev/stdin <&-` and `cat /dev/fd/3` wait without end, `cat /dev/fd/9` reports `No such device or
+  address`, `stat -L -c %s /dev/fd/3` prints `0` and `date -r /dev/fd/3` prints a time, both with status 0, and
+  `touch /dev/fd/3` succeeds. A descriptor that is passed, as in `cat /dev/fd/3 3<<<text`, is read as GNU
+  reads it.
 
 A standard descriptor that is closed when the program starts stays closed, and every call that reaches it
 fails with `EBADF`, including `SetStdoutTimes` and its variants. A write of no bytes makes no system call, so
