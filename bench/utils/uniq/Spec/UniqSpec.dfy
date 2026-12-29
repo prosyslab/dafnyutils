@@ -187,6 +187,12 @@ module UniqSpec {
     heads[k] < end <= |lines| && text == GroupText(raw, lines[heads[k]], end - heads[k])
   }
 
+  // Reading stopped before the end of the input. If only closing the input failed, all of it was read.
+  predicate StoppedShort(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) != CloseFailed
+  }
+
   // GNU writes a group when it ends, so a failed read loses the last group. Without -c, -d and -u it writes
   // the first line of a group at once, and nothing is lost.
   function GroupsWritten(raw: UniqCmdRaw, failed: bool, groups: nat): nat
@@ -205,11 +211,12 @@ module UniqSpec {
       output == Concat(texts)
   }
 
-  // The report after `input` was read with `result`: the groups, then the diagnostic if the read failed.
+  // The report after `input` was read with `result`: the groups, then the diagnostic if reading or closing the
+  // input failed.
   ghost predicate InputReport(raw: UniqCmdRaw, input: Input, result: IOResult<Bytes>, report: Report)
   {
     exists output: Bytes ::
-      Filtered(raw, C.ReadResultData(result), result.Err?, output) &&
+      Filtered(raw, C.ReadResultData(result), StoppedShort(result), output) &&
       report == match result
                 case Ok(_) => Printed(output, 0)
                 case Err(error) => Report([Out(output), Diag(InputErrorText(input, error, ErrorReason(error)))], 1)

@@ -128,14 +128,14 @@ module UniqCore {
     ensures InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), read)
     ensures InputReport(raw, input, read, report)
   {
-    hide InputReport;
+    hide InputReport, Filtered;
     var result: IOResult<Bytes>;
     match input {
       case Stdin => result := io.ReadStdin();
       case File(path) => result := io.ReadFile(path);
     }
     assert InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), result);
-    var output := Filter(raw, C.ReadResultData(result), result.Err?);
+    var output := Filter(raw, C.ReadResultData(result), StoppedShort(result));
     if result.Err? {
       var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result.e));
       report := Report([Out(output), Diag(InputErrorText(input, result.e, reason))], 1);
