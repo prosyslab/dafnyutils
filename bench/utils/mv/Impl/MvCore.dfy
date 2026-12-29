@@ -324,24 +324,25 @@ module MvCore {
     if err == 0 {
       var parts := [];
       if settings.verbose {
-        parts := [Out("renamed " + Quoted(source) + " -> " + Quoted(destination) +
-                      (if backup == "" then [] else " (backup: " + Quoted(backup) + ")") + "\n")];
+        parts := [Out("renamed " + Quoted(source) + " -> " + Named(settings, destination) +
+                      (if backup == "" then [] else " (backup: " + Named(settings, backup) + ")") + "\n")];
       }
       return Outcome(parts, false, false, record, kept);
     }
     if err == Errno.EXDEV && !settings.noCopy {
-      return Outcome([Diag(Unsupported(source, destination))], true, true, [], []);
+      return Outcome([Diag(Unsupported(source, Shown(settings, destination)))], true, true, [], []);
     }
+    var shown := Shown(settings, destination);
     var text: Bytes;
     if err == Errno.EINVAL {
-      text := "mv: cannot move " + Quoted(source) + " to a subdirectory of itself, " + Quoted(destination) + "\n";
+      text := "mv: cannot move " + Quoted(source) + " to a subdirectory of itself, " + Quoted(shown) + "\n";
     } else if err in {Errno.EDQUOT, Errno.EEXIST, Errno.EISDIR, Errno.EMLINK, Errno.ENOSPC, ETXTBSY,
                       Errno.ENOTEMPTY} {
-      text := CannotLine("cannot overwrite " + Quoted(destination), err, io);
+      text := CannotLine("cannot overwrite " + Quoted(shown), err, io);
     } else {
-      text := CannotLine("cannot move " + Quoted(source) + " to " + Quoted(destination), err, io);
+      text := CannotLine("cannot move " + Quoted(source) + " to " + Quoted(shown), err, io);
     }
-    assert text == MoveFailureText(source, destination, err) by {
+    assert text == MoveFailureText(source, shown, err) by {
       reveal MoveFailureText;
     }
     outcome := Outcome([Diag(text)], true, false, [], if err == Errno.EINVAL then kept else []);
@@ -364,10 +365,10 @@ module MvCore {
     }
     var err := Rename(backup, Reached(destination), io, context);
     if err != 0 {
-      var line := CannotLine("cannot un-backup " + Quoted(destination), err, io);
+      var line := CannotLine("cannot un-backup " + Named(settings, destination), err, io);
       parts := [Diag(line)];
     } else if settings.verbose {
-      parts := [Out(Quoted(backup) + " -> " + Quoted(destination) + " (unbackup)\n")];
+      parts := [Out(Named(settings, backup) + " -> " + Named(settings, destination) + " (unbackup)\n")];
     } else {
       parts := [];
     }
@@ -389,9 +390,10 @@ module MvCore {
     ghost var linked := io.fs();
     assert HardLinked(context, before, earlier, destination, linked, err, replaced);
     if err != 0 {
-      var line := CannotLine("cannot create hard link " + Quoted(destination) + " to " + Quoted(earlier), err, io);
-      assert line == CannotLinkText(destination, earlier, err) by {
-        reveal CannotLinkText;
+      var line := CannotLine(
+        "cannot create hard link " + Named(settings, destination) + " to " + Named(settings, earlier), err, io);
+      assert line == CannotLinkText(Shown(settings, destination), Shown(settings, earlier), err) by {
+        reveal CannotLinkText, Named;
       }
       var undone := Restore(settings, backup, destination, io, context);
       outcome := Failed([Diag(line)] + undone);
@@ -400,7 +402,7 @@ module MvCore {
     var gone := Unlink(source, io, context);
     var parts := [];
     if settings.verbose && replaced {
-      parts := [Out(RemovedText(destination))];
+      parts := [Out(RemovedText(Shown(settings, destination)))];
     }
     if gone != 0 {
       var line := CannotLine("cannot remove " + Quoted(source), gone, io);
@@ -448,9 +450,9 @@ module MvCore {
     var file := Key(status);
     var found, earlier := Recall(history, file);
     if found {
-      var there := Sibling(destination, name, earlier);
+      var sibling := Sibling(destination, name, earlier);
       if !status.isDir {
-        outcome := Preserve(settings, source, destination, there, backup, io, context);
+        outcome := Preserve(settings, source, destination, sibling, backup, io, context);
       } else if earlier == name {
         outcome := Outcome(
           [Diag("mv: warning: source directory " + Quoted(source) + " specified more than once\n")],
@@ -458,8 +460,8 @@ module MvCore {
       } else {
         var undone := Restore(settings, backup, destination, io, context);
         outcome := Failed(
-          [Diag("mv: will not create hard link " + Quoted(destination) + " to directory " + Quoted(there) + "\n")] +
-          undone);
+          [Diag("mv: will not create hard link " + Named(settings, destination) + " to directory " +
+                Named(settings, sibling) + "\n")] + undone);
       }
       assert Remembered(history, file, earlier);
       return;
@@ -486,29 +488,30 @@ module MvCore {
   {
     hide *;
     reveal Current, Older, Failed, SkippedParts;
-    var skipped := if settings.debug then [Out("skipped " + Quoted(destination) + "\n")] else [];
+    var skipped := if settings.debug then [Out("skipped " + Named(settings, destination) + "\n")] else [];
     var found, earlier := Recall(history, file);
     if !found {
       return Outcome(skipped, false, false, [], [Record(file, name)]);
     }
     ghost var before := io.fs();
-    var there := Sibling(destination, name, earlier);
-    var err, replaced := HardLink(there, destination, io, context);
+    var sibling := Sibling(destination, name, earlier);
+    var err, replaced := HardLink(sibling, destination, io, context);
     if err != 0 {
-      var line := CannotLine("cannot create hard link " + Quoted(destination) + " to " + Quoted(there), err, io);
-      assert line == CannotLinkText(destination, there, err) by {
-        reveal CannotLinkText;
+      var line := CannotLine(
+        "cannot create hard link " + Named(settings, destination) + " to " + Named(settings, sibling), err, io);
+      assert line == CannotLinkText(Shown(settings, destination), Shown(settings, sibling), err) by {
+        reveal CannotLinkText, Named;
       }
       outcome := Failed([Diag(line)]);
     } else {
       var parts := [];
       if settings.verbose && replaced {
-        parts := [Out(RemovedText(destination))];
+        parts := [Out(RemovedText(Shown(settings, destination)))];
       }
       outcome := Outcome(parts + skipped, false, false, [], []);
     }
     assert Remembered(history, file, earlier);
-    assert HardLinked(context, before, there, destination, io.fs(), err, replaced);
+    assert HardLinked(context, before, sibling, destination, io.fs(), err, replaced);
   }
 
   method Compare(a: string, b: string, io: BenchIO.IO, ghost context: Context) returns (verdict: Verdict)
@@ -826,14 +829,14 @@ module MvCore {
     assert SourceIsBackup(context, settings, before, source, destination, name, Key(status), doubtful);
     if doubtful {
       outcome := Failed(
-        [Diag("mv: backing up " + Quoted(destination) + " might destroy source;  " + Quoted(source) +
+        [Diag("mv: backing up " + Named(settings, destination) + " might destroy source;  " + Quoted(source) +
               " not moved\n")]);
       return;
     }
     var crosses := Crosses(settings, source, destination, io, context);
     assert CrossesDevices(context, settings, before, source, destination, crosses);
     if crosses {
-      outcome := Outcome([Diag(Unsupported(source, destination))], true, true, [], []);
+      outcome := Outcome([Diag(Unsupported(source, Shown(settings, destination)))], true, true, [], []);
       return;
     }
     var backup, err, long := MoveAside(settings, destination, io, context);
@@ -841,11 +844,11 @@ module MvCore {
     assert MovedAside(context, settings, before, destination, backup, aside, err, long);
     if long {
       outcome := Failed(
-        [Diag(CliText.NotSupportedText("mv", "shortening the backup name of " + Quoted(destination)))]);
+        [Diag(CliText.NotSupportedText("mv", "shortening the backup name of " + Named(settings, destination)))]);
       return;
     }
     if err != 0 && (err != Errno.ENOENT || backup == "") {
-      var line := CannotLine("cannot backup " + Quoted(destination), err, io);
+      var line := CannotLine("cannot backup " + Named(settings, destination), err, io);
       outcome := Failed([Diag(line)]);
       return;
     }
@@ -857,7 +860,7 @@ module MvCore {
     ensures outcome == Declined(settings, destination)
   {
     if settings.update == UpdateNoneFail {
-      return Failed([Diag("mv: not replacing " + Quoted(destination) + "\n")]);
+      return Failed([Diag("mv: not replacing " + Named(settings, destination) + "\n")]);
     }
     outcome := Outcome(SkippedParts(settings, destination), false, false, [], []);
   }
@@ -888,7 +891,7 @@ module MvCore {
     }
     if verdict.OneFile? {
       outcome := Failed(
-        [Diag("mv: " + Quoted(source) + " and " + Quoted(destination) + " are the same file\n")]);
+        [Diag("mv: " + Quoted(source) + " and " + Named(settings, destination) + " are the same file\n")]);
       return;
     }
     if settings.update == UpdateOlder && !status.isDir && NotOlder(there, status) {
@@ -897,17 +900,18 @@ module MvCore {
     }
     if status.isDir != there.isDir && settings.backup == BackupOff {
       var text := if status.isDir then
-        "mv: cannot overwrite non-directory " + Quoted(destination) + " with directory " +
+        "mv: cannot overwrite non-directory " + Named(settings, destination) + " with directory " +
         Quoted(source) + "\n"
       else
-        "mv: cannot overwrite directory " + Quoted(destination) + " with non-directory " +
+        "mv: cannot overwrite directory " + Named(settings, destination) + " with non-directory " +
         Quoted(source) + "\n";
       outcome := Failed([Diag(text)]);
       return;
     }
     if !there.isDir && settings.backup != BackupNumbered && JustCreated(history, name, Key(there)) {
       outcome := Failed(
-        [Diag("mv: will not overwrite just-created " + Quoted(destination) + " with " + Quoted(source) + "\n")]);
+        [Diag("mv: will not overwrite just-created " + Named(settings, destination) + " with " + Quoted(source) +
+              "\n")]);
       return;
     }
     var base := BaseOf(source);
@@ -953,7 +957,7 @@ module MvCore {
     if there.Ok? {
       outcome := Replace(settings, history, source, destination, name, found.v, there.v, io, context);
     } else if C.ResultErrno(there) != Errno.ENOENT {
-      var line := CannotLine("cannot stat " + Quoted(destination), C.ResultErrno(there), io);
+      var line := CannotLine("cannot stat " + Named(settings, destination), C.ResultErrno(there), io);
       outcome := Failed([Diag(line)]);
     } else {
       outcome := Place(settings, history, source, destination, name, found.v, tried, "", io, context);
@@ -998,7 +1002,7 @@ module MvCore {
 
   method Configure(raw: MvCmdRaw, env: map<string, string>) returns (settings: Settings)
     requires BackupRefusal(env, raw) == []
-    ensures Configured(env, raw, settings)
+    ensures Configured(env, raw, settings) && settings.prefix == "" && settings.there == ""
   {
     var given := if raw.backupSuffix.Some? then raw.backupSuffix.value
     else if "SIMPLE_BACKUP_SUFFIX" in env then env["SIMPLE_BACKUP_SUFFIX"]
@@ -1008,7 +1012,71 @@ module MvCore {
     var suffix := if end > 0 && '/' !in given[..end] then given else "~";
     var control := Control(env, raw);
     var backup := if raw.makeBackups && control.WordMatched? then control.meaning else BackupOff;
-    settings := Settings(raw.verbose || raw.debug, raw.debug, Update(raw), raw.noCopy, backup, suffix);
+    settings := Settings(raw.verbose || raw.debug, raw.debug, Update(raw), raw.noCopy, backup, suffix, "", "");
+  }
+
+  // Whether every component of `path` keeps its meaning while mv renames.
+  method GoesDown(path: string, io: BenchIO.IO, ghost context: Context) returns (downward: bool)
+    requires Current(context, io)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures Downward(context, io.fs(), path, downward)
+  {
+    hide *;
+    reveal Current, Downward, ComponentEnd;
+    var end := 0;
+    while end < |path|
+      invariant end <= |path|
+      invariant Current(context, io)
+      invariant forall k: nat {:trigger ComponentEnd(path, k)} | k <= end && ComponentEnd(path, k) ::
+                  Fixed(context, io.fs(), path[..k], true)
+      decreases |path| - end
+    {
+      end := end + 1;
+      if path[end - 1] != '/' && (end == |path| || path[end] == '/') {
+        var part := path[..end];
+        var last := BaseOf(part);
+        var status := Look(part, false, io, context);
+        var fixed := status.Ok? && !status.v.isSymlink && last != "..";
+        Proof.OneBase(part, last);
+        assert Fixed(context, io.fs(), part, fixed) by {
+          reveal Fixed;
+        }
+        if !fixed {
+          assert ComponentEnd(path, end);
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // The start of the paths through which mv reaches the files of the target directory.
+  method Reach(directory: string, prefix: string, io: BenchIO.IO, ghost context: Context)
+    returns (there: CliTypes.OptionalString)
+    requires Current(context, io)
+    requires DirectoryPrefix(directory, prefix)
+    modifies io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures Reaches(context, io.fs(), directory, prefix, there)
+  {
+    hide *;
+    reveal Current, Reaches;
+    var downward := GoesDown(directory, io, context);
+    if downward {
+      return CliTypes.Some(prefix);
+    }
+    var resolved := io.ResolvePathIdentity(directory);
+    ghost var ok, physical, err := resolved.Ok?, C.ResultValue(resolved, ""), C.ResultErrno(resolved);
+    assert C.ResolvePathIdentitySpec(io.fs(), context.failures, directory, ok, physical, err);
+    if resolved.Err? {
+      return CliTypes.None;
+    }
+    assert physical == resolved.v by {
+      reveal C.ResultValue;
+    }
+    var start := PrefixOf(resolved.v);
+    there := CliTypes.Some(start);
   }
 
   method MoveInto(raw: MvCmdRaw, directory: string, operands: seq<string>, io: BenchIO.IO, ghost context: Context)
@@ -1026,8 +1094,18 @@ module MvCore {
     if refusal != [] {
       return Rejected(refusal, 1);
     }
-    var settings := Configure(raw, env);
     var prefix := PrefixOf(directory);
+    var there := Reach(directory, prefix, io, context);
+    ghost var reached := io.fs();
+    assert Reaches(context, old(io.fs()), directory, prefix, there);
+    if there.None? {
+      return Rejected(UnreachedText(directory), 1);
+    }
+    var settings := Configure(raw, env);
+    assert Configured(env, raw, settings.(prefix := prefix, there := there.value)) by {
+      reveal Configured;
+    }
+    settings := settings.(prefix := prefix, there := there.value);
     var outcomes: seq<Outcome> := [];
     ghost var states: seq<FileSystem> := [io.fs()];
     var parts: seq<Part> := [];
@@ -1038,7 +1116,7 @@ module MvCore {
       invariant |outcomes| <= |operands| && |states| == |outcomes| + 1
       invariant states[0] == old(io.fs()) && states[|outcomes|] == io.fs()
       invariant forall k {:trigger outcomes[..k]} | 0 <= k < |outcomes| ::
-                  Entered(context, settings, raw, prefix, outcomes[..k], operands[k], states[k], states[k + 1], outcomes[k])
+                  Entered(context, settings, raw, outcomes[..k], operands[k], states[k], states[k + 1], outcomes[k])
       invariant forall k | 0 <= k < |outcomes| - 1 :: !outcomes[k].stops
       invariant stopped <==> outcomes != [] && outcomes[|outcomes| - 1].stops
       invariant parts == Printouts(outcomes) && failed == AnyFailed(outcomes)
@@ -1048,8 +1126,8 @@ module MvCore {
       ghost var before := io.fs();
       var source := StripOperand(raw, operands[i]);
       var name := BaseOf(source);
-      var outcome := MoveSource(settings, outcomes, source, prefix + name, name, io, context);
-      assert Entered(context, settings, raw, prefix, outcomes, operands[i], before, io.fs(), outcome) by {
+      var outcome := MoveSource(settings, outcomes, source, settings.there + name, name, io, context);
+      assert Entered(context, settings, raw, outcomes, operands[i], before, io.fs(), outcome) by {
         reveal Entered;
       }
       Proof.Appended(outcomes, outcome);

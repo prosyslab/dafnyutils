@@ -199,7 +199,11 @@ Other differences from GNU:
   `mv` reports `cannot backup 'D': File exists`.
 - Standard output closed (`>&-`) with a target directory: GNU opens the directory on descriptor 1 and flushes into
   it before a diagnostic, so `mv: write error` can lack its reason; `mv` adds `: Bad file descriptor`.
-- `mv` uses whole path strings, while GNU keeps the target directory open. A source that renames a symbolic link
-  on the path of the target directory makes the later moves fail, without loss.
+- GNU keeps the target directory open and names its files from there; `mv` names them with a path. The path is
+  the operand where no part of it is a symbolic link or `..`, which its own renames cannot change, and otherwise
+  the physical path of the directory. Where that cannot be had (the working directory was removed, its name is
+  not UTF-8, a parent of it cannot be searched, or the path is longer than 4095 bytes), `mv` reports
+  `target directory 'D' without a physical path is not supported by this benchmark` and moves nothing. Under a
+  physical path close to that length, a long name can fail with `File name too long`.
 - Where `renameat2` with `RENAME_NOREPLACE` decides in one step, `mv` first looks at both names with `lstat`.
   Under concurrent changes it can replace a file that appeared in between.

@@ -163,9 +163,22 @@ module MvSpec {
     else []
   }
 
-  // What the options and the environment decide for every source.
+  // What holds for every source. For a move into a directory, GNU names the files in it with `prefix`, and the
+  // calls of mv reach them through `there`; both are empty otherwise.
   datatype Settings = Settings(
-    verbose: bool, debug: bool, update: UpdateMode, noCopy: bool, backup: BackupMode, suffix: string)
+    verbose: bool, debug: bool, update: UpdateMode, noCopy: bool, backup: BackupMode, suffix: string,
+    prefix: string, there: string)
+
+  // The name that GNU gives the file that mv reaches under `path`.
+  function Shown(settings: Settings, path: string): string
+  {
+    if |settings.there| <= |path| then settings.prefix + path[|settings.there|..] else path
+  }
+
+  function Named(settings: Settings, path: string): Bytes
+  {
+    Quoted(Shown(settings, path))
+  }
 
   // The suffix is the value of -S, or else SIMPLE_BACKUP_SUFFIX, if that is a name without a directory,
   // which may end in slashes. Otherwise it is "~".
@@ -223,6 +236,12 @@ module MvSpec {
     else exists trimmed: string :: PathNames.WithoutTrailingSlashes(directory, trimmed) && prefix == trimmed + "/"
   }
 
+  // A component of `path` ends before position `end`.
+  predicate ComponentEnd(path: string, end: nat)
+  {
+    0 < end <= |path| && path[end - 1] != '/' && (end == |path| || path[end] == '/')
+  }
+
   // `trimmed` is `path` without the slashes at its end; a path of slashes stays as it is.
   ghost predicate Trimmed(path: string, trimmed: string)
   {
@@ -248,6 +267,39 @@ module MvSpec {
   function Key(status: FileTimeStatus): HostInodeKey
   {
     HostInodeKey(status.device, status.inode)
+  }
+
+  // Whether the last component of `path` keeps its meaning while mv renames: it is neither "..", which follows a
+  // directory that is moved, nor a symbolic link, which an earlier source can replace.
+  ghost predicate Fixed(context: Context, fs: FileSystem, path: string, fixed: bool)
+  {
+    exists status: IOResult<FileTimeStatus> ::
+      Looked(context, fs, path, false, status) &&
+      fixed == (status.Ok? && !status.v.isSymlink && !BaseName(path, ".."))
+  }
+
+  // Whether every component of `path` keeps its meaning.
+  ghost predicate Downward(context: Context, fs: FileSystem, path: string, downward: bool)
+  {
+    if downward then
+      forall end: nat {:trigger ComponentEnd(path, end)} | ComponentEnd(path, end) ::
+        Fixed(context, fs, path[..end], true)
+    else exists end: nat :: ComponentEnd(path, end) && Fixed(context, fs, path[..end], false)
+  }
+
+  // How mv reaches the files of the target directory, which GNU keeps open: through the operand's own prefix if
+  // the operand keeps its meaning, else through the physical path of the directory. None without such a path.
+  ghost predicate Reaches(
+    context: Context, fs: FileSystem, directory: string, prefix: string, there: CliTypes.OptionalString)
+  {
+    exists downward: bool ::
+      Downward(context, fs, directory, downward) &&
+      if downward then there == CliTypes.Some(prefix)
+      else
+        exists ok: bool, physical: string, err: int ::
+          C.ResolvePathIdentitySpec(fs, context.failures, directory, ok, physical, err) &&
+          if !ok then there == CliTypes.None
+          else there.Some? && DirectoryPrefix(physical, there.value)
   }
 
   // GNU opens a directory operand, following links: the errno, or ENOTDIR for another kind of file.
@@ -375,6 +427,11 @@ module MvSpec {
       "mv", "moving " + Quoted(source) + " to " + Quoted(destination) + " between file systems")
   }
 
+  function UnreachedText(directory: string): Bytes
+  {
+    CliText.NotSupportedText("mv", "target directory " + Quoted(directory) + " without a physical path")
+  }
+
   function RemovedText(path: string): Bytes
   {
     "removed " + Quoted(path) + "\n"
@@ -407,14 +464,14 @@ module MvSpec {
     if err == 0 then
       Outcome(
         if settings.verbose then
-          [Out("renamed " + Quoted(source) + " -> " + Quoted(destination) +
-               (if backup == "" then [] else " (backup: " + Quoted(backup) + ")") + "\n")]
+          [Out("renamed " + Quoted(source) + " -> " + Named(settings, destination) +
+               (if backup == "" then [] else " (backup: " + Named(settings, backup) + ")") + "\n")]
         else [],
         false, false, record, kept)
     else if err == Errno.EXDEV && !settings.noCopy then
-      Outcome([Diag(Unsupported(source, destination))], true, true, [], [])
+      Outcome([Diag(Unsupported(source, Shown(settings, destination)))], true, true, [], [])
     else
-      Outcome([Diag(MoveFailureText(source, destination, err))], true, false, [],
+      Outcome([Diag(MoveFailureText(source, Shown(settings, destination), err))], true, false, [],
               if err == Errno.EINVAL then kept else [])
   }
 
@@ -427,9 +484,9 @@ module MvSpec {
     else
       exists err: int ::
         Renamed(context, before, backup, Reached(destination), after, err) &&
-        parts == if err != 0 then [Diag(Cannot("cannot un-backup " + Quoted(destination), err))]
+        parts == if err != 0 then [Diag(Cannot("cannot un-backup " + Named(settings, destination), err))]
         else if settings.verbose then
-          [Out(Quoted(backup) + " -> " + Quoted(destination) + " (unbackup)\n")]
+          [Out(Named(settings, backup) + " -> " + Named(settings, destination) + " (unbackup)\n")]
         else []
   }
 
@@ -444,12 +501,13 @@ module MvSpec {
       if err != 0 then
         exists undone: seq<Part> ::
           Restored(context, settings, linked, backup, destination, after, undone) &&
-          outcome == Failed([Diag(CannotLinkText(destination, earlier, err))] + undone)
+          outcome ==
+          Failed([Diag(CannotLinkText(Shown(settings, destination), Shown(settings, earlier), err))] + undone)
       else
         exists gone: int ::
           Unlinked(context, linked, source, after, gone) &&
           outcome == Outcome(
-            (if settings.verbose && replaced then [Out(RemovedText(destination))] else []) +
+            (if settings.verbose && replaced then [Out(RemovedText(Shown(settings, destination)))] else []) +
             (if gone != 0 then [Diag(Cannot("cannot remove " + Quoted(source), gone))]
              else if settings.verbose then [Out(RemovedText(source))]
              else []),
@@ -467,9 +525,9 @@ module MvSpec {
     if exists earlier: string :: Remembered(history, file, earlier) then
       exists earlier: string ::
         Remembered(history, file, earlier) &&
-        var there := Sibling(destination, name, earlier);
+        var sibling := Sibling(destination, name, earlier);
         if !status.isDir then
-          Preserved(context, settings, source, destination, there, backup, before, after, outcome)
+          Preserved(context, settings, source, destination, sibling, backup, before, after, outcome)
         else if earlier == name then
           after == before &&
           outcome == Outcome(
@@ -479,8 +537,8 @@ module MvSpec {
           exists undone: seq<Part> ::
             Restored(context, settings, before, backup, destination, after, undone) &&
             outcome == Failed(
-              [Diag("mv: will not create hard link " + Quoted(destination) + " to directory " + Quoted(there) + "\n")] +
-              undone)
+              [Diag("mv: will not create hard link " + Named(settings, destination) + " to directory " +
+                    Named(settings, sibling) + "\n")] + undone)
     else
       var remember := status.isDir || status.linkCount > 1;
       if tried == Errno.EEXIST then
@@ -553,13 +611,14 @@ module MvSpec {
 
   function SkippedParts(settings: Settings, destination: string): seq<Part>
   {
-    if settings.debug then [Out("skipped " + Quoted(destination) + "\n")] else []
+    if settings.debug then [Out("skipped " + Named(settings, destination) + "\n")] else []
   }
 
   // -n, --update=none and none-fail leave an existing destination alone.
   function Declined(settings: Settings, destination: string): Outcome
   {
-    if settings.update == UpdateNoneFail then Failed([Diag("mv: not replacing " + Quoted(destination) + "\n")])
+    if settings.update == UpdateNoneFail then
+      Failed([Diag("mv: not replacing " + Named(settings, destination) + "\n")])
     else Outcome(SkippedParts(settings, destination), false, false, [], [])
   }
 
@@ -572,12 +631,13 @@ module MvSpec {
     if exists earlier: string :: Remembered(history, file, earlier) then
       exists earlier: string, err: int, replaced: bool ::
         Remembered(history, file, earlier) &&
-        var there := Sibling(destination, name, earlier);
-        HardLinked(context, before, there, destination, after, err, replaced) &&
+        var sibling := Sibling(destination, name, earlier);
+        HardLinked(context, before, sibling, destination, after, err, replaced) &&
         outcome ==
-        if err != 0 then Failed([Diag(CannotLinkText(destination, there, err))])
+        if err != 0 then
+          Failed([Diag(CannotLinkText(Shown(settings, destination), Shown(settings, sibling), err))])
         else Outcome(
-               (if settings.verbose && replaced then [Out(RemovedText(destination))] else []) +
+               (if settings.verbose && replaced then [Out(RemovedText(Shown(settings, destination)))] else []) +
                SkippedParts(settings, destination), false, false, [], [])
     else
       after == before &&
@@ -689,22 +749,25 @@ module MvSpec {
       if doubtful then
         after == before &&
         outcome == Failed(
-          [Diag("mv: backing up " + Quoted(destination) + " might destroy source;  " + Quoted(source) +
+          [Diag("mv: backing up " + Named(settings, destination) + " might destroy source;  " + Quoted(source) +
                 " not moved\n")])
       else
         exists crosses: bool ::
           CrossesDevices(context, settings, before, source, destination, crosses) &&
           if crosses then
-            after == before && outcome == Outcome([Diag(Unsupported(source, destination))], true, true, [], [])
+            after == before &&
+            outcome == Outcome([Diag(Unsupported(source, Shown(settings, destination)))], true, true, [], [])
           else
             exists aside: FileSystem, backup: string, err: int, long: bool ::
               MovedAside(context, settings, before, destination, backup, aside, err, long) &&
               if long then
                 after == aside &&
                 outcome == Failed(
-                  [Diag(CliText.NotSupportedText("mv", "shortening the backup name of " + Quoted(destination)))])
+                  [Diag(CliText.NotSupportedText(
+                          "mv", "shortening the backup name of " + Named(settings, destination)))])
               else if err != 0 && (err != Errno.ENOENT || backup == "") then
-                after == aside && outcome == Failed([Diag(Cannot("cannot backup " + Quoted(destination), err))])
+                after == aside &&
+                outcome == Failed([Diag(Cannot("cannot backup " + Named(settings, destination), err))])
               else
                 Placed(context, settings, history, source, destination, name, status, Errno.EEXIST,
                        if err == 0 then backup else "", aside, after, outcome)
@@ -727,22 +790,22 @@ module MvSpec {
         else if verdict.OneFile? then
           after == before &&
           outcome == Failed(
-            [Diag("mv: " + Quoted(source) + " and " + Quoted(destination) + " are the same file\n")])
+            [Diag("mv: " + Quoted(source) + " and " + Named(settings, destination) + " are the same file\n")])
         else if settings.update == UpdateOlder && !status.isDir && NotOlder(there, status) then
           Older(context, settings, history, destination, name, Key(status), before, after, outcome)
         else if status.isDir != there.isDir && settings.backup == BackupOff then
           after == before &&
           outcome == Failed(
             [Diag(if status.isDir then
-                    "mv: cannot overwrite non-directory " + Quoted(destination) + " with directory " +
+                    "mv: cannot overwrite non-directory " + Named(settings, destination) + " with directory " +
                     Quoted(source) + "\n"
                   else
-                    "mv: cannot overwrite directory " + Quoted(destination) + " with non-directory " +
+                    "mv: cannot overwrite directory " + Named(settings, destination) + " with non-directory " +
                     Quoted(source) + "\n")])
         else if !there.isDir && settings.backup != BackupNumbered && JustCreated(history, name, Key(there)) then
           after == before &&
           outcome == Failed(
-            [Diag("mv: will not overwrite just-created " + Quoted(destination) + " with " + Quoted(source) +
+            [Diag("mv: will not overwrite just-created " + Named(settings, destination) + " with " + Quoted(source) +
                   "\n")])
         else if settings.backup != BackupOff && name != "" && !BaseName(source, ".") && !BaseName(source, "..")
         then BackedUp(context, settings, history, source, destination, name, status, before, after, outcome)
@@ -774,7 +837,7 @@ module MvSpec {
                        outcome)
             else if C.ResultErrno(there) != Errno.ENOENT then
               after == before &&
-              outcome == Failed([Diag(Cannot("cannot stat " + Quoted(destination), C.ResultErrno(there)))])
+              outcome == Failed([Diag(Cannot("cannot stat " + Named(settings, destination), C.ResultErrno(there)))])
             else
               Placed(context, settings, history, source, destination, name, found.v, tried, "", before, after,
                      outcome)
@@ -789,14 +852,14 @@ module MvSpec {
       Handled(context, settings, history, source, destination, name, tried, file, renamed, after, outcome)
   }
 
-  // One operand moved into the directory whose names start with `prefix`.
+  // One operand moved into the target directory.
   ghost predicate Entered(
-    context: Context, settings: Settings, raw: MvCmdRaw, prefix: string, history: seq<Outcome>,
-    operand: string, before: FileSystem, after: FileSystem, outcome: Outcome)
+    context: Context, settings: Settings, raw: MvCmdRaw, history: seq<Outcome>, operand: string,
+    before: FileSystem, after: FileSystem, outcome: Outcome)
   {
     exists source: string, name: string ::
       Operand(raw, operand, source) && BaseName(source, name) &&
-      Step(context, settings, history, source, prefix + name, name, before, after, outcome)
+      Step(context, settings, history, source, settings.there + name, name, before, after, outcome)
   }
 
   ghost function Printouts(outcomes: seq<Outcome>): seq<Part>
@@ -818,16 +881,19 @@ module MvSpec {
     var refusal := BackupRefusal(context.env, raw);
     if refusal != [] then after == before && report == Rejected(refusal, 1)
     else
-      exists settings: Settings, prefix: string, outcomes: seq<Outcome>, states: seq<FileSystem> ::
-        Configured(context.env, raw, settings) && DirectoryPrefix(directory, prefix) &&
-        |outcomes| <= |operands| && |states| == |outcomes| + 1 && states[0] == before &&
-        states[|outcomes|] == after &&
-        (forall k | 0 <= k < |outcomes| ::
-           Entered(context, settings, raw, prefix, outcomes[..k], operands[k], states[k], states[k + 1],
-                   outcomes[k])) &&
-        (forall k | 0 <= k < |outcomes| - 1 :: !outcomes[k].stops) &&
-        (|outcomes| < |operands| ==> outcomes != [] && outcomes[|outcomes| - 1].stops) &&
-        report == Report(Printouts(outcomes), if AnyFailed(outcomes) then 1 else 0)
+      exists prefix: string, there: CliTypes.OptionalString ::
+        DirectoryPrefix(directory, prefix) && Reaches(context, before, directory, prefix, there) &&
+        if there.None? then after == before && report == Rejected(UnreachedText(directory), 1)
+        else
+          exists settings: Settings, outcomes: seq<Outcome>, states: seq<FileSystem> ::
+            Configured(context.env, raw, settings) && settings.prefix == prefix && settings.there == there.value &&
+            |outcomes| <= |operands| && |states| == |outcomes| + 1 && states[0] == before &&
+            states[|outcomes|] == after &&
+            (forall k | 0 <= k < |outcomes| ::
+               Entered(context, settings, raw, outcomes[..k], operands[k], states[k], states[k + 1], outcomes[k])) &&
+            (forall k | 0 <= k < |outcomes| - 1 :: !outcomes[k].stops) &&
+            (|outcomes| < |operands| ==> outcomes != [] && outcomes[|outcomes| - 1].stops) &&
+            report == Report(Printouts(outcomes), if AnyFailed(outcomes) then 1 else 0)
   }
 
   // The first of two operands is moved to the second one itself, after a first rename that gave `tried`.
@@ -840,8 +906,8 @@ module MvSpec {
     if refusal != [] then after == before && report == Rejected(refusal, 1)
     else
       exists settings: Settings, source: string, destination: string, outcome: Outcome ::
-        Configured(context.env, raw, settings) && Operand(raw, raw.operands[0], source) &&
-        Operand(raw, raw.operands[1], destination) &&
+        Configured(context.env, raw, settings) && settings.prefix == "" && settings.there == "" &&
+        Operand(raw, raw.operands[0], source) && Operand(raw, raw.operands[1], destination) &&
         Handled(context, settings, [], source, destination, destination, tried, file, before, after, outcome) &&
         report == Report(outcome.parts, if outcome.failed then 1 else 0)
   }
@@ -855,8 +921,8 @@ module MvSpec {
     if refusal != [] then after == before && report == Rejected(refusal, 1)
     else
       exists settings: Settings, source: string, destination: string, outcome: Outcome ::
-        Configured(context.env, raw, settings) && Operand(raw, raw.operands[0], source) &&
-        Operand(raw, raw.operands[1], destination) &&
+        Configured(context.env, raw, settings) && settings.prefix == "" && settings.there == "" &&
+        Operand(raw, raw.operands[0], source) && Operand(raw, raw.operands[1], destination) &&
         Step(context, settings, [], source, destination, destination, before, after, outcome) &&
         report == Report(outcome.parts, if outcome.failed then 1 else 0)
   }

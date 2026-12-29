@@ -1480,6 +1480,105 @@ def test_no_copy_between_file_systems_matches_coreutils(args: list[str]) -> None
         assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
 
 
+# Each source goes into the named directory, also after an earlier one replaced a link on the way.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-v", "-t", "d/l", "x/l", "f"],
+        ["-v", "x/l", "f", "d/l"],
+        ["-bv", "-t", "d/l", "x/l", "f"],
+        ["-v", "-t", "d/l", "a", "x/l", "b"],
+        ["-v", "-t", "d/l", "y/l", "f"],
+        ["-bv", "-t", "d/l", "x/l", "a", "b", "f"],
+    ],
+)
+def test_replaced_link_on_the_way_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/to-symlink.sh
+    layout = ["d/", "d/l->.", "x/", "other/", "x/l->../other", "y/", "y/l=file", "f=new"]
+    layout += ["other/f=old", "a=A", "a>b", "d/a=x", "d/b=y", "other/b=keep", "other/a=foreign"]
+    assert_tree_parity(layout, args)
+
+
+@pytest.mark.parametrize(
+    ("layout", "args"),
+    [
+        (["d/", "l->d", "f"], ["-v", "l", "f", "l"]),
+        (["d/", "l->d", "f", "g"], ["-v", "l", "f", "g", "l"]),
+        (["d/", "d/l->.", "l=new"], ["-bv", "l", "d/l"]),
+        (["d/", "d/l->.", "l=new"], ["--backup=numbered", "-v", "-t", "d/l", "l"]),
+    ],
+)
+def test_moving_the_link_to_the_target_directory_matches_coreutils(
+    layout: list[str], args: list[str]
+) -> None:
+    # upstream: coreutils/tests/mv/to-symlink.sh
+    assert_tree_parity(layout, args)
+
+
+# A source that moves the working directory changes where ".." leads.
+@pytest.mark.parametrize("options", [["-v"], ["-bv"]])
+def test_dot_dot_after_a_moved_working_directory_matches_coreutils(options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/into-self.sh
+    args = [*options, "-t", "../..", "../b", "x/f"]
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for root in (Path(ref_tmp), Path(bench_tmp)):
+            make_tree(root, ["r/", "r/a/", "r/a/b/", "r/a/b/x/", "r/a/b/x/f=new", "f=old"])
+        ref = run_system_mv(args, Path(ref_tmp) / "r" / "a" / "b")
+        bench = run_bench_mv(args, Path(bench_tmp) / "r" / "a" / "b")
+        assert_same_result(ref, bench, ignore_stderr_when_exit_nonzero=False)
+        assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
+
+
+# A target directory that is a symbolic link: a source is compared with the directory, not the link.
+@pytest.mark.parametrize(
+    ("layout", "args"),
+    [
+        (["d/", "d/f", "l->d"], ["-b", "d/f", "l"]),
+        (["d/", "d/f", "l->d"], ["-b", "-t", "l", "d/f"]),
+        (["d/", "d/f", "l->d"], ["-b", "d/f", "l/"]),
+        (["d/", "d/f", "l->d"], ["--backup=numbered", "d/f", "l"]),
+        (["d/", "d/f", "l->d"], ["-u", "-b", "d/f", "l"]),
+        (["d/", "d/s/", "l->d"], ["-b", "d/s", "l"]),
+        (["d/", "d/f", "l->d", "f->d/f"], ["-b", "f", "l"]),
+        (["d/", "d/f", "d/f>d/g", "l->d", "f->d/f"], ["f", "l"]),
+    ],
+)
+def test_same_file_through_a_linked_directory_matches_coreutils(
+    layout: list[str], args: list[str]
+) -> None:
+    # upstream: coreutils/tests/mv/into-self-2.sh
+    assert_tree_parity(layout, args)
+
+
+# Messages name the files of the target directory as the operand does.
+@pytest.mark.parametrize(
+    ("layout", "args"),
+    [
+        (["a", "b", "d/", "d/a=old", "l->d"], ["-v", "a", "b", "l"]),
+        (["a", "b", "d/", "d/a=old", "l->d"], ["-bv", "a", "b", "l"]),
+        (["a", "b", "d/", "d/a=old", "l->d"], ["--backup=numbered", "-v", "-t", "l", "a", "b"]),
+        (["a", "b", "d/", "d/a=old", "l->d"], ["--debug", "-n", "a", "b", "l"]),
+        (["a", "b", "d/", "d/a=old", "l->d"], ["--update=none-fail", "a", "b", "l"]),
+        (["a", "a>c", "d/", "d/a=x", "d/c=y", "l->d"], ["-bv", "a", "c", "l"]),
+        (["a", "a>c", "d/", "d/a=x", "@2000000000 d/a", "l->d"], ["-uv", "--debug", "a", "c", "l"]),
+        (["a", "b/", "d/", "d/a/", "d/b=old", "l->d"], ["a", "b", "l"]),
+        (["x/", "y/", "d/", "x/f", "y/f", "l->d"], ["x/f", "y/f", "l"]),
+        (["d/", "d/s/", "l->d"], ["d", "d/s", "l"]),
+        (["s/", "d/", "d/s/", "d/s/k/", "l->d"], ["s", "l"]),
+        (["a=new", "d/", "d/a~=source", "d/a~>a~", "d/a=old", "l->d"], ["-b", "a~", "l/"]),
+        (["a", "d/", "d/a=old", "d/a~/", "d/a~/k/", "l->d"], ["-bv", "a", "l"]),
+        (["d/", "l->d"], ["missing", "other", "l"]),
+        (["a", "d/", "d/e/", "d/e/a=old", "l1->d", "l2->l1/e"], ["-bv", "a", "l2"]),
+        (["a", "d/", "l->d"], ["-v", "a", "l/."]),
+    ],
+)
+def test_messages_through_a_linked_directory_match_coreutils(
+    layout: list[str], args: list[str]
+) -> None:
+    # upstream: coreutils/tests/mv/diag.sh
+    assert_tree_parity(layout, args)
+
+
 def test_deferred_mv_regressions_placeholder() -> None:
     # Not ported yet: these require cross-device moves, ACL/xattr control,
     # interactive prompts, same-file diagnostics, or descriptor-level
