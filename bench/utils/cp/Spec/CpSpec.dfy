@@ -208,6 +208,12 @@ module CpSpec {
     "removed " + Quoted(path) + "\n"
   }
 
+  // The line of `-v` for a parent directory that was made: the names as they are, without quotes.
+  function ParentText(name: string, path: Path): Bytes
+  {
+    Utf8.Encode(name + " -> " + path + "\n")
+  }
+
   function LinkReplacement(): Bytes
   {
     CliText.NotSupportedText("cp", "replacing an existing destination with a link")
@@ -1738,7 +1744,7 @@ module CpSpec {
     said: bool, step: ParentStep)
   {
     hide *;
-    var verbose := if said then [Out(name + " -> " + path + "\n")] else [];
+    var verbose := if said then [Out(ParentText(name, path))] else [];
     exists made: Lookup ::
       Looked(context, created, path, false, made) &&
       if made.Unfound? then

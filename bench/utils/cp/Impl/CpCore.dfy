@@ -1718,7 +1718,7 @@ module CpCore {
       }
       return;
     }
-    var verbose := if said then [Out(name + " -> " + path + "\n")] else [];
+    var verbose := if said then [Out(S.ParentText(name, path))] else [];
     var made := Stat(path, false, io, context);
     if made.Unfound? {
       var part := Failure("cp: failed to get attributes of", path, made.err, io);

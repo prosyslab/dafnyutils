@@ -3,6 +3,7 @@
 import os
 import stat
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -374,6 +375,38 @@ def test_backup_rollback(executables: tuple[Path, Path], tmp_path: Path) -> None
 def test_parents(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
     # upstream: tests/cp/cp-parents.sh.
     assert_parity(executables, args, tmp_path)
+
+
+def assert_tree_parity(
+    executables: tuple[Path, Path], args: list[str], root: Path, prepare: Callable[[Path], None]
+) -> tuple[bytes, bytes, int]:
+    """Run both programs on two copies of the fixture as `prepare` changed it."""
+    reference_tree, candidate_tree = root / "reference", root / "candidate"
+    for tree in (reference_tree, candidate_tree):
+        make_fixture(tree)
+        prepare(tree)
+    reference, candidate = executables
+    expected = run_coreutils_utility(reference, UTILITY, args, reference_tree)
+    actual = run_bench_utility(candidate, args, candidate_tree)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+    assert snapshot(candidate_tree) == snapshot(reference_tree)
+    return actual
+
+
+# The -v line of a new parent directory writes the names as UTF-8 without quotes.
+@pytest.mark.parametrize(
+    ("source", "target"), [("\u00e9/f", "destdir"), ("\ud55c\uae00/\u00e9/f", "\ub300\uc0c1")]
+)
+def test_parents_verbose_names(
+    executables: tuple[Path, Path], tmp_path: Path, source: str, target: str
+) -> None:
+    # upstream: src/cp.c make_dir_parents_private verbose_fmt_string.
+    def prepare(tree: Path) -> None:
+        (tree / source).parent.mkdir(parents=True)
+        (tree / source).write_bytes(b"x\n")
+        (tree / target).mkdir(exist_ok=True)
+
+    assert_tree_parity(executables, ["--parents", "-v", source, target], tmp_path, prepare)
 
 
 # Preserve aliases across separate source operands without linking to the source.
