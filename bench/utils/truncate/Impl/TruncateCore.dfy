@@ -117,7 +117,7 @@ module TruncateCore {
 
   method Truncate(path: string, length: nat, io: BenchIO.IO, ghost calls: Calls) returns (diagnostic: Bytes)
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
-    modifies io.fsRegion
+    modifies io.fsRegion, io.statusObservationsRegion
     ensures Truncated(calls, old(io.fs()), io.fs(), path, length, diagnostic)
   {
     hide *;
@@ -127,15 +127,30 @@ module TruncateCore {
     assert result.Ok? <==> err == 0 by {
       reveal C.TruncateFileSpec(), C.TrustedFilesystemEffectContractFields();
     }
+    ghost var after := io.fs();
+    // Set if the truncation was refused although the file already has the length (see Truncated).
+    var sized := false;
+    ghost var found, status, statusErr := false, DEFAULT_FILE_STATUS, 0;
+    if err == Errnos.EACCES {
+      ghost var cursor := io.statusCursor();
+      var answer := io.GetFileStatus(path, true);
+      found, status, statusErr := answer.Ok?, C.ResultValue(answer, DEFAULT_FILE_STATUS), C.ResultErrno(answer);
+      assert StatusOf(calls, after, path, found, status, statusErr) by {
+        reveal StatusOf();
+        assert C.GetFileStatusSpec(
+            calls.statusTimes, calls.failures, cursor, io.statusCursor(), after, path, true, found, status, statusErr);
+      }
+      sized := answer.Ok? && C.ResultValue(answer, DEFAULT_FILE_STATUS).storage.size == length;
+    }
     diagnostic := [];
-    if err != 0 {
+    if err != 0 && !sized {
       var quoted := io.QuoteafPath(path);
       var reason := io.GetCLocaleErrnoText(err);
       diagnostic := CannotTruncateText(quoted, length, reason);
     }
     assert Truncated(calls, fs, io.fs(), path, length, diagnostic) by {
       reveal Truncated();
-      assert C.TruncateFileSpec(fs, calls.now, calls.files, io.fs(), path, length, result.Ok?, err);
+      assert C.TruncateFileSpec(fs, calls.now, calls.files, after, path, length, result.Ok?, err);
     }
   }
 

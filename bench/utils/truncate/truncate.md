@@ -72,8 +72,9 @@ Not implemented:
   `/dev/zero`, which GNU takes as empty: a file status carries no device number, so they cannot be told from
   a terminal, on whose end GNU fails to seek.
 - A new file without write permission for its owner, as under `umask 222`: GNU resizes it through the
-  descriptor that created it, the IO interface truncates by path. The utility creates the file and reports
-  `failed to truncate` with `Permission denied`.
+  descriptor that created it, the IO interface truncates by path, which needs that permission. Where the new
+  size is above 0, the utility leaves the new file empty and reports `failed to truncate` with
+  `Permission denied`. A new size of 0, which the new file already has, is no failure.
 - Other effects of having no descriptor: a failed close is reported as a failed open, a file replaced between
   the calls is resized by name, and with `-c` a file that exists is opened with `O_CREAT`.
 - A `--size` relative to a device FILE, without `--reference`: for a FILE that is not regular GNU takes the

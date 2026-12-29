@@ -320,15 +320,22 @@ Written by Padraig Brady.
         else after == before && !ok && err == (if lookup == Errnos.ENOENT then 0 else lookup)
   }
 
-  // The open file is truncated or extended to `length` bytes.
+  // The open file is truncated or extended to `length` bytes. GNU does that on the open descriptor, which a new
+  // file without write permission for its owner still grants. The truncation here is by path and is then
+  // refused; that is no failure if the file already has the length.
   ghost predicate Truncated(
     calls: Calls, fs: FileSystem, after: FileSystem, path: string, length: nat, diagnostic: Bytes)
   {
     exists ok: bool, err: int ::
       C.TruncateFileSpec(fs, calls.now, calls.files, after, path, length, ok, err) &&
-      diagnostic ==
-      if ok then []
-      else CannotTruncateText(C.QuoteafPathResult(path), length, C.CLocaleErrnoTextResult(err))
+      var failure :=
+        CannotTruncateText(C.QuoteafPathResult(path), length, C.CLocaleErrnoTextResult(err));
+      if ok then diagnostic == []
+      else if err != Errnos.EACCES then diagnostic == failure
+      else
+        exists found: bool, status: FileStatus, statusErr: int ::
+          StatusOf(calls, after, path, found, status, statusErr) &&
+          diagnostic == if found && status.storage.size == length then [] else failure
   }
 
   // The status of `path` as one status call gives it.

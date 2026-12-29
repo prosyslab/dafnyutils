@@ -307,15 +307,18 @@ in order, as GNU does while it reads options; `EndsEarly` uses the same method. 
 help, version and the checks of the command line. With `--reference`, `ResizeByReference` reads the
 status of the reference file first and refuses one that is not a regular file. `Open` opens or creates
 each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
-blocks or relative to the file, computes the new size and truncates. A size relative to a FIFO ends in
-GNU's `cannot get the size of`. A failure does not stop the run.
+blocks or relative to the file, computes the new size and truncates. A truncation that is refused with
+`EACCES` is no failure if the status of the file then shows that size, as when a new file that its owner
+may not write is to have size 0. A size relative to a FIFO ends in GNU's `cannot get the size of`. A failure
+does not stop the run.
 
 ### Proof idea
 
 [`ReadSize`](../bench/utils/truncate/Spec/TruncateSpec.dfy) gives the modifier, sign and value of one
 size text, and `VerdictAt` says which texts GNU refuses. `WantedSize` is the arithmetic of the six
-modifiers. `FileDone` states one file as the open, the status and the truncate call with their results,
-and `FilesDone` chains the files through the file system.
+modifiers. `FileDone` states one file as the open, the status and the truncate call with their results
+(`Truncated` adds the status that is read after a refused truncation), and `FilesDone` chains the files
+through the file system.
 [`ExtendChain`](../bench/utils/truncate/Proof/TruncateProof.dfy) adds one file to that chain as the
 loop goes on. Opening comes before sizing, so a later failure keeps a file that was created.
 

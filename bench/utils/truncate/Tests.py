@@ -89,10 +89,12 @@ def assert_parity(
     directory: Path,
     env: dict[str, str] | None = None,
     fifo: str | None = None,
+    umask: int | None = None,
 ) -> None:
     """Run one GNU scenario in two small, independent benchmark oracle fixtures.
 
     A `fifo` is added to each fixture, with a reader held so that it can be opened for writing.
+    A `umask` holds for the two runs, not for the fixtures.
     """
     reference_dir = directory / "reference"
     candidate_dir = directory / "candidate"
@@ -105,8 +107,13 @@ def assert_parity(
             for side in (reference_dir, candidate_dir):
                 os.mkfifo(side / fifo)
                 readers.append(os.open(side / fifo, os.O_RDONLY | os.O_NONBLOCK))
-        expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
-        actual = run_bench_utility(candidate, args, candidate_dir, env=env)
+        previous = None if umask is None else os.umask(umask)
+        try:
+            expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
+            actual = run_bench_utility(candidate, args, candidate_dir, env=env)
+        finally:
+            if previous is not None:
+                os.umask(previous)
         assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
         assert snapshot(candidate_dir) == snapshot(reference_dir)
     finally:
@@ -268,6 +275,25 @@ def test_filesystem_scenario(
 def test_fifo_operand(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
     # upstream: none - Checks the size of a FILE that GNU asks a seek for.
     assert_parity(executables, args, tmp_path, fifo="fifo")
+
+
+# A new file that its owner may not write is done if the new size is 0; a second open of it fails.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-s", "0", "new"],
+        ["-s", "+0", "new"],
+        ["-s", "<5", "new", "a"],
+        ["-o", "-s", "-1", "new"],
+        ["-s", "0", "dangling"],
+        ["-s", "0", "new", "new"],
+    ],
+)
+def test_new_file_without_owner_write(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: none - Checks a new file that its owner may not write, truncated by path.
+    assert_parity(executables, args, tmp_path, umask=0o222)
 
 
 # A later size keeps the modifier of an earlier one; a bad size wins over everything read after it.
