@@ -311,6 +311,33 @@ def test_traditional_skip_char_operand_reports_benchmark_diagnostic() -> None:
     assert exit_code == 1
 
 
+# A left-out option or an output file ends the run before anything is read or created.
+@pytest.mark.parametrize(
+    ("args", "feature"),
+    [
+        (["-D"], "option '-D'"),
+        (["--all-repeated=prepend"], "option '--all-repeated'"),
+        (["--group"], "option '--group'"),
+        (["-f1"], "option '-f'"),
+        (["--skip-f=1"], "option '--skip-fields'"),
+        (["-s", "1"], "option '-s'"),
+        (["-w1"], "option '-w'"),
+        (["-c", "-z"], "option '-z'"),
+        (["in", "out"], "output file 'out'"),
+    ],
+)
+def test_unsupported_option(args: list[str], feature: str) -> None:
+    # upstream: none - Documents the options that the benchmark leaves out.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        _ = (cwd / "in").write_bytes(b"a\n")
+
+        result = run_bench_uniq(args, cwd, input_data=b"a\n")
+
+        assert result == (b"", f"uniq: {feature} is not supported by this benchmark\n".encode(), 1)
+        assert sorted(os.listdir(cwd)) == ["in"]
+
+
 def test_help_and_version_exit_successfully() -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
