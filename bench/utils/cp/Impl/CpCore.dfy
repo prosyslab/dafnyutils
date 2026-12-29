@@ -1069,7 +1069,7 @@ module CpCore {
     assert S.InPlace(context, job, before, here);
     if !here {
       return Outcome([Diag("cp: " + Quote.SpecQuoteFBytes(Utf8.Encode(job.dst)) +
-                           ": can make relative symbolic links only in current directory\n")], false);
+                           Utf8.Encode(": can make relative symbolic links only in current directory\n"))], false);
     }
     var result := io.CreateSymlink(job.dst, job.src);
     var err := C.ResultErrno(result);
@@ -2096,7 +2096,7 @@ module CpCore {
     hide *;
     reveal S.CopiedOnto, S.Redirected, Visited, S.OperandJob;
     if raw.parents {
-      return Rejected(S.UsageText("cp: with --parents, the destination must be a directory"), 1);
+      return Rejected(S.UsageText(Utf8.Encode("cp: with --parents, the destination must be a directory")), 1);
     }
     ghost var before := io.fs();
     var choice, kind := S.Chosen(dest, false), settings.backup;
@@ -2133,9 +2133,10 @@ module CpCore {
     if operands == [] {
       return Rejected(S.UsageText("cp: missing file operand"), 1);
     } else if |operands| == 1 && target.None? {
-      return Rejected(S.UsageText("cp: missing destination file operand after " + S.Quoted(operands[0])), 1);
+      return Rejected(S.UsageText(
+                        Utf8.Encode("cp: missing destination file operand after ") + S.Quoted(operands[0])), 1);
     } else if raw.noTargetDirectory && target.Some? {
-      return Rejected("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n", 1);
+      return Rejected(Utf8.Encode("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"), 1);
     } else if raw.noTargetDirectory && |operands| > 2 {
       return Rejected(S.UsageText("cp: extra operand " + S.Quoted(operands[2])), 1);
     } else if raw.noTargetDirectory {
@@ -2183,10 +2184,11 @@ module CpCore {
     reveal S.Configure, S.BackupControl, S.Suffix;
     var update := S.UpdateOf(raw);
     if raw.link && raw.symbolicLink {
-      return S.Refused(Rejected(S.UsageText("cp: cannot make both hard and symbolic links"), 1));
+      return S.Refused(Rejected(S.UsageText(Utf8.Encode("cp: cannot make both hard and symbolic links")), 1));
     }
     if raw.backup && (update == UpdateNone || update == UpdateNoneFail) {
-      return S.Refused(Rejected(S.UsageText("cp: --backup is mutually exclusive with -n or --update=none-fail"), 1));
+      return S.Refused(Rejected(S.UsageText(
+                                  Utf8.Encode("cp: --backup is mutually exclusive with -n or --update=none-fail")), 1));
     }
     var control: S.Control;
     if raw.backupControl.Some? && raw.backupControl.value != "" {
@@ -2202,10 +2204,13 @@ module CpCore {
       return S.Refused(Rejected(CliText.InvalidWordText("cp", control.what, control.word, S.BackupWords()), 1));
     }
     if S.Kept(raw.preservations, AttrContext) {
-      return S.Refused(Rejected("cp: cannot preserve security context without an SELinux-enabled kernel\n", 1));
+      return S.Refused(Rejected(
+                         Utf8.Encode("cp: cannot preserve security context without an SELinux-enabled kernel\n"), 1));
     }
     if S.Kept(raw.preservations, AttrXattr) {
-      return S.Refused(Rejected("cp: cannot preserve extended attributes, cp is built without xattr support\n", 1));
+      return S.Refused(Rejected(
+                         Utf8.Encode(
+                           "cp: cannot preserve extended attributes, cp is built without xattr support\n"), 1));
     }
     var variable := Variable("SIMPLE_BACKUP_SUFFIX", io);
     var given := if raw.suffix.Some? then raw.suffix else variable;

@@ -222,12 +222,12 @@ module CpSpec {
 
   function LinkReplacement(): Bytes
   {
-    CliText.NotSupportedText("cp", "replacing an existing destination with a link")
+    CliText.NotSupportedText("cp", Utf8.Encode("replacing an existing destination with a link"))
   }
 
   function ShortenedName(): Bytes
   {
-    CliText.NotSupportedText("cp", "a backup name that must be shortened")
+    CliText.NotSupportedText("cp", Utf8.Encode("a backup name that must be shortened"))
   }
 
   // ----- The settings of a run -----
@@ -372,9 +372,10 @@ module CpSpec {
     hide *;
     var update := UpdateOf(raw);
     if raw.link && raw.symbolicLink then
-      setup == Refused(Rejected(UsageText("cp: cannot make both hard and symbolic links"), 1))
+      setup == Refused(Rejected(UsageText(Utf8.Encode("cp: cannot make both hard and symbolic links")), 1))
     else if raw.backup && (update == UpdateNone || update == UpdateNoneFail) then
-      setup == Refused(Rejected(UsageText("cp: --backup is mutually exclusive with -n or --update=none-fail"), 1))
+      setup == Refused(Rejected(UsageText(
+                                  Utf8.Encode("cp: --backup is mutually exclusive with -n or --update=none-fail")), 1))
     else
       exists control: Control ::
         BackupControl(env, raw, control) &&
@@ -382,9 +383,13 @@ module CpSpec {
         if raw.backup && !word.WordMatched? then
           setup == Refused(Rejected(CliText.InvalidWordText("cp", control.what, control.word, BackupWords()), 1))
         else if Kept(raw.preservations, AttrContext) then
-          setup == Refused(Rejected("cp: cannot preserve security context without an SELinux-enabled kernel\n", 1))
+          setup == Refused(Rejected(
+                             Utf8.Encode(
+                               "cp: cannot preserve security context without an SELinux-enabled kernel\n"), 1))
         else if Kept(raw.preservations, AttrXattr) then
-          setup == Refused(Rejected("cp: cannot preserve extended attributes, cp is built without xattr support\n", 1))
+          setup == Refused(Rejected(
+                             Utf8.Encode(
+                               "cp: cannot preserve extended attributes, cp is built without xattr support\n"), 1))
         else
           exists suffix: string, posixly: OptionalString ::
             Suffix(env, raw, suffix) && Environment(env, "POSIXLY_CORRECT", posixly) &&
@@ -1279,7 +1284,7 @@ module CpSpec {
       InPlace(context, job, fs, here) &&
       if !here then
         step == Step(fs, [Diag("cp: " + Quote.SpecQuoteFBytes(Utf8.Encode(job.dst)) +
-                               ": can make relative symbolic links only in current directory\n")], false)
+                               Utf8.Encode(": can make relative symbolic links only in current directory\n"))], false)
       else
         exists err: int ::
           C.CreateSymlinkSpec(fs, context.now, context.credentials, context.failures, step.after, job.dst, job.src,
@@ -2083,7 +2088,7 @@ module CpSpec {
     hide *;
     if raw.parents then
       after == fs &&
-      report == Rejected(UsageText("cp: with --parents, the destination must be a directory"), 1)
+      report == Rejected(UsageText(Utf8.Encode("cp: with --parents, the destination must be a directory")), 1)
     else
       // With -f and a backup, "cp a a" copies a to its backup name.
       exists kind: BackupKind, choice: BackupChoice ::
@@ -2115,10 +2120,10 @@ module CpSpec {
       after == fs && report == Rejected(UsageText("cp: missing file operand"), 1)
     else if |operands| == 1 && target.None? then
       after == fs &&
-      report == Rejected(UsageText("cp: missing destination file operand after " + Quoted(operands[0])), 1)
+      report == Rejected(UsageText(Utf8.Encode("cp: missing destination file operand after ") + Quoted(operands[0])), 1)
     else if raw.noTargetDirectory && target.Some? then
       after == fs &&
-      report == Rejected("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n", 1)
+      report == Rejected(Utf8.Encode("cp: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"), 1)
     else if raw.noTargetDirectory && |operands| > 2 then
       after == fs && report == Rejected(UsageText("cp: extra operand " + Quoted(operands[2])), 1)
     else if raw.noTargetDirectory then
