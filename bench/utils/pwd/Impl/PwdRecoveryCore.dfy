@@ -241,6 +241,7 @@ module PwdRecoveryCore {
     ensures |stopped| <= 1
     ensures |stopped| == 1 ==> ParentStops(machine, old(io.directoryPosition()), stopped[0])
     ensures |stopped| == 0 ==>
+              Examines(machine, old(io.directoryPosition())) &&
               io.directoryPosition() == machine.tree.nodes[old(io.directoryPosition())].parent &&
               parent.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey &&
               Native.Listing(machine.tree, io.directoryCapabilities(), handle, io.directoryPosition(),
@@ -275,6 +276,10 @@ module PwdRecoveryCore {
     handle := openResult.v;
     assert handle == response.handle by {
       reveal C.DirectoryHandleResultFields();
+    }
+    assert Opens(machine, below) by {
+      reveal Opens(), Succeeds();
+      assert response.err == 0;
     }
     ghost var above := machine.tree.nodes[below].parent;
     ghost var names := machine.tree.nodes[above].entries.Keys;
@@ -340,6 +345,10 @@ module PwdRecoveryCore {
     assert io.directoryPosition() == above by {
       reveal Native.Listing();
     }
+    assert Enters(machine, below) by {
+      reveal Enters(), Succeeds();
+      assert movement.err == 0;
+    }
     ghost var examine: W.DirectoryRequest;
     var status: W.IOResult<W.FileStatus>;
     if descriptor.Ok? {
@@ -378,6 +387,10 @@ module PwdRecoveryCore {
       return;
     }
     parent := status.v;
+    assert Examines(machine, below) by {
+      reveal Examines(), Succeeds();
+      assert examined.err == 0;
+    }
     assert parent.hostKey == machine.tree.nodes[above].status.hostKey by {
       assert status.v == examined.status by {
         reveal C.DirectoryStatusResultFields();
@@ -414,6 +427,7 @@ module PwdRecoveryCore {
     if |stopped| != 0 {
       return;
     }
+    assert Examines(machine, below);
     ghost var above := io.directoryPosition();
     var readErr: int;
     name, readErr := FindParentName(child, parent, handle, machine, io);

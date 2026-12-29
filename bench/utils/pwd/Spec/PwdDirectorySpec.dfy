@@ -169,7 +169,34 @@ module PwdDirectorySpec {
       exists err: int :: Refused(machine, W.DirectoryEntryLstat, above, name, err)
   }
 
-  // The search stops between the directory `below` and its parent, for the given cause.
+  // The operation succeeds.
+  ghost predicate Succeeds(machine: Machine, operation: W.DirectoryOperation, place: W.DirectoryPosition)
+  {
+    exists response: W.DirectoryResponse :: Answered(machine, operation, place, "", response) && response.err == 0
+  }
+
+  // The steps that pwd takes from the directory `below` before it reads the listing of the parent: it opens
+  // "..", enters it and examines it. Each is needed for the next one.
+  ghost predicate Opens(machine: Machine, below: W.DirectoryPosition)
+  {
+    Succeeds(machine, W.DirectoryOpenParent, below)
+  }
+
+  ghost predicate Enters(machine: Machine, below: W.DirectoryPosition)
+  {
+    Opens(machine, below) &&
+    (Succeeds(machine, W.DirectoryFchdir, below) || Succeeds(machine, W.DirectoryChdirParent, below))
+  }
+
+  ghost predicate Examines(machine: Machine, below: W.DirectoryPosition)
+    requires below in machine.tree.nodes
+  {
+    var above := machine.tree.nodes[below].parent;
+    Enters(machine, below) &&
+    (Succeeds(machine, W.DirectoryFstat, above) || Succeeds(machine, W.DirectoryCurrentStatus, above))
+  }
+
+  // The search stops between the directory `below` and its parent. The cause is the first step that fails.
   ghost predicate ParentStops(machine: Machine, below: W.DirectoryPosition, cause: ParentCause)
     requires below in machine.tree.nodes
   {
@@ -177,12 +204,16 @@ module PwdDirectorySpec {
     match cause
     case OpenFailed(err) => Refused(machine, W.DirectoryOpenParent, below, "", err)
     case ChdirFailed(err) =>
-      Refused(machine, W.DirectoryFchdir, below, "", err) || Refused(machine, W.DirectoryChdirParent, below, "", err)
+      Opens(machine, below) &&
+      (Refused(machine, W.DirectoryFchdir, below, "", err) || Refused(machine, W.DirectoryChdirParent, below, "", err))
     case StatusFailed(err) =>
-      Refused(machine, W.DirectoryFstat, above, "", err) || Refused(machine, W.DirectoryCurrentStatus, above, "", err)
+      Enters(machine, below) &&
+      (Refused(machine, W.DirectoryFstat, above, "", err) || Refused(machine, W.DirectoryCurrentStatus, above, "", err))
     case ReadFailed(err) =>
-      Refused(machine, W.DirectoryReadNext, above, "", err) || Refused(machine, W.DirectoryClose, above, "", err)
+      Examines(machine, below) &&
+      (Refused(machine, W.DirectoryReadNext, above, "", err) || Refused(machine, W.DirectoryClose, above, "", err))
     case EntryMissing =>
+      Examines(machine, below) &&
       above in machine.tree.nodes && NoEntryMatches(machine, above, machine.tree.nodes[below].status)
   }
 

@@ -229,7 +229,8 @@ printed name, not the calls that find it. With `-L` it is an accepted `PWD`.
 Otherwise it is what `GetCwd` returns or, after another error than a lack of
 memory, the result of the search upwards: the names of a chain of directories
 from the root to the working directory, or the failure that stops the chain at
-some height with an errno that the system gives for that operation. The answers
+some height with an errno that the system gives for that operation; as in GNU it
+is the first step at that height that fails. The answers
 that count are those to requests that fit the state (`Fits`): the files and the
 name of the working directory are the real ones, and a handle or descriptor
 belongs to an open listing. Without this, a request that no state can answer with
