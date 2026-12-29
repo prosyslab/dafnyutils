@@ -72,16 +72,16 @@ module CpCore {
   }
 
   method ReadListing(path: Path, io: BenchIO.IO, ghost context: S.Observed)
-    returns (entries: seq<S.Entry>, err: int)
+    returns (entries: seq<S.Entry>, openable: bool, err: int)
     requires Current(context, io)
     modifies io.dirHandlesRegion
     ensures Current(context, io)
-    ensures S.Listed(context, io.fs(), path, entries, err)
+    ensures S.Listed(context, io.fs(), path, entries, openable, err)
   {
     hide C.ValidFilesystemObservation, BenchWorld.ValidInodeFileSystemData;
     ghost var handles := io.dirHandles();
     var result := io.OpenDir(path, false);
-    entries, err := [], 0;
+    entries, openable, err := [], result.Ok?, 0;
     if result.Err? {
       err := C.ResultErrno(result);
       assert err != 0 by {
@@ -139,7 +139,7 @@ module CpCore {
       reveal C.CloseDirSpec, C.CloseDirContractFields;
     }
     assert C.ReadDirSpec(io.fs(), end, context.failures, last, handle, false, "", lastKind, err);
-    assert S.Listed(context, io.fs(), path, entries, err) by {
+    assert S.Listed(context, io.fs(), path, entries, openable, err) by {
       reveal S.Listed();
     }
   }
@@ -402,23 +402,25 @@ module CpCore {
 
   method BackupName(
     kind: S.BackupKind, suffix: string, path: Path, io: BenchIO.IO, ghost context: S.Observed)
-    returns (name: Path)
+    returns (choice: S.BackupChoice)
     requires Current(context, io) && kind != S.NoBackups
     modifies io.dirHandlesRegion
     ensures Current(context, io)
-    ensures S.BackupName(context, kind, suffix, io.fs(), path, name)
+    ensures S.BackupName(context, kind, suffix, io.fs(), path, choice)
   {
     hide *;
     reveal S.BackupName;
     if kind == S.SimpleBackups {
-      return path + suffix;
+      return S.Chosen(path + suffix, false);
     }
-    var entries, err := ReadListing(S.DirName(path), io, context);
+    var entries, openable, err := ReadListing(S.DirName(path), io, context);
     var highest := Highest(S.BaseName(path), entries);
-    if kind == S.ExistingBackups && highest == 0 {
-      name := path + suffix;
+    if !openable && err == Errno.ENOMEM {
+      choice := S.OutOfMemory;
+    } else if kind == S.ExistingBackups && highest == 0 {
+      choice := S.Chosen(path + suffix, false);
     } else {
-      name := PathNames.NumberedBackupPath(path, highest + 1);
+      choice := S.Chosen(PathNames.NumberedBackupPath(path, highest + 1), true);
     }
   }
 
@@ -503,17 +505,15 @@ module CpCore {
     prep := Halt(memory, parts, ok);
   }
 
-  method BackUp(
-    settings: S.Settings, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+  method Move(job: S.Job, name: Path, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
     returns (prep: Prep)
-    requires Current(context, io) && settings.backup != S.NoBackups
-    modifies io.fsRegion, io.dirHandlesRegion
+    requires Current(context, io)
+    modifies io.fsRegion
     ensures Current(context, io)
-    ensures S.BackedUp(context, settings, job, old(io.fs()), memory, Readied(prep, io.fs()))
+    ensures S.Moved(context, job, old(io.fs()), memory, name, Readied(prep, io.fs()))
   {
     hide *;
-    reveal Current, S.BackedUp, Readied;
-    var name := BackupName(settings.backup, settings.suffix, job.dst, io, context);
+    reveal Current, S.Moved, Readied;
     var result := io.RenamePath(job.dst, name);
     var err := C.ResultErrno(result);
     if result.Ok? {
@@ -526,6 +526,32 @@ module CpCore {
       var part := Failure("cp: cannot backup", job.dst, err, io);
       prep := Halt(memory, [part], false);
     }
+  }
+
+  method BackUp(
+    settings: S.Settings, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
+    returns (prep: Prep)
+    requires Current(context, io) && settings.backup != S.NoBackups
+    modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion
+    ensures Current(context, io)
+    ensures S.BackedUp(context, settings, job, old(io.fs()), memory, Readied(prep, io.fs()))
+  {
+    hide *;
+    reveal S.BackedUp, Readied;
+    ghost var before := io.fs();
+    var choice := BackupName(settings.backup, settings.suffix, job.dst, io, context);
+    if choice.OutOfMemory? {
+      var part := Failure("cp: cannot backup", job.dst, Errno.ENOMEM, io);
+      return Halt(memory, [part], false);
+    }
+    if choice.exclusive {
+      var present := Stat(choice.name, false, io, context);
+      if !(present.Unfound? && (present.err == Errno.ENOENT || present.err == Errno.ENAMETOOLONG)) {
+        var part := Failure("cp: cannot backup", job.dst, if present.Found? then Errno.EEXIST else present.err, io);
+        return Halt(memory, [part], false);
+      }
+    }
+    prep := Move(job, choice.name, memory, io, context);
   }
 
   method Unlink(raw: CpCmdRaw, job: S.Job, memory: S.Memory, io: BenchIO.IO, ghost context: S.Observed)
@@ -1356,7 +1382,7 @@ module CpCore {
       }
       return;
     }
-    var listed, err := ReadListing(job.src, io, context);
+    var listed, openable, err := ReadListing(job.src, io, context);
     if err != 0 {
       var part := Failure("cp: cannot access", job.src, err, io);
       done := Done(memory, [part], false, false);
@@ -1364,7 +1390,7 @@ module CpCore {
       assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
                        S.Gathered(before, memory, [part], false, false)) by {
         reveal S.Entries;
-        assert S.Listed(context, before, job.src, listed, err);
+        assert S.Listed(context, before, job.src, listed, openable, err);
       }
       return;
     }
@@ -1419,7 +1445,7 @@ module CpCore {
     assert S.Entries(context, settings, raw, job, source, vacant, covered, before, memory, visit,
                      S.Gathered(io.fs(), current, parts, ok, intoSelf)) by {
       reveal S.Entries;
-      assert S.Listed(context, before, job.src, listed, 0);
+      assert S.Listed(context, before, job.src, listed, openable, 0);
       assert S.InodeOrder(listed, names);
     }
   }
@@ -2053,11 +2079,16 @@ module CpCore {
     if raw.force && settings.backup != S.NoBackups && source == dest && !newDst {
       var present := Stat(dest, true, io, context);
       if present.Found? && present.status.kind == RegularKind {
-        target := BackupName(settings.backup, settings.suffix, dest, io, context);
+        var choice := BackupName(settings.backup, settings.suffix, dest, io, context);
+        if choice.OutOfMemory? {
+          assert S.Redirected(context, settings, raw, source, dest, newDst, before, dest, S.NoBackups, true);
+          return Rejected("cp: memory exhausted\n", 1);
+        }
+        target := choice.name;
         kind := S.NoBackups;
       }
     }
-    assert S.Redirected(context, settings, raw, source, dest, newDst, before, target, kind);
+    assert S.Redirected(context, settings, raw, source, dest, newDst, before, target, kind, false);
     var job := S.OperandJob(source, target, false, newDst);
     var done, children := Copy(settings.(backup := kind), raw, job, S.NoMemory, io,
                                context);

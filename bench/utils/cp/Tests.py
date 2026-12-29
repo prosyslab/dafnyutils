@@ -349,6 +349,49 @@ def test_backup_environment(
     assert_parity(executables, ["--backup", "src", "old"], tmp_path, env)
 
 
+def unlisted_destination(tree: Path, *taken: str) -> None:
+    """A directory that can be written and searched but not listed, with a destination in it."""
+    (tree / "d").mkdir()
+    for name in ["b", *taken]:
+        (tree / "d" / name).write_bytes(name.encode())
+    (tree / "d").chmod(0o300)
+
+
+# A directory that cannot be listed gives no version numbers.
+@pytest.mark.parametrize("control", ["numbered", "existing"])
+def test_backup_in_unlisted_directory(
+    executables: tuple[Path, Path], tmp_path: Path, control: str
+) -> None:
+    # upstream: gnulib/lib/backupfile.c numbered_backup.
+    reference_tree, candidate_tree = tmp_path / "reference", tmp_path / "candidate"
+    for tree in (reference_tree, candidate_tree):
+        make_fixture(tree)
+        unlisted_destination(tree)
+    reference, candidate = executables
+    args = [f"--backup={control}", "src", "d/b"]
+    expected = run_coreutils_utility(reference, UTILITY, args, reference_tree)
+    actual = run_bench_utility(candidate, args, candidate_tree)
+    for tree in (reference_tree, candidate_tree):
+        (tree / "d").chmod(0o700)
+    assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
+    assert snapshot(candidate_tree) == snapshot(reference_tree)
+
+
+# The first numbered name is taken. GNU asks for another one without end, so only the Dafny build runs.
+def test_taken_backup_name(executables: tuple[Path, Path], tmp_path: Path) -> None:
+    # upstream: gnulib/lib/backupfile.c backupfile_internal RENAME_NOREPLACE.
+    tree = tmp_path / "candidate"
+    make_fixture(tree)
+    unlisted_destination(tree, "b.~1~")
+    actual = run_bench_utility(executables[1], ["--backup=numbered", "src", "d/b"], tree)
+    (tree / "d").chmod(0o700)
+    assert actual == (b"", b"cp: cannot backup 'd/b': File exists\n", 1)
+    assert {path.name: path.read_bytes() for path in (tree / "d").iterdir()} == {
+        "b": b"b",
+        "b.~1~": b"b.~1~",
+    }
+
+
 # Restore the old destination backup after the source cannot be opened.
 def test_backup_rollback(executables: tuple[Path, Path], tmp_path: Path) -> None:
     # upstream: src/copy.c un_backup; tests/cp/backup-1.sh.

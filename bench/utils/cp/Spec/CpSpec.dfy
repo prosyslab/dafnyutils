@@ -502,11 +502,14 @@ module CpSpec {
       C.ReadDirInodeFields(fs, before, handle, entry.name, true, entry.inode)
   }
 
-  // The entries that reading the directory `path` gives until it ends or fails with `err`.
-  ghost predicate Listed(context: Observed, fs: FileSystem, path: Path, entries: seq<Entry>, err: int)
+  // The entries that reading the directory `path` gives until it ends or fails with `err`. `openable` says that the
+  // directory could be opened at all.
+  ghost predicate Listed(
+    context: Observed, fs: FileSystem, path: Path, entries: seq<Entry>, openable: bool, err: int)
   {
     exists first: map<int, DirHandleState>, succeeded: bool, handle: int, openError: int ::
       C.OpenDirSpec(fs, context.handles, context.failures, first, path, false, succeeded, handle, openError) &&
+      openable == succeeded &&
       if !succeeded then entries == [] && err == openError && err != 0
       else
         exists states: seq<map<int, DirHandleState>> ::
@@ -732,18 +735,24 @@ module CpSpec {
     forall i, version: nat | 0 <= i < |entries| && NumberedName(base, entries[i].name, version) :: version <= highest
   }
 
-  // The name that the backup of `path` gets.
+  // The name for a backup. `exclusive` says that GNU moves a file there only if nothing has that name, as it does with
+  // a numbered name. Without memory for the listing GNU has no name.
+  datatype BackupChoice = Chosen(name: Path, exclusive: bool) | OutOfMemory
+
+  // The name that the backup of `path` gets. Where the directory cannot be listed, the numbers that were read count.
   ghost predicate BackupName(
-    context: Observed, kind: BackupKind, suffix: string, fs: FileSystem, path: Path, name: Path)
+    context: Observed, kind: BackupKind, suffix: string, fs: FileSystem, path: Path, choice: BackupChoice)
     requires kind != NoBackups
   {
-    if kind == SimpleBackups then name == path + suffix
+    if kind == SimpleBackups then choice == Chosen(path + suffix, false)
     else
-      exists entries: seq<Entry>, err: int, highest: nat ::
-        Listed(context, fs, DirName(path), entries, err) && HighestBackup(BaseName(path), entries, highest) &&
-        name ==
-        if kind == ExistingBackups && highest == 0 then path + suffix
-        else PathNames.NumberedBackupPath(path, highest + 1)
+      exists entries: seq<Entry>, openable: bool, err: int, highest: nat ::
+        Listed(context, fs, DirName(path), entries, openable, err) &&
+        HighestBackup(BaseName(path), entries, highest) &&
+        choice ==
+        if !openable && err == Errno.ENOMEM then OutOfMemory
+        else if kind == ExistingBackups && highest == 0 then Chosen(path + suffix, false)
+        else Chosen(PathNames.NumberedBackupPath(path, highest + 1), true)
   }
 
   // The source is the simple backup of the destination, which the backup would destroy.
@@ -811,15 +820,36 @@ module CpSpec {
         ready == Stopped(after, memory, parts, ok)
   }
 
-  // The old destination is moved to the backup name. A name that is too long for the system would be cut short by
-  // GNU, which the benchmark leaves out.
+  // The old destination is moved to the backup name. A name that has to be new and is taken is reported, where
+  // GNU asks for another name without end.
   ghost predicate BackedUp(
     context: Observed, settings: Settings, job: Job, fs: FileSystem, memory: Memory, ready: Readiness)
     requires settings.backup != NoBackups
   {
     hide *;
-    exists name: Path, after: FileSystem, ok: bool, err: int ::
-      BackupName(context, settings.backup, settings.suffix, fs, job.dst, name) &&
+    exists choice: BackupChoice ::
+      BackupName(context, settings.backup, settings.suffix, fs, job.dst, choice) &&
+      if choice.OutOfMemory? then
+        ready == Stopped(fs, memory, [Diag(Failure("cp: cannot backup", job.dst, Errno.ENOMEM))], false)
+      else if !choice.exclusive then Moved(context, job, fs, memory, choice.name, ready)
+      else
+        exists present: Lookup ::
+          Looked(context, fs, choice.name, false, present) &&
+          if present.Unfound? && (present.err == Errno.ENOENT || present.err == Errno.ENAMETOOLONG) then
+            Moved(context, job, fs, memory, choice.name, ready)
+          else
+            ready == Stopped(fs, memory,
+                             [Diag(Failure("cp: cannot backup", job.dst,
+                                           if present.Found? then Errno.EEXIST else present.err))], false)
+  }
+
+  // The rename of the destination to `name`. A name that is too long for the system would be cut short by GNU,
+  // which the benchmark leaves out.
+  ghost predicate Moved(
+    context: Observed, job: Job, fs: FileSystem, memory: Memory, name: Path, ready: Readiness)
+  {
+    hide *;
+    exists after: FileSystem, ok: bool, err: int ::
       C.RenamePathSpec(fs, context.now, context.failures, after, job.dst, name, ok, err) &&
       ready ==
       if ok then Ready(after, true, Some(name), [])
@@ -1421,8 +1451,8 @@ module CpSpec {
     hide *;
     if Crosses(raw, job, source) then visit.children == [] && gathered == Gathered(fs, memory, [], true, false)
     else
-      exists listed: seq<Entry>, err: int ::
-        Listed(context, fs, job.src, listed, err) &&
+      exists listed: seq<Entry>, openable: bool, err: int ::
+        Listed(context, fs, job.src, listed, openable, err) &&
         if err != 0 then
           visit.children == [] &&
           gathered == Gathered(fs, memory, [Diag(Failure("cp: cannot access", job.src, err))], false, false)
@@ -1987,18 +2017,22 @@ module CpSpec {
                if i == 0 then NoMemory else operands[i - 1].memory, i > 0 && operands[i - 1].newParent, operands[i])
   }
 
-  // Where the single source goes, and whether a backup is still made of what is there.
+  // Where the single source goes, and whether a backup is still made of what is there. GNU ends the run where it
+  // cannot tell the name of the backup for lack of memory (`exhausted`).
   ghost predicate Redirected(
     context: Observed, settings: Settings, raw: CpCmdRaw, source: string, dest: string, newDst: bool,
-    fs: FileSystem, target: Path, kind: BackupKind)
+    fs: FileSystem, target: Path, kind: BackupKind, exhausted: bool)
   {
     if raw.force && settings.backup != NoBackups && source == dest && !newDst then
       exists present: Lookup ::
         Looked(context, fs, dest, true, present) &&
         if present.Found? && present.status.kind == RegularKind then
-          kind == NoBackups && BackupName(context, settings.backup, settings.suffix, fs, dest, target)
-        else target == dest && kind == settings.backup
-    else target == dest && kind == settings.backup
+          exists choice: BackupChoice ::
+            BackupName(context, settings.backup, settings.suffix, fs, dest, choice) &&
+            kind == NoBackups && exhausted == choice.OutOfMemory? &&
+            target == (if choice.Chosen? then choice.name else dest)
+        else target == dest && kind == settings.backup && !exhausted
+    else target == dest && kind == settings.backup && !exhausted
   }
 
   // Two operands whose second is not a directory. `newDst` says that there is nothing at the destination.
@@ -2012,12 +2046,14 @@ module CpSpec {
       report == Rejected(UsageText("cp: with --parents, the destination must be a directory"), 1)
     else
       // With -f and a backup, "cp a a" copies a to its backup name.
-      exists target: Path, kind: BackupKind ::
-        Redirected(context, settings, raw, source, dest, newDst, fs, target, kind) &&
-        exists visit: Visit ::
-          Copied(context, settings.(backup := kind), raw, OperandJob(source, target, false, newDst), fs, NoMemory,
-                 visit) &&
-          after == visit.after && report == Report(visit.parts, if visit.ok then 0 else 1)
+      exists target: Path, kind: BackupKind, exhausted: bool ::
+        Redirected(context, settings, raw, source, dest, newDst, fs, target, kind, exhausted) &&
+        if exhausted then after == fs && report == Rejected("cp: memory exhausted\n", 1)
+        else
+          exists visit: Visit ::
+            Copied(context, settings.(backup := kind), raw, OperandJob(source, target, false, newDst), fs, NoMemory,
+                   visit) &&
+            after == visit.after && report == Report(visit.parts, if visit.ok then 0 else 1)
   }
 
   // ----- The run -----

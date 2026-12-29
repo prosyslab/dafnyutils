@@ -473,3 +473,6 @@ Differences in what cp does:
   never ends is outside the model.
 - A destination that already is a link to the earlier copy of the source is left as it is. GNU makes a temporary
   link and renames it, which fails in a directory that cannot be written.
+- A numbered backup name that is taken, which happens where the directory cannot be listed completely, is
+  reported as "cannot backup" and nothing is moved. GNU asks for another name, and does so without end where the
+  directory cannot be read.

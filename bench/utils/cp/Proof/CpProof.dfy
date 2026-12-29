@@ -111,8 +111,8 @@ module CpProof {
     hide *;
     reveal S.Entries;
     if !S.Crosses(raw, job, source) {
-      var listed: seq<S.Entry>, err: int :|
-        S.Listed(context, fs, job.src, listed, err) &&
+      var listed: seq<S.Entry>, openable: bool, err: int :|
+        S.Listed(context, fs, job.src, listed, openable, err) &&
         if err != 0 then
           first.children == [] &&
           gathered == S.Gathered(fs, memory, [Diag(S.Failure("cp: cannot access", job.src, err))], false, false)
