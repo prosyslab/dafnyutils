@@ -44,10 +44,19 @@ module Utf8Semantics {
       ]
   }
 
-  function Encode(text: string): BW.Bytes
+  function Encode(text: string): (encoded: BW.Bytes)
     ensures |Encode(text)| >= |text|
     decreases |text|
   {
     if text == [] then [] else EncodeChar(text[0]) + Encode(text[1..])
+  } by method {
+    // A loop from the end: the recursion copies the rest of the text at every character.
+    encoded := [];
+    for i := |text| downto 0
+      invariant encoded == Encode(text[i..])
+    {
+      assert text[i..][1..] == text[i + 1..];
+      encoded := EncodeChar(text[i]) + encoded;
+    }
   }
 }
