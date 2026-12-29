@@ -13,11 +13,13 @@ from tools.execution import run_candidate
 from tools.test_support import (
     BENCH_COMMAND_TIMEOUT_SEC,
     StdoutFailure,
+    assert_failing_close_matches_reference,
     assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
     build_coreutils_utility,
+    can_trace,
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
@@ -467,6 +469,27 @@ def test_read_failure_after_data_matches_coreutils(args: list[str], payload: byt
                 os.close(master)
             results.append((done.stdout, done.stderr, done.returncode))
     assert results[1] == results[0]
+
+
+# An input whose close fails was read to its end: GNU writes all groups, then reports a read error.
+@pytest.mark.parametrize(
+    ("args", "payload"),
+    [
+        (["a"], b"x\nx\ny"),
+        (["-c", "a"], b"x\nx\ny\n"),
+        (["-u", "a"], b"x\ny\ny\n"),
+        (["a"], b""),
+    ],
+    ids=["unterminated-line", "counted", "unique", "empty"],
+)
+def test_failed_close_matches_coreutils(tmp_path: Path, args: list[str], payload: bytes) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    if not can_trace():
+        pytest.skip("making close fail needs strace and the right to trace")
+    (tmp_path / "a").write_bytes(payload)
+    assert_failing_close_matches_reference(
+        COREUTILS_UNIQ, BENCH_UNIQ_DLL, "uniq", args, tmp_path, ["a"]
+    )
 
 
 @pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])

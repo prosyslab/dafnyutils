@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from enum import StrEnum
@@ -409,3 +410,49 @@ def assert_failing_stdout_matches_reference(
         expected = subprocess.run([util, *args], executable=str(reference), **options)
         actual = run_candidate(candidate, args, **options)
     assert (actual.stderr, actual.returncode) == (expected.stderr, expected.returncode)
+
+
+def can_trace() -> bool:
+    """Tell whether strace is installed and may trace a process."""
+    if shutil.which("strace") is None:
+        return False
+    probe = ["strace", "-qq", "-o", "/dev/null", "true"]
+    return subprocess.run(probe, capture_output=True, check=False).returncode == 0
+
+
+def assert_failing_close_matches_reference(
+    reference: Path,
+    candidate: Path,
+    util: str,
+    args: list[str],
+    cwd: Path,
+    failing: list[str],
+) -> None:
+    """Compare the results when each close of a file in `failing` fails with EIO.
+
+    strace injects the failure, so call this only if `can_trace` holds.
+    """
+    trace = "strace -qq -f -o /dev/null -e trace=close -e inject=close:error=EIO".split()
+    for name in failing:
+        trace += ["-P", str((cwd / name).resolve())]
+    command = [str(candidate.resolve()), *args]
+    kind = os.environ.get(EVAL_BENCH_EXECUTION_KIND_ENV, CandidateExecutionKind.DOTNET.value)
+    if CandidateExecutionKind(kind) == CandidateExecutionKind.DOTNET:
+        command.insert(0, "dotnet")
+    gnu = ["bash", "-c", f'exec -a {util} "$0" "$@"', str(reference), *args]
+    expected, actual = (
+        subprocess.run(
+            [*trace, *run],
+            cwd=cwd,
+            env=parity_env(),
+            capture_output=True,
+            check=False,
+            timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        )
+        for run in (gnu, command)
+    )
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
