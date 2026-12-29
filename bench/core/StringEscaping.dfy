@@ -10,6 +10,8 @@ include "World.dfy"
 // Byte-escape helpers build bodies; the rendering entry points add delimiters.
 // These pure definitions are executable so callers can reuse the same byte
 // transformations in specifications and implementations without a native API.
+// A function that walks its input has a loop as its method, so an operand of any
+// length needs no deep recursion.
 module StringEscaping {
   import BW = BenchWorld
 
@@ -101,6 +103,19 @@ module StringEscaping {
     else
       (if bytes[0] == 0 as char then SpecNulEscape(bytes[1..]) else SpecCQuoteByte(bytes[0])) +
       SpecCQuoteBytes(bytes[1..])
+  } by method {
+    var body: BW.Bytes := [];
+    for i := |bytes| downto 0
+      invariant body == SpecCQuoteBytes(bytes[i..])
+    {
+      assert bytes[i..][1..] == bytes[i + 1..];
+      // SpecNulEscape(bytes[i + 1..]) without the copy of the rest.
+      var piece := if bytes[i] != 0 as char then SpecCQuoteByte(bytes[i])
+      else if i + 1 < |bytes| && '0' <= bytes[i + 1] <= '9' then "\\000" else "\\0";
+      body := piece + body;
+    }
+    assert bytes[0..] == bytes;
+    return body;
   }
 
   // Encloses a C-style escaped body in double quotes, as used by the GNU
@@ -141,6 +156,16 @@ module StringEscaping {
     |bytes| == 0 ||
     (SpecShellCompatibleByte(bytes[0], false, false) &&
      SpecShellCompatibleTail(bytes[1..]))
+  } by method {
+    var compatible := true;
+    for i := |bytes| downto 0
+      invariant compatible == SpecShellCompatibleTail(bytes[i..])
+    {
+      assert bytes[i..][1..] == bytes[i + 1..];
+      compatible := SpecShellCompatibleByte(bytes[i], false, false) && compatible;
+    }
+    assert bytes[0..] == bytes;
+    return compatible;
   }
 
   // Checks all bytes for double-quote-shortcut eligibility, supplying the true
@@ -177,6 +202,30 @@ module StringEscaping {
       else
         (if ansi then "''" else []) + [byte] +
         SpecShellEscapeTail(bytes[1..], false)
+  } by method {
+    var escaped: BW.Bytes := [];
+    var active := ansi;
+    assert bytes[0..] == bytes;
+    for i := 0 to |bytes|
+      invariant SpecShellEscapeTail(bytes, ansi) == escaped + SpecShellEscapeTail(bytes[i..], active)
+    {
+      assert bytes[i..][1..] == bytes[i + 1..];
+      var byte := bytes[i];
+      var piece: BW.Bytes;
+      var next := false;
+      if byte == '\'' {
+        piece := "'\\''";
+      } else if SpecNeedsAnsiEscape(byte) {
+        piece := (if active then [] else "'$'") + SpecAnsiEscape(byte);
+        next := true;
+      } else {
+        piece := (if active then "''" else []) + [byte];
+      }
+      assert SpecShellEscapeTail(bytes[i..], active) == piece + SpecShellEscapeTail(bytes[i + 1..], next);
+      escaped, active := escaped + piece, next;
+    }
+    assert bytes[|bytes|..] == [];
+    return escaped + "'";
   }
 
   // Always renders a shell-quoted byte string, including empty input. If an
@@ -214,6 +263,16 @@ module StringEscaping {
     |bytes| != 0 &&
     (SpecShellQuoteTriggerByte(bytes[0], false, false) ||
      SpecHasShellQuoteTriggerTail(bytes[1..]))
+  } by method {
+    var found := false;
+    for i := |bytes| downto 0
+      invariant found == SpecHasShellQuoteTriggerTail(bytes[i..])
+    {
+      assert bytes[i..][1..] == bytes[i + 1..];
+      found := SpecShellQuoteTriggerByte(bytes[i], false, false) || found;
+    }
+    assert bytes[0..] == bytes;
+    return found;
   }
 
   // Searches the whole input for conditional-quoting triggers, passing the
@@ -257,6 +316,19 @@ module StringEscaping {
     else
       (if bytes[0] == 0 as char then SpecNulEscape(bytes[1..]) else SpecLocaleQuoteByte(bytes[0])) +
       SpecLocaleQuoteBody(bytes[1..])
+  } by method {
+    var body: BW.Bytes := [];
+    for i := |bytes| downto 0
+      invariant body == SpecLocaleQuoteBody(bytes[i..])
+    {
+      assert bytes[i..][1..] == bytes[i + 1..];
+      // SpecNulEscape(bytes[i + 1..]) without the copy of the rest.
+      var piece := if bytes[i] != 0 as char then SpecLocaleQuoteByte(bytes[i])
+      else if i + 1 < |bytes| && '0' <= bytes[i + 1] <= '9' then "\\000" else "\\0";
+      body := piece + body;
+    }
+    assert bytes[0..] == bytes;
+    return body;
   }
 
   // Always encloses a fixed C-locale display body in apostrophes, including

@@ -77,23 +77,66 @@ module Emission {
     assert parts[..|parts|] == parts;
   }
 
+  // The methods of the next four definitions pass over the parts once. A report has a part for each write, so
+  // their number is not bounded by the stack, and their definitions would cost quadratic time.
+
   // Some output comes after the last diagnostic.
   predicate EndsWithOutput(parts: seq<Part>)
   {
     exists i | 0 <= i < |parts| ::
       OutputOf(parts[i]) != [] && forall j | i <= j < |parts| :: DiagnosticsOf(parts[j]) == []
+  } by method {
+    for i := |parts| downto 0
+      invariant forall j | i <= j < |parts| :: OutputOf(parts[j]) == [] && DiagnosticsOf(parts[j]) == []
+    {
+      if DiagnosticsOf(parts[i]) != [] {
+        return false;
+      }
+      if OutputOf(parts[i]) != [] {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The leading parts whose whole output is within the first `committed` bytes.
   function WrittenParts(parts: seq<Part>, committed: nat): seq<Part>
   {
     if |Output(parts)| <= committed then parts else WrittenParts(parts[..|parts| - 1], committed)
+  } by method {
+    var count := |parts|;
+    var length := |Output(parts)|;
+    assert parts[..count] == parts;
+    while length > committed
+      invariant 0 <= count <= |parts|
+      invariant length == |Output(parts[..count])|
+      invariant WrittenParts(parts, committed) == WrittenParts(parts[..count], committed)
+      decreases count
+    {
+      count := count - 1;
+      assert parts[..count + 1][..count] == parts[..count];
+      length := length - |OutputOf(parts[count])|;
+    }
+    return parts[..count];
   }
 
   // A diagnostic came after output that is not within the first `committed` bytes.
   predicate FlushFailed(parts: seq<Part>, committed: nat)
   {
     exists i | 0 <= i < |parts| :: DiagnosticsOf(parts[i]) != [] && committed < |Output(parts[..i])|
+  } by method {
+    var length := 0;
+    for i := 0 to |parts|
+      invariant length == |Output(parts[..i])|
+      invariant forall j | 0 <= j < i :: DiagnosticsOf(parts[j]) == [] || |Output(parts[..j])| <= committed
+    {
+      if DiagnosticsOf(parts[i]) != [] && committed < length {
+        return true;
+      }
+      assert parts[..i + 1][..i] == parts[..i];
+      length := length + |OutputOf(parts[i])|;
+    }
+    return false;
   }
 
   // The parts before the first output that follows a failed flush.
@@ -105,6 +148,52 @@ module Emission {
       var before := PartsBeforeStop(earlier, committed);
       if before != earlier || (OutputOf(parts[|parts| - 1]) != [] && FlushFailed(earlier, committed)) then before
       else parts
+  } by method {
+    var length := 0;
+    var failed := false;
+    for i := 0 to |parts|
+      invariant PartsBeforeStop(parts[..i], committed) == parts[..i]
+      invariant length == |Output(parts[..i])|
+      invariant failed == FlushFailed(parts[..i], committed)
+    {
+      if OutputOf(parts[i]) != [] && failed {
+        StoppedRunStays(parts, committed, i);
+        return parts[..i];
+      }
+      FlushFailedStep(parts, committed, i);
+      assert parts[..i + 1][..i] == parts[..i];
+      failed := failed || (DiagnosticsOf(parts[i]) != [] && committed < length);
+      length := length + |OutputOf(parts[i])|;
+    }
+    assert parts[..|parts|] == parts;
+    return parts;
+  }
+
+  lemma FlushFailedStep(parts: seq<Part>, committed: nat, i: nat)
+    requires i < |parts|
+    ensures FlushFailed(parts[..i + 1], committed) <==>
+            FlushFailed(parts[..i], committed) ||
+            (DiagnosticsOf(parts[i]) != [] && committed < |Output(parts[..i])|)
+  {
+    assert forall j | 0 <= j <= i :: parts[..i + 1][..j] == parts[..j];
+    assert forall j | 0 <= j < i :: parts[..i][..j] == parts[..j];
+  }
+
+  // Once the output at part `i` finds a failed flush, the parts after it do not change where the run ends.
+  lemma StoppedRunStays(parts: seq<Part>, committed: nat, i: nat)
+    requires i < |parts|
+    requires PartsBeforeStop(parts[..i], committed) == parts[..i]
+    requires OutputOf(parts[i]) != [] && FlushFailed(parts[..i], committed)
+    ensures PartsBeforeStop(parts, committed) == parts[..i]
+    decreases |parts|
+  {
+    if |parts| > i + 1 {
+      var earlier := parts[..|parts| - 1];
+      assert earlier[..i] == parts[..i] && earlier[i] == parts[i];
+      StoppedRunStays(earlier, committed, i);
+    } else {
+      assert parts[..|parts| - 1] == parts[..i];
+    }
   }
 
   // Everything on standard error, given the result of writing the whole output: the length of the written prefix,
