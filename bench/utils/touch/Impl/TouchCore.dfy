@@ -27,6 +27,9 @@ module TouchCore {
     ensures refused == |checks| && stamp.Some? ==>
               time == Instant(StampReading(calls, stamp.value).sec, StampReading(calls, stamp.value).nsec)
   {
+    hide *;
+    reveal Accepted(), FirstRefused(), Named(), LastStamp(), StampReading();
+    reveal C.ParseTimestampSpec(), C.ParseTimestampContractFields(), C.TrustedTimeParseResultFields(), C.ParsedResultValue();
     asksAccess, asksModification, stamp, time := false, false, None, Instant(0, 0);
     for i := 0 to |checks|
       invariant forall j: nat | j < i :: Accepted(calls, checks[j])
