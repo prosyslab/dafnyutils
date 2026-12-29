@@ -73,10 +73,12 @@ mkdir
 Implemented: one directory per operand in command-line order, `-v`/`--verbose`, `--help`
 and `--version`.
 
-Not implemented. A command line that uses one of these options, and has no error that GNU
-reports while it reads the options, creates nothing and ends with status 1 and
-`mkdir: option '-p' is not supported by this benchmark`, naming the first such option.
-This holds also without an operand, where GNU reports the missing operand.
+Not implemented. A command line that uses one of these options, has no `--help` or `--version`
+and has no error that GNU reports while it reads the options creates nothing and ends with
+status 1 and `mkdir: option '-p' is not supported by this benchmark`, naming the first such
+option. This holds also without an operand, where GNU reports the missing operand. With
+`--help`, `--version` or such an error the run ends as in GNU, except that the warning that GNU
+prints for an earlier `--context=CTX` is missing.
 Each option needs a process-state operation that `IO.dfy` does not provide:
 
 - `-p`/`--parents`: GNU computes an ancestor umask with the owner write and search bits cleared

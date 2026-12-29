@@ -81,6 +81,7 @@ def assert_parity(
     args: list[str],
     workspace: Path,
     setup: Callable[[Path], None] | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[tuple[bytes, bytes, int], dict[str, Entry]]:
     """Compare streams, status and complete fixture effects on equivalent inputs."""
     reference_dir = workspace / "reference"
@@ -91,8 +92,8 @@ def assert_parity(
         if setup is not None:
             setup(cwd)
     reference, candidate = executables
-    expected = run_coreutils_utility(reference, UTILITY, args, reference_dir)
-    actual = run_bench_utility(candidate, args, candidate_dir)
+    expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
+    actual = run_bench_utility(candidate, args, candidate_dir, env=env)
     assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
     expected_fs = snapshot(reference_dir)
     assert snapshot(candidate_dir) == expected_fs
@@ -271,6 +272,18 @@ def test_double_dash(executables: tuple[Path, Path], tmp_path: Path) -> None:
     result, entries = assert_parity(executables, ["-v", "--", "--help", "-v"], tmp_path)
     assert result[2] == 0
     assert set(entries) == {".", "--help", "-v"}
+
+
+# With POSIXLY_CORRECT the options end at the first operand, so a later --help is a name.
+def test_posixly_correct_stops_at_first_operand(
+    executables: tuple[Path, Path], tmp_path: Path
+) -> None:
+    # upstream: none - Checks getopt_long's ordering under POSIXLY_CORRECT.
+    # upstream-reason: parity.
+    env = parity_env() | {"POSIXLY_CORRECT": "1"}
+    result, entries = assert_parity(executables, ["x", "--help"], tmp_path, env=env)
+    assert result == (b"", b"", 0)
+    assert set(entries) == {".", "x", "--help"}
 
 
 # Informational requests use exact GNU bytes, including accepted abbreviations.
