@@ -267,17 +267,37 @@ module TruncateCore {
     }
   }
 
+  method ResizeToSize(
+    raw: TruncateCmdRaw, modifier: Modifier, count: int, size: nat, io: BenchIO.IO, ghost calls: Calls)
+    returns (report: Report)
+    requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
+    modifies io.fsRegion, io.statusObservationsRegion
+    ensures SizedByReference(raw, modifier, count, size, calls, old(io.fs()), old(io.statusCursor()), io.fs(),
+                             io.statusCursor(), report)
+  {
+    hide *;
+    var job :=
+      if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, size, OwnSize)
+      else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(size));
+    ghost var diagnostics;
+    report, diagnostics := ResizeAll(job, raw.files, io, calls);
+    reveal SizedByReference();
+  }
+
   method ResizeByReference(
     raw: TruncateCmdRaw, modifier: Modifier, count: int, io: BenchIO.IO, ghost calls: Calls)
     returns (report: Report)
     requires raw.reference.Some?
     requires calls == Calls(io.trustedFilesystem(), io.statusObservations(), io.trustedNativeFailures(), io.now())
-    modifies io.fsRegion, io.statusObservationsRegion
-    ensures ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(),
-                          io.statusCursor(), report)
+    modifies io.fsRegion, io.statusObservationsRegion, io.stdinRegion
+    ensures ReferenceDone(raw, modifier, count, calls, old(io.stdin()), old(io.trustedStreams()), old(io.fs()),
+                          old(io.statusCursor()), io.fs(), io.statusCursor(), report)
+    ensures io.stdin().bytes == old(io.stdin()).bytes
   {
     hide *;
+    reveal C.ReadResultStage, C.ResultErrno, C.InputAfterFileRead;
     ghost var fs, cursor := io.fs(), io.statusCursor();
+    ghost var input, streams := io.stdin(), io.trustedStreams();
     var path := raw.reference.value;
     var result := io.GetFileStatus(path, true);
     ghost var read := io.statusCursor();
@@ -288,23 +308,29 @@ module TruncateCore {
       var quoted := io.QuoteafPath(path);
       var reason := io.GetCLocaleErrnoText(err);
       report := Rejected(CannotText("stat", quoted, reason), 1);
-    } else if !status.kind.RegularKind? {
+    } else if status.kind.RegularKind? {
+      report := ResizeToSize(raw, modifier, count, status.storage.size, io, calls);
+    } else if IsMemoryDevice(status) {
+      var probe := io.ProbeReadFile(path);
+      if C.ReadResultStage(probe).OpenFailed? {
+        var quoted := io.QuoteafPath(path);
+        var reason := io.GetCLocaleErrnoText(C.ResultErrno(probe));
+        report := Rejected(CannotText("get the size of", quoted, reason), 1);
+      } else {
+        report := ResizeToSize(raw, modifier, count, 0, io, calls);
+      }
+    } else {
       var quoted := io.QuoteafPath(path);
       report := Rejected(UnsupportedReferenceText(quoted), 1);
-    } else {
-      var job :=
-        if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, status.storage.size, OwnSize)
-        else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(status.storage.size));
-      ghost var diagnostics;
-      report, diagnostics := ResizeAll(job, raw.files, io, calls);
     }
-    assert ReferenceDone(raw, modifier, count, calls, fs, cursor, io.fs(), io.statusCursor(), report) by {
+    assert ReferenceDone(raw, modifier, count, calls, input, streams, fs, cursor, io.fs(), io.statusCursor(), report)
+    by {
       reveal ReferenceDone();
     }
   }
 
   method Prepare(raw: TruncateCmdRaw, io: BenchIO.IO) returns (report: Report)
-    modifies io.fsRegion, io.statusObservationsRegion
+    modifies io.fsRegion, io.statusObservationsRegion, io.stdinRegion
     ensures PreparedSpec(raw, io, report)
   {
     hide *;
@@ -364,7 +390,7 @@ module TruncateCore {
   }
 
   method RunCore(raw: TruncateCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
-    modifies io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    modifies io.fsRegion, io.statusObservationsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
     var prepared := Prepare(raw, io);

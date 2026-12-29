@@ -395,9 +395,30 @@ Written by Padraig Brady.
            if forall i | 0 <= i < |diagnostics| :: diagnostics[i] == [] then 0 else 1)
   }
 
-  // RFILE is read before the first FILE. Without --size its size is the new size of every file.
+  // The memory devices of Linux: null (1:3), zero (1:5), full (1:7), random (1:8) and urandom (1:9). GNU opens
+  // one and seeks to its end, which gives 0 under whatever name it is opened.
+  predicate IsMemoryDevice(status: FileStatus)
+  {
+    status.kind.CharacterDeviceKind? && status.deviceNumber in {259, 261, 263, 264, 265}
+  }
+
+  // Every FILE gets the size of RFILE, or with --size a size relative to it.
+  ghost predicate SizedByReference(
+    raw: TruncateCmdRaw, modifier: Modifier, count: int, size: nat, calls: Calls,
+    before: FileSystem, cursor: nat, after: FileSystem, next: nat, report: Report)
+  {
+    var job :=
+      if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, size, OwnSize)
+      else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(size));
+    exists diagnostics: seq<Bytes> ::
+      FilesDone(job, raw.files, calls, before, cursor, after, next, diagnostics) &&
+      report == FilesReport(diagnostics)
+  }
+
+  // RFILE is read before the first FILE. A regular file has the size of its status. A memory device is opened.
   ghost predicate ReferenceDone(
     raw: TruncateCmdRaw, modifier: Modifier, count: int, calls: Calls,
+    input: InputState, streams: (TrustedStreamRequest) -> TrustedStreamResult,
     before: FileSystem, cursor: nat, after: FileSystem, next: nat, report: Report)
     requires raw.reference.Some?
   {
@@ -409,21 +430,23 @@ Written by Padraig Brady.
       if !found then
         after == before && next == read &&
         report == Rejected(CannotText("stat", quoted, C.CLocaleErrnoTextResult(err)), 1)
-      else if !status.kind.RegularKind? then
+      else if status.kind.RegularKind? then
+        SizedByReference(raw, modifier, count, status.storage.size, calls, before, read, after, next, report)
+      else if IsMemoryDevice(status) then
+        var probe := C.ObservedOpenReadFileResultFields(before, input, streams, path);
+        if C.ReadResultStage(probe).OpenFailed? then
+          after == before && next == read &&
+          report ==
+          Rejected(CannotText("get the size of", quoted, C.CLocaleErrnoTextResult(C.ResultErrno(probe))), 1)
+        else SizedByReference(raw, modifier, count, 0, calls, before, read, after, next, report)
+      else
         after == before && next == read &&
         report == Rejected(UnsupportedReferenceText(quoted), 1)
-      else
-        var job :=
-          if raw.sizes == [] then Job(raw.noCreate, raw.blocks, Absolute, status.storage.size, OwnSize)
-          else Job(raw.noCreate, raw.blocks, modifier, count, ReferenceSize(status.storage.size));
-        exists diagnostics: seq<Bytes> ::
-          FilesDone(job, raw.files, calls, before, read, after, next, diagnostics) &&
-          report == FilesReport(diagnostics)
   }
 
   // A refused size decides first, then --help or --version, then the checks of the whole command line.
   twostate predicate PreparedSpec(raw: TruncateCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.fsRegion, io.statusObservationsRegion
+    reads io.fsRegion, io.statusObservationsRegion, io.stdinRegion
   {
     var sizes := Sizes(raw.sizes);
     var modifier := ModifierAfter(sizes);
@@ -432,6 +455,8 @@ Written by Padraig Brady.
     var calls := Calls(old(io.trustedFilesystem()), io.statusObservations(), old(io.trustedNativeFailures()),
                        old(io.now()));
     var untouched := io.fs() == old(io.fs()) && io.statusCursor() == old(io.statusCursor());
+    // Opening RFILE leaves standard input alone.
+    io.stdin().bytes == old(io.stdin()).bytes &&
     if Refuses(sizes) then
       untouched &&
       exists i: nat ::
@@ -442,8 +467,8 @@ Written by Padraig Brady.
       untouched && report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
     else if Incomplete(raw, modifier) != [] then untouched && report == Rejected(Incomplete(raw, modifier), 1)
     else if raw.reference.Some? then
-      ReferenceDone(raw, modifier, count, calls, old(io.fs()), old(io.statusCursor()), io.fs(), io.statusCursor(),
-                    report)
+      ReferenceDone(raw, modifier, count, calls, old(io.stdin()), old(io.trustedStreams()), old(io.fs()),
+                    old(io.statusCursor()), io.fs(), io.statusCursor(), report)
     else
       var job := Job(raw.noCreate, raw.blocks, modifier, count, OwnSize);
       exists diagnostics: seq<Bytes> ::
@@ -453,7 +478,7 @@ Written by Padraig Brady.
   }
 
   twostate predicate Spec(raw: TruncateCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.fsRegion, io.statusObservationsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
