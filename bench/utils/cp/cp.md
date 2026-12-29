@@ -489,5 +489,8 @@ Differences in what cp does:
   from the current directory instead of the target, so it refuses only some spellings of one destination. For
   others it copies over the earlier copy, reports the link of `-l` that fails, or ends the run where it cannot
   look a name up.
+- Where a directory is met a second time, GNU looks up the parent of its earlier copy to compare the names, and
+  ends the run if it cannot search on the way there, as with parents that `--parents` made under a umask that
+  takes away the owner's permissions. cp takes such a parent to be another directory and goes on.
 - With a closed standard output, GNU's handle of the target directory takes its place, so GNU gives no reason
   for the write error where a diagnostic follows output, while cp gives "Bad file descriptor".
