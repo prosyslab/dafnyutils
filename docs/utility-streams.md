@@ -46,12 +46,14 @@ add up to the whole input (`DataAround`).
 
 ### Implementation
 
-[`Run`](../bench/utils/comm/Impl/CommCore.dfy) reads FILE1, splits it into lines, and reads FILE2 only
-if FILE1 gave a line or no error. [`Walk`](../bench/utils/comm/Impl/CommCore.dfy) merges the two lists:
-each step takes the lower of the two next lines, or both, writes the row, and compares the lines that GNU
-compares at this step, which gives the places of the two warnings.
+[`Run`](../bench/utils/comm/Impl/CommCore.dfy) reads FILE1, splits it into lines, and reads FILE2
+unless the read of FILE1 failed before it gave a line.
+[`Walk`](../bench/utils/comm/Impl/CommCore.dfy) merges the two lists: each step takes the lower of the two
+next lines, or both, writes the row, and compares the lines that GNU compares at this step, which gives the
+places of the two warnings.
 [`Merge`](../bench/utils/comm/Impl/CommCore.dfy) joins the rows between these places into single writes,
-so a long input gives a report of a few parts.
+so a long input gives a report of a few parts. A failed read ends the run with the diagnostic of the file. A
+failed close keeps all rows, as GNU closes the files after the merge, and drops the total line.
 
 ### Proof idea
 
@@ -60,8 +62,9 @@ row, and that each choice takes the lines that are next after the rows before it
 ([`Takes`](../bench/utils/comm/Spec/CommSpec.dfy)). [`Warning1At`](../bench/utils/comm/Spec/CommSpec.dfy)
 names the first row after which the check of a file fails.
 [`Compared`](../bench/utils/comm/Spec/CommSpec.dfy) builds the report from the rows, these two places and
-the reads. `Walk` keeps these three predicates for the rows so far; `AddRow`, `AddWarning1` and
-`AddWarning2` extend them by one row.
+the reads, and tells a failed read ([`ReadingFails`](../bench/utils/comm/Spec/CommSpec.dfy)) from a failed
+close ([`ClosingFails`](../bench/utils/comm/Spec/CommSpec.dfy)). `Walk` keeps these three predicates for the
+rows so far; `AddRow`, `AddWarning1` and `AddWarning2` extend them by one row.
 
 ## csplit
 

@@ -1,11 +1,16 @@
 """Check comm sorted-file parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.environment import EVAL_BENCH_EXECUTION_KIND_ENV
+from tools.execution import CandidateExecutionKind
 from tools.test_support import (
     StdoutFailure,
     assert_failing_stdout_matches_reference,
@@ -16,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -390,6 +396,59 @@ def test_command_line_matches_coreutils(tmp_path: Path, args: list[str]) -> None
     # upstream: coreutils/tests/misc/comm.pl
     write_comm_inputs(tmp_path)
     assert_exact_parity(args, tmp_path)
+
+
+def run_with_failing_close(
+    command: list[str], cwd: Path, failing: list[str]
+) -> tuple[bytes, bytes, int]:
+    """Run `command` under strace, which makes each close of a file in `failing` fail with EIO."""
+    trace = "strace -qq -f -o /dev/null -e trace=close -e inject=close:error=EIO".split()
+    for name in failing:
+        trace += ["-P", str((cwd / name).resolve())]
+    completed = subprocess.run(
+        [*trace, *command], cwd=cwd, env=parity_env(), capture_output=True, check=False, timeout=60
+    )
+    return completed.stdout, completed.stderr, completed.returncode
+
+
+def can_trace() -> bool:
+    """Tell whether strace is installed and may trace a process."""
+    if shutil.which("strace") is None:
+        return False
+    probe = ["strace", "-qq", "-o", "/dev/null", "true"]
+    return subprocess.run(probe, capture_output=True, check=False).returncode == 0
+
+
+# A file whose close fails was read to its end. GNU merges all of it, then names the first such
+# file and prints neither the total line nor the message about unsorted input.
+@pytest.mark.parametrize(
+    ("args", "failing", "first"),
+    [
+        (["a", "b"], ["a"], b"a\nc"),
+        (["b", "a"], ["a"], b"a\nc"),
+        (["--total", "a", "b"], ["a"], b"a\nc"),
+        (["--total", "a", "b"], ["b"], b"a\nc"),
+        (["a", "b"], ["a", "b"], b"a\nc"),
+        (["a", "b"], ["a"], b""),
+        (["--total", "a", "b"], ["a"], b"c\na\n"),
+    ],
+)
+def test_failed_close_matches_coreutils(
+    tmp_path: Path, args: list[str], failing: list[str], first: bytes
+) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    if not can_trace():
+        pytest.skip("making close fail needs strace and the right to trace")
+    (tmp_path / "a").write_bytes(first)
+    (tmp_path / "b").write_bytes(b"b\nd\ne\n")
+    candidate = [str(BENCH_COMM_DLL.resolve()), *args]
+    kind = os.environ.get(EVAL_BENCH_EXECUTION_KIND_ENV, CandidateExecutionKind.DOTNET.value)
+    if CandidateExecutionKind(kind) == CandidateExecutionKind.DOTNET:
+        candidate = ["dotnet", *candidate]
+    gnu = ["bash", "-c", 'exec -a comm "$0" "$@"', str(COREUTILS_COMM), *args]
+    reference = run_with_failing_close(gnu, tmp_path, failing)
+    bench = run_with_failing_close(candidate, tmp_path, failing)
+    assert_result_matches_reference(reference, bench, ignore_stderr_when_exit_nonzero=False)
 
 
 # What the benchmark leaves out is named as not supported, never as invalid.

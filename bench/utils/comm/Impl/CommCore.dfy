@@ -271,7 +271,8 @@ module CommCore {
     ensures Compared(raw, left, right, result1, result2, report)
   {
     hide Merged, Warning1At, Warning2At, TotalText;
-    var rows, at1, at2, total, used1, used2, columns := Walk(raw, left, right, result1.Err?, result2.Err?);
+    var rows, at1, at2, total, used1, used2, columns :=
+      Walk(raw, left, right, ReadingFails(result1), ReadingFails(result2));
     assert at1 <= |rows| && at2 <= |rows| by {
       reveal Merged, Warning1At, Warning2At;
     }
@@ -279,25 +280,26 @@ module CommCore {
     var warning2 := if at2 == 0 then [] else "comm: file 2 is not in sorted order\n";
     var early, late := if at1 <= at2 then at1 else at2, if at1 <= at2 then at2 else at1;
     var texts := [Concat(rows[..early]), Concat(rows[early..late]), Concat(rows[late..])];
-    var broken1 := result1.Err? && used1 == |left|;
-    var broken2 := result2.Err? && used2 == |right|;
+    var broken1 := ReadingFails(result1) && used1 == |left|;
+    var broken2 := ReadingFails(result2) && used2 == |right|;
+    var failed := broken1 || broken2 || ClosingFails(result1) || ClosingFails(result2);
     var last: Bytes;
-    if broken1 {
+    if broken1 || (!broken2 && ClosingFails(result1)) {
       var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result1.e));
       assert reason == ErrorReason(result1.e);
-      last := ReadErrorText(raw.operands[0], reason);
-    } else if broken2 {
+      last := FileErrorText(raw.operands[0], reason);
+    } else if failed {
       var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result2.e));
       assert reason == ErrorReason(result2.e);
-      last := ReadErrorText(raw.operands[1], reason);
+      last := FileErrorText(raw.operands[1], reason);
     } else {
       last := if at1 == 0 && at2 == 0 then [] else "comm: input is not in sorted order\n";
     }
-    var written := if broken1 || broken2 then texts else WithTotal(texts, total);
+    var written := if failed then texts else WithTotal(texts, total);
     report := Report([Out(written[0]), Diag(if at1 <= at2 then warning1 else warning2),
                       Out(written[1]), Diag(if at1 <= at2 then warning2 else warning1),
                       Out(written[2]), Diag(last)],
-                     if broken1 || broken2 || at1 > 0 || at2 > 0 then 1 else 0);
+                     if failed || at1 > 0 || at2 > 0 then 1 else 0);
   }
 
   method Read(input: Input, io: BenchIO.IO) returns (result: IOResult<Bytes>)
@@ -315,24 +317,24 @@ module CommCore {
     modifies io.stdinRegion
     ensures RunSpec(raw, io, report)
   {
-    hide Compared, ReadErrorText, LinesRead;
+    hide Compared, FileErrorText, LinesRead;
     var inputs := InputsOf(raw.operands);
     var end := LineEnd(raw);
     ghost var fs, streams, before := io.fs(), io.trustedStreams(), io.stdin();
     var result1 := Read(inputs[0], io);
     ghost var between := io.stdin();
     assert InputRead(inputs[0], fs, streams, before, between, result1);
-    var left := SplitLines(C.ReadResultData(result1), end, result1.Err?);
+    var left := SplitLines(C.ReadResultData(result1), end, ReadingFails(result1));
     ghost var after := between;
-    if result1.Err? && left == [] {
+    if ReadingFails(result1) && left == [] {
       var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result1.e));
       assert reason == ErrorReason(result1.e);
-      report := Rejected(ReadErrorText(raw.operands[0], reason), 1);
+      report := Rejected(FileErrorText(raw.operands[0], reason), 1);
     } else {
       var result2 := Read(inputs[1], io);
       after := io.stdin();
       assert InputRead(inputs[1], fs, streams, between, after, result2);
-      var right := SplitLines(C.ReadResultData(result2), end, result2.Err?);
+      var right := SplitLines(C.ReadResultData(result2), end, ReadingFails(result2));
       report := Merge(raw, left, right, result1, result2, io);
       assert io.stdin() == after;
     }

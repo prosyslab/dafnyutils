@@ -91,7 +91,8 @@ module CommSpec {
     CliText.TryHelpText("comm")
   }
 
-  function ReadErrorText(operand: string, reason: string): Bytes
+  // The diagnostic for a file that cannot be opened, read or closed.
+  function FileErrorText(operand: string, reason: string): Bytes
   {
     "comm: " + StringEscaping.SpecQuoteFBytes(Utf8.Encode(operand)) + ": " + Utf8.Encode(reason) + "\n"
   }
@@ -120,6 +121,18 @@ module CommSpec {
   function Terminated(lines: seq<Bytes>, end: RawByte): Bytes
   {
     Concat<RawByte>(seq(|lines|, i requires 0 <= i < |lines| => lines[i] + [end]))
+  }
+
+  // A file was not opened or a read failed, so the data ends where the failure was.
+  predicate ReadingFails(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) != CloseFailed
+  }
+
+  // All data was read and the close failed. GNU closes both files after the merge, FILE1 first.
+  predicate ClosingFails(result: IOResult<Bytes>)
+  {
+    result.Err? && C.ReadResultStage(result) == CloseFailed
   }
 
   // The lines of the data that was read. `end` ends a line, and text after the last one is a line too, unless the
@@ -243,14 +256,17 @@ module CommSpec {
   // texts that has output, or to the first one if none has.
   function WithTotal(texts: seq<Bytes>, total: Bytes): seq<Bytes>
     requires |texts| == 3
+    ensures |WithTotal(texts, total)| == 3
   {
     if texts[2] != [] then [texts[0], texts[1], texts[2] + total]
     else if texts[1] != [] then [texts[0], texts[1] + total, texts[2]]
     else [texts[0] + total, texts[1], texts[2]]
   }
 
-  // The report of the merge of `left` and `right`: the rows, the two warnings in their places, the total line,
-  // and last the error of the file whose read failed, or the message about unsorted input.
+  // The report of the merge of `left` and `right`: the rows, the two warnings in their places, and then the end of
+  // the run. A failed read ends it with the diagnostic of that file. A failed close gives no total line and ends it
+  // with the diagnostic of the first file that cannot be closed. Else the total line and the message about unsorted
+  // input follow.
   ghost predicate Compared(
     raw: CommCmdRaw, left: seq<Bytes>, right: seq<Bytes>, result1: IOResult<Bytes>, result2: IOResult<Bytes>,
     report: Report
@@ -258,40 +274,43 @@ module CommSpec {
     requires |raw.operands| == 2
   {
     exists columns: seq<Column>, rows: seq<Bytes>, at1: nat, at2: nat ::
-      Merged(raw, left, right, result1.Err?, result2.Err?, columns, rows) &&
-      Warning1At(left, columns, at1) && Warning2At(left, right, result1.Err?, columns, at2) &&
+      Merged(raw, left, right, ReadingFails(result1), ReadingFails(result2), columns, rows) &&
+      Warning1At(left, columns, at1) && Warning2At(left, right, ReadingFails(result1), columns, at2) &&
       var warning1 := if at1 == 0 then [] else "comm: file 1 is not in sorted order\n";
       var warning2 := if at2 == 0 then [] else "comm: file 2 is not in sorted order\n";
       var early, late := if at1 <= at2 then at1 else at2, if at1 <= at2 then at2 else at1;
-      var broken1 := result1.Err? && Used1(columns) == |left|;
-      var broken2 := result2.Err? && Used2(columns) == |right|;
+      var broken1 := ReadingFails(result1) && Used1(columns) == |left|;
+      var broken2 := ReadingFails(result2) && Used2(columns) == |right|;
       var texts := [Concat(rows[..early]), Concat(rows[early..late]), Concat(rows[late..])];
-      var written := if broken1 || broken2 then texts else WithTotal(texts, TotalText(raw, columns));
+      var failed := broken1 || broken2 || ClosingFails(result1) || ClosingFails(result2);
+      var written := if failed then texts else WithTotal(texts, TotalText(raw, columns));
       var last :=
-        if broken1 then ReadErrorText(raw.operands[0], ErrorReason(result1.e))
-        else if broken2 then ReadErrorText(raw.operands[1], ErrorReason(result2.e))
+        if broken1 then FileErrorText(raw.operands[0], ErrorReason(result1.e))
+        else if broken2 then FileErrorText(raw.operands[1], ErrorReason(result2.e))
+        else if ClosingFails(result1) then FileErrorText(raw.operands[0], ErrorReason(result1.e))
+        else if ClosingFails(result2) then FileErrorText(raw.operands[1], ErrorReason(result2.e))
         else if at1 == 0 && at2 == 0 then []
         else "comm: input is not in sorted order\n";
       report == Report([Out(written[0]), Diag(if at1 <= at2 then warning1 else warning2),
                         Out(written[1]), Diag(if at1 <= at2 then warning2 else warning1),
                         Out(written[2]), Diag(last)],
-                       if broken1 || broken2 || at1 > 0 || at2 > 0 then 1 else 0)
+                       if failed || at1 > 0 || at2 > 0 then 1 else 0)
   }
 
   // What follows when FILE1 has given `result1` with the lines `left` and has left standard input as `between`.
-  // If it gave no line and an error, FILE2 is not opened. `after` is what is left of standard input.
+  // If it gave no line and could not be read, FILE2 is not opened. `after` is what is left of standard input.
   ghost predicate SecondRead(
     raw: CommCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult,
     between: InputState, result1: IOResult<Bytes>, left: seq<Bytes>, after: InputState, report: Report
   )
     requires |raw.operands| == 2
   {
-    if result1.Err? && left == [] then
-      after == between && report == Rejected(ReadErrorText(raw.operands[0], ErrorReason(result1.e)), 1)
+    if ReadingFails(result1) && left == [] then
+      after == between && report == Rejected(FileErrorText(raw.operands[0], ErrorReason(result1.e)), 1)
     else
       exists result2: IOResult<Bytes>, right: seq<Bytes> ::
         InputRead(InputsOf(raw.operands)[1], fs, streams, between, after, result2) &&
-        LinesRead(C.ReadResultData(result2), LineEnd(raw), result2.Err?, right) &&
+        LinesRead(C.ReadResultData(result2), LineEnd(raw), ReadingFails(result2), right) &&
         Compared(raw, left, right, result1, result2, report)
   }
 
@@ -302,7 +321,7 @@ module CommSpec {
   {
     exists result1: IOResult<Bytes>, between: InputState, left: seq<Bytes>, after: InputState ::
       InputRead(InputsOf(raw.operands)[0], old(io.fs()), old(io.trustedStreams()), old(io.stdin()), between, result1) &&
-      LinesRead(C.ReadResultData(result1), LineEnd(raw), result1.Err?, left) &&
+      LinesRead(C.ReadResultData(result1), LineEnd(raw), ReadingFails(result1), left) &&
       SecondRead(raw, old(io.fs()), old(io.trustedStreams()), between, result1, left, after, report) &&
       io.stdin().bytes == after.bytes
   }
