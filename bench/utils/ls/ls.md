@@ -77,7 +77,8 @@ Not implemented. Each of the following ends with a message that names it and the
 - Birth times (`--time=birth` or `creation`), where they are printed or sort the listing.
 - A human-readable SIZE (`human-readable` or `si`), where sizes are printed.
 - The device numbers of a character or block special file in a `-n` listing. The other names are
-  listed; the line of such a file is replaced by the message.
+  listed; the line of such a file is replaced by the message, and the size column of the other lines is
+  not widened for the device numbers as GNU widens it.
 
 Also different from GNU:
 
