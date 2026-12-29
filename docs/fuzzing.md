@@ -538,12 +538,20 @@ custom numeric formats (`seq -f`, `--format`), replacing a destination
 (`ln -f`), follow mode (`tail -f`), pipe/output-error policies (`tee -p`,
 `--output-error`), complement/truncation (`tr -c`, `-C`, `-t`, `--complement`,
 `--truncate-set1`), NUL records (`uniq -z`) and file-list input
-(`wc --files0-from`) are outside these scopes. Supported options and malformed
-uses of them remain eligible. Metrics record `generated_option_scope`,
-`excluded_options` and the effective option pool; excluded options also appear
-in the campaign log. Without `-p` or `--portability`, `pathchk` gets only names
-within the portable length limits, since a longer missing name needs limits of
-the file system that the model lacks.
+(`wc --files0-from`) are outside these scopes. So are output naming
+(`csplit -f`, `-b`, `-n`), totals and depth limits (`du -c`, `-d`), long and
+column formats (`ls -l`, `-C`) and interactive or exchanging moves (`mv -i`,
+`--exchange`). Supported options and malformed uses of them remain eligible.
+Metrics record `generated_option_scope`, `excluded_options` and the effective
+option pool; excluded options also appear in the campaign log.
+
+Some limits concern operands, and the generators keep to them. `csplit` gets
+line numbers as patterns, not regular expressions or repeat counts. `dd` copies
+standard input with `status=none` and no `if=` or `of=`. `du` gets files that
+are not directories, with `-b` or with `-A` and a block size of 1. Without `-p`
+or `--portability`, `pathchk` gets only names within the portable length limits,
+since a longer missing name needs limits of the file system that the model
+lacks.
 
 `stat` run cases retain an explicit `-c`/`--format` option during generation,
 corpus mutation and shrinking. Help/version requests and missing format-value

@@ -102,6 +102,7 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
         path_operand_policy: PathOperandPolicy::First,
         stdin_policy: StdinPolicy::Csplit,
         option_value_flags: &["-f", "--prefix", "-b", "--suffix-format", "-n", "--digits"],
+        generated_options: Some(&["--help", "--version"]),
         ..capability!("csplit", csplit)
     },
     UtilityCapability {
@@ -209,6 +210,18 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     capability!("dirname", dirname),
     UtilityCapability {
         option_value_flags: &["-B", "--block-size"],
+        generated_options: Some(&[
+            "-A",
+            "--apparent-size",
+            "-B",
+            "--block-size",
+            "-b",
+            "--bytes",
+            "-s",
+            "--summarize",
+            "--help",
+            "--version",
+        ]),
         requires_root_cwd: true,
         ..capability!("du", du)
     },
@@ -281,6 +294,7 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
             "--dereference",
             "-R",
             "--recursive",
+            "-1",
             "--help",
             "--version",
         ]),
@@ -298,6 +312,29 @@ pub(crate) static UTILITY_CAPABILITIES: &[UtilityCapability] = &[
     },
     UtilityCapability {
         option_value_flags: &["-t", "--target-directory", "-S", "--suffix"],
+        generated_options: Some(&[
+            "-b",
+            "--backup",
+            "--debug",
+            "-f",
+            "--force",
+            "-n",
+            "--no-clobber",
+            "--no-copy",
+            "-S",
+            "--suffix",
+            "--strip-trailing-slashes",
+            "-t",
+            "--target-directory",
+            "-T",
+            "--no-target-directory",
+            "-u",
+            "--update",
+            "-v",
+            "--verbose",
+            "--help",
+            "--version",
+        ]),
         ..capability!("mv", mv)
     },
     UtilityCapability {
