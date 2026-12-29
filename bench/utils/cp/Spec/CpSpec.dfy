@@ -881,7 +881,7 @@ module CpSpec {
     hide *;
     if NeedsNode(raw, source) then
       ready == Stopped(fs, memory, [Diag(SpecialText(job.src))], false)
-    else if settings.backup != NoBackups && LastPart(job.src) != "." && LastPart(job.src) != ".." &&
+    else if settings.backup != NoBackups && BaseName(job.src) != "." && BaseName(job.src) != ".." &&
             !IsDirectory(target) then
       exists holds: bool ::
         SourceIsBackup(context, settings, job, fs, source, holds) &&

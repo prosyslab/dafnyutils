@@ -588,7 +588,7 @@ module CpCore {
     if S.NeedsNode(raw, source) {
       return Halt(memory, [Diag(S.SpecialText(job.src))], false);
     }
-    if settings.backup != S.NoBackups && S.LastPart(job.src) != "." && S.LastPart(job.src) != ".." &&
+    if settings.backup != S.NoBackups && S.BaseName(job.src) != "." && S.BaseName(job.src) != ".." &&
        !S.IsDirectory(target) {
       var holds := SourceIsBackup(settings, job, source, io, context);
       if holds {

@@ -729,7 +729,7 @@ def test_recursive_self_copy_stops_later_alias(
 
 
 # Skip actual backups for dot sources while retaining exact replacement and self-copy effects.
-@pytest.mark.parametrize("source", [".", "inside/.."])
+@pytest.mark.parametrize("source", [".", "inside/..", "./", "inside/../"])
 @pytest.mark.parametrize("options", [[], ["-v"], ["--attributes-only"]])
 def test_recursive_dot_backup_destination(
     executables: tuple[Path, Path], tmp_path: Path, source: str, options: list[str]
@@ -746,6 +746,15 @@ def test_recursive_dot_backup_destination(
     actual = run_bench_utility(candidate, args, candidate_tree)
     assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
     assert snapshot(candidate_tree) == snapshot(reference_tree)
+
+
+# A source whose last name is a dot with slashes after it gets no backup of the file in its way either.
+@pytest.mark.parametrize("source", ["n/./", "m/k/../"])
+def test_dot_source_replaces_file_without_backup(
+    executables: tuple[Path, Path], tmp_path: Path, source: str
+) -> None:
+    # upstream: src/copy.c dot_or_dotdot (last_component (src_name)).
+    assert_tree_parity(executables, ["-rbT", source, "old"], tmp_path, parents_operands)
 
 
 # Detect self-copy after backing up an ordinary directory source's existing file target.
