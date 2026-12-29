@@ -53,7 +53,9 @@ Not implemented:
 
 - A tab stop that is too large and that a misplaced `/` or `+` splits into two runs of digits: GNU reads the word
   again and repeats its messages, without end for some lists; expand gives each message once.
-- Tab stops so far apart that one tab fills the memory: GNU writes the spaces as it goes.
+- Tab stops so far apart that one tab fills the memory: GNU writes the spaces as it goes, and for a
+  stop above 9223372036854775807 it ends with `input line is too long` instead. expand builds the
+  spaces first, so both runs end with a runtime message of Dafny.
 - A number of thousands of digits in a tab list together with an error in another option: expand reports the option
   only after seconds or minutes.
 - Multibyte characters and their display widths: the C locale counts bytes.
