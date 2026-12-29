@@ -427,6 +427,8 @@ module CpCore {
     var name := if simple then path + suffix else PathNames.NumberedBackupPath(path, highest + 1);
     if !openable && err == Errno.ENOMEM {
       choice := S.OutOfMemory;
+    } else if err == Errno.EILSEQ {
+      choice := S.PartlyListed;
     } else if (highest == 0 || S.AllNines(highest)) && |Utf8.Encode(S.BaseName(name))| > 254 {
       choice := S.Shortened;
     } else {
@@ -550,6 +552,10 @@ module CpCore {
     var choice := BackupName(settings.backup, settings.suffix, job.dst, io, context);
     if choice.OutOfMemory? {
       var part := Failure("cp: cannot backup", job.dst, Errno.ENOMEM, io);
+      return Halt(memory, [part], false);
+    }
+    if choice.PartlyListed? {
+      var part := Failure("cp: cannot backup", job.dst, Errno.EILSEQ, io);
       return Halt(memory, [part], false);
     }
     if choice.Shortened? {
@@ -2110,6 +2116,10 @@ module CpCore {
     assert S.Redirected(context, settings, raw, source, dest, newDst, before, kind, choice);
     if choice.OutOfMemory? {
       return Rejected("cp: memory exhausted\n", 1);
+    }
+    if choice.PartlyListed? {
+      var part := Failure("cp: cannot backup", dest, Errno.EILSEQ, io);
+      return Rejected(part.text, 1);
     }
     if choice.Shortened? {
       return Rejected(S.ShortenedName(), 1);

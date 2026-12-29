@@ -378,6 +378,33 @@ def test_backup_in_unlisted_directory(
     assert snapshot(candidate_tree) == snapshot(reference_tree)
 
 
+# A name that is not UTF-8 ends the listing of the model, so cp cannot know the number of the next
+# backup and moves nothing; GNU reads every name and takes it.
+@pytest.mark.parametrize(
+    "args", [["-b", "src", "d/x"], ["--backup=numbered", "src", "d/x"], ["-bf", "d/x", "d/x"]]
+)
+def test_backup_beside_undecodable_name(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: gnulib/lib/backupfile.c numbered_backup.
+    reference_tree, candidate_tree = tmp_path / "reference", tmp_path / "candidate"
+    for tree in (reference_tree, candidate_tree):
+        make_fixture(tree)
+        (tree / "d").mkdir()
+        for name, content in [("x", b"current"), ("x~", b"older"), ("x.~5~", b"five")]:
+            (tree / "d" / name).write_bytes(content)
+        (tree / "d" / os.fsdecode(b"caf\xe9")).write_bytes(b"")
+    before = snapshot(candidate_tree)
+    reference, candidate = executables
+    assert run_coreutils_utility(reference, UTILITY, args, reference_tree) == (b"", b"", 0)
+    assert (reference_tree / "d/x.~6~").read_bytes() == b"current"
+    assert (reference_tree / "d/x~").read_bytes() == b"older"
+    actual = run_bench_utility(candidate, args, candidate_tree)
+    message = b"cp: cannot backup 'd/x': Invalid or incomplete multibyte or wide character\n"
+    assert actual == (b"", message, 1)
+    assert snapshot(candidate_tree) == before
+
+
 # The first numbered name is taken. GNU asks for another one without end, so only the Dafny build
 # runs.
 def test_taken_backup_name(executables: tuple[Path, Path], tmp_path: Path) -> None:

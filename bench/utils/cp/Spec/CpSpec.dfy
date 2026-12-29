@@ -753,7 +753,8 @@ module CpSpec {
 
   // The name for a backup. `exclusive` says that GNU moves a file there only if nothing has that name, as it does with
   // a numbered name. GNU has no name without memory for the listing, and cuts a name short that may be too long.
-  datatype BackupChoice = Chosen(name: Path, exclusive: bool) | OutOfMemory | Shortened
+  // cp has none either where a name that is not valid UTF-8 ends the listing: the numbers behind it stay unknown.
+  datatype BackupChoice = Chosen(name: Path, exclusive: bool) | OutOfMemory | PartlyListed | Shortened
 
   // All digits of `n` are 9, so that the next number has one more digit.
   predicate AllNines(n: nat)
@@ -761,7 +762,8 @@ module CpSpec {
     n % 10 == 9 && (n < 10 || AllNines(n / 10))
   }
 
-  // The name that the backup of `path` gets. Where the directory cannot be listed, the numbers that were read count.
+  // The name that the backup of `path` gets. Where the directory cannot be listed for a reason of the file system, the
+  // numbers that were read count.
   // GNU compares the length of the new name with the limit of the file system, 255 bytes on Linux, only where it
   // found no numbered name of the same length; it then keeps at most 254 bytes. A simple backup of its own is not
   // compared.
@@ -778,6 +780,7 @@ module CpSpec {
         var name := if simple then path + suffix else PathNames.NumberedBackupPath(path, highest + 1);
         choice ==
         if !openable && err == Errno.ENOMEM then OutOfMemory
+        else if err == Errno.EILSEQ then PartlyListed
         else if (highest == 0 || AllNines(highest)) && |Utf8.Encode(BaseName(name))| > 254 then Shortened
         else Chosen(name, !simple)
   }
@@ -858,6 +861,8 @@ module CpSpec {
       BackupName(context, settings.backup, settings.suffix, fs, job.dst, choice) &&
       if choice.OutOfMemory? then
         ready == Stopped(fs, memory, [Diag(Failure("cp: cannot backup", job.dst, Errno.ENOMEM))], false)
+      else if choice.PartlyListed? then
+        ready == Stopped(fs, memory, [Diag(Failure("cp: cannot backup", job.dst, Errno.EILSEQ))], false)
       else if choice.Shortened? then ready == Stopped(fs, memory, [Diag(ShortenedName())], false)
       else if !choice.exclusive then Moved(context, job, fs, memory, choice.name, ready)
       else
@@ -2094,6 +2099,8 @@ module CpSpec {
       exists kind: BackupKind, choice: BackupChoice ::
         Redirected(context, settings, raw, source, dest, newDst, fs, kind, choice) &&
         if choice.OutOfMemory? then after == fs && report == Rejected("cp: memory exhausted\n", 1)
+        else if choice.PartlyListed? then
+          after == fs && report == Rejected(Failure("cp: cannot backup", dest, Errno.EILSEQ), 1)
         else if choice.Shortened? then after == fs && report == Rejected(ShortenedName(), 1)
         else
           exists visit: Visit ::

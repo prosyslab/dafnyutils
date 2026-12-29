@@ -468,6 +468,11 @@ Operations that cp reports as not supported, without changing the file in questi
 
 Differences in what cp does:
 
+- A directory with a name that is not valid UTF-8. The model has no string for it. `cp -r` copies none of the
+  entries of such a source directory and reports `cannot access 'S': Invalid or incomplete multibyte or wide
+  character`; GNU copies them. A numbered or `existing` backup of a file in such a directory fails with `cannot
+  backup 'D': Invalid or incomplete multibyte or wide character`, and nothing is moved or copied for that source.
+  GNU makes the backup.
 - `--preserve=ownership` (also as part of `all` and of the default list) restricts the permissions of new files
   as GNU does, but does not change owners or groups. The result is GNU's where a new file of the caller gets the
   owner and group of the source anyway. Where the copy has another owner or group, cp does not give it the set-id
