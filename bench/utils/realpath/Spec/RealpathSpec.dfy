@@ -168,8 +168,8 @@ module RealpathSpec {
                           PhysicalParentFailure(target: string, parentStatus: ParentStatus) |
                           PhysicalMemory(target: string, parentStatus: ParentStatus)
 
-  // What one of the status queries of the run answered for the parent of a link. The counts of calls only
-  // tell the queries apart: which query it was, and how many there were, is not stated.
+  // What a status query for the parent of a link answers. The model answers a query by the count of queries
+  // before it, which is not stated here.
   ghost predicate ParentQuery(fs: BW.FileSystem,
                               failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
                               parent: string, history: History, status: ParentStatus) {
@@ -445,8 +445,8 @@ module RealpathSpec {
     else PathErrorText(setup.operand, reason)
   }
 
-  // What a getcwd call of the run answered. The counts of calls only tell the calls apart: which call it was
-  // is not stated. A getcwd call changes no more than the count of directory calls.
+  // What a getcwd call answers. The model answers it by the counts of calls before it, which are not stated
+  // here. A getcwd call changes no more than the count of directory calls.
   twostate predicate CwdObservation(io: BenchIO.IO, new cwd: BW.IOResult<string>)
     reads io.directoryStateRegion, io.fsRegion
   {

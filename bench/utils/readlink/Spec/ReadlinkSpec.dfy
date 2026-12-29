@@ -103,8 +103,8 @@ module ReadlinkSpec {
     case Err(error) => Diag(if verbose then PathErrorText(path, ErrorReason(error)) else [])
   }
 
-  // What one of the reads of the run answered for `path`, from the working directory `start`. The count of
-  // calls in the context only tells the reads apart: which one it was is not stated. An empty name is not read.
+  // What a read of `path` from the working directory `start` answers. The model answers a read by the count of
+  // calls before it, which is not stated here. An empty name is not read.
   ghost predicate ReadAnswer(
     fs: FileSystem, failures: NativeFailureRequest -> int, start: CwdContext, path: string, result: IOResult<Path>)
   {

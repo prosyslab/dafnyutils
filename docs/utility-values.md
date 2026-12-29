@@ -267,13 +267,13 @@ writes the report. The canonicalize modes are reported as unsupported by the sha
 ### Proof idea
 
 [`PreparedSpec`](../bench/utils/readlink/Spec/ReadlinkSpec.dfy) states for each name a `ReadAnswer`, what
-one of the reads of the run answered for it, and one `NamePart` for that answer. The loop of `Prepare` keeps
+a read of it answers, and one `NamePart` for that answer. The loop of `Prepare` keeps
 both statements for the names done so far.
 [`ReportImpliesSpec`](../bench/utils/readlink/Proof/ReadlinkProof.dfy) closes `Spec`. The result is
 tied to the native readlink contract, not merely to an arbitrary target text. The model answers a read by
 its place in the run, so the relation leaves that place open: it counts no reads, and a program that reads a
-name again may report either answer. It still needs a read, because no program can prove what the unknown
-answer is.
+name again may report either answer. A program cannot know an answer without reading, so it can leave a read
+out only where every answer that the model permits prints the same.
 
 ## realpath
 
@@ -297,10 +297,10 @@ status query of a parent to the path it asks about, without a trusted canonicali
 states what one name prints, and `Operands` takes the names in order. The relation follows GNU's
 traversal and its history of links, because with `-m` the place where a cycle is found decides the printed
 path. The model answers a status query and a `getcwd` call by their place in the run, so the relation leaves
-that place open: it counts no queries, and a program that asks again may use either answer. It still needs a
-call, because no program can prove what the unknown answer is. Termination uses a finite measure: every new
-cycle key keeps a record of 24 bytes in a 64-bit address space, so a full table ends with GNU's
-`memory exhausted`.
+that place open: it counts no queries, and a program that asks again may use either answer. A program cannot
+know an answer without the call, so it can leave one out only where every answer that the model permits prints
+the same. Termination uses a finite measure: every new cycle key keeps a record of 24 bytes in a 64-bit
+address space, so a full table ends with GNU's `memory exhausted`.
 `RunCore` returns the report, and [`ReportImpliesSpec`](../bench/utils/realpath/Proof/RealpathProof.dfy)
 closes `Spec`, with no new trusted primitive or host allocation assumption.
 
