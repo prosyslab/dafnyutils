@@ -794,6 +794,38 @@ def test_parents_special_mode_missing_leaf(
 
 
 # Recursive creation keeps native directory special bits and applies requested preservation.
+# The set-id and sticky bits stay where the copy has the owner and group of the source.
+@pytest.mark.parametrize("args", [["set", "out"], ["-r", "held", "out"]])
+def test_preserved_special_bits(
+    executables: tuple[Path, Path], tmp_path: Path, args: list[str]
+) -> None:
+    # upstream: src/copy.c set_owner.
+    def prepare(tree: Path) -> None:
+        (tree / "held").mkdir()
+        for name in ("set", "held/set"):
+            (tree / name).write_bytes(b"x")
+            (tree / name).chmod(0o6755)
+        (tree / "held").chmod(0o3775)
+
+    assert_tree_parity(executables, ["--preserve=mode,ownership", *args], tmp_path, prepare)
+
+
+# cp changes no owner, so a copy that has another group than its source does not get the bits. GNU gives it the
+# group of the source here, and only an owner that it cannot change makes it drop them.
+def test_special_bits_of_another_group(executables: tuple[Path, Path], tmp_path: Path) -> None:
+    groups = [group for group in os.getgroups() if group != os.getegid()]
+    if not groups:
+        pytest.skip("the caller has only one group")
+    (tmp_path / "set").write_bytes(b"x")
+    os.chown(tmp_path / "set", -1, groups[0])
+    (tmp_path / "set").chmod(0o6755)
+    actual = run_bench_utility(
+        executables[1], ["--preserve=mode,ownership", "set", "out"], tmp_path
+    )
+    assert actual == (b"", b"", 0)
+    assert stat.S_IMODE((tmp_path / "out").stat().st_mode) == 0o755
+
+
 @pytest.mark.parametrize("mode", [0o1777, 0o2777, 0o4777])
 @pytest.mark.parametrize("options", [[], ["--no-preserve=mode"], ["--preserve=mode"]])
 def test_recursive_special_modes(

@@ -940,7 +940,7 @@ module CpCore {
     settings: S.Settings, job: S.Job, source: FileStatus, made: bool, io: BenchIO.IO, ghost context: S.Observed)
     returns (outcome: Outcome)
     requires Current(context, io)
-    modifies io.fsRegion
+    modifies io.fsRegion, io.statusObservationsRegion
     ensures Current(context, io)
     ensures S.FileAttributes(context, settings, job, old(io.fs()), source, made, Stepped(outcome, io.fs()))
   {
@@ -957,7 +957,12 @@ module CpCore {
     }
     var mode := Outcome([], true);
     if settings.keepMode {
-      mode := SetMode(job.dst, source.mode, "cp: preserving permissions for", true, io, context);
+      var copy := S.Unfound(0);
+      if settings.keepOwnership {
+        copy := Stat(job.dst, true, io, context);
+      }
+      mode := SetMode(job.dst, S.CopiedMode(settings, source, copy), "cp: preserving permissions for", true, io,
+                      context);
     } else if settings.defaultMode && made {
       mode := SetMode(job.dst, S.Without(438, mask), "cp: setting permissions for", true, io, context);
     } else if made && !S.Has(mask, S.Withheld(settings, source)) {
@@ -1335,7 +1340,8 @@ module CpCore {
     hide *;
     reveal S.DirectoryMode, Stepped;
     if settings.keepMode {
-      outcome := SetMode(job.dst, source.mode, "cp: preserving permissions for", true, io, context);
+      outcome := SetMode(job.dst, S.CopiedMode(settings, source, status), "cp: preserving permissions for", true, io,
+                         context);
     } else if !made {
       outcome := Outcome([], true);
     } else if settings.defaultMode {

@@ -1129,13 +1129,24 @@ module CpSpec {
     source.mode & (if settings.keepOwnership then 63 else if IsDirectory(source) then 18 else 0)
   }
 
+  // The permissions that a copy with the status `copy` gets from its source. GNU takes the set-id and sticky bits
+  // away where it cannot give the copy the owner and group of the source. cp changes no owner, so it takes them away
+  // wherever the copy has another owner or group.
+  function CopiedMode(settings: Settings, source: FileStatus, copy: Lookup): bv32
+  {
+    if settings.keepOwnership && !(copy.Found? && copy.status.ownership == source.ownership) then source.mode & !3584
+    else source.mode
+  }
+
   // The permissions of a copied regular file. `made` says that the file is new.
   ghost predicate FileMode(
     context: Observed, settings: Settings, job: Job, fs: FileSystem, source: FileStatus, made: bool, step: Step)
   {
     hide *;
     if settings.keepMode then
-      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", true, step)
+      exists copy: Lookup ::
+        (if settings.keepOwnership then Looked(context, fs, job.dst, true, copy) else copy == Unfound(0)) &&
+        ModeSet(context, fs, job.dst, CopiedMode(settings, source, copy), "cp: preserving permissions for", true, step)
     else if settings.defaultMode && made then
       ModeSet(context, fs, job.dst, Without(438, context.umask), "cp: setting permissions for", true, step)
     else if made && !Has(context.umask, Withheld(settings, source)) then
@@ -1495,7 +1506,8 @@ module CpSpec {
   {
     hide *;
     if settings.keepMode then
-      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", true, step)
+      ModeSet(context, fs, job.dst, CopiedMode(settings, source, ready.status), "cp: preserving permissions for", true,
+              step)
     else if !ready.made then step == Step(fs, [], true)
     else
       var status := ready.status;

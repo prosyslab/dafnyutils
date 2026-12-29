@@ -468,7 +468,9 @@ Differences in what cp does:
 
 - `--preserve=ownership` (also as part of `all` and of the default list) restricts the permissions of new files
   as GNU does, but does not change owners or groups. The result is GNU's where a new file of the caller gets the
-  owner and group of the source anyway.
+  owner and group of the source anyway. Where the copy has another owner or group, cp does not give it the set-id
+  and sticky bits of the source, except on a parent directory of `--parents`. GNU drops them only if it cannot
+  change the owner.
 - A FIFO or device that is read as a file has the content that the file model gives for it, and a source that
   never ends is outside the model.
 - A destination that already is a link to the earlier copy of the source is left as it is. GNU makes a temporary
