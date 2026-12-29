@@ -58,8 +58,8 @@ The evaluator fixes whole specification/support files. A `Core` filename or a
 directory-wide writable mount does not override this classification. Keep Spec
 relations separate from implementation and proof files. A fixed decoder must
 not import a candidate helper, because that makes the helper's file immutable.
-For example, Cp's decoder uses `CpSchema.TrimForDecode` independently of the
-candidate-owned runtime path algorithm.
+For example, Cp's decoder splits an attribute list with `CpSchema.ReadAttributes`
+of its own and imports nothing of the candidate-owned runtime code.
 
 Tasks own map, filter, scan, fold, mode parsing and path/backup algorithms and
 their proofs. They may reuse pure UTF-8, quoting, diagnostic, numeric/time and

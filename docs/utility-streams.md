@@ -333,9 +333,9 @@ invariants, and `OutputErrorsNext` of
 
 [`ReadOperands`](../bench/utils/tr/Impl/TrCore.dfy) reads STRING1 and then
 STRING2 as GNU does. `Unquote` replaces the escapes of an operand and collects
-their warnings, and `ReadConstructs` expands the ranges; `IsLeftOut` recognizes
-the bracket constructs that are not modeled, and a reversed range ends the
-reading. `Filter` deletes or translates with a table of 256 bytes and then
+their warnings, and `ReadConstructs` expands the ranges; `LeftOutAt` of the
+specification recognizes the bracket constructs that are not modeled, and a
+reversed range ends the reading. `Filter` deletes or translates with a table of 256 bytes and then
 squeezes. `Prepare` checks the operand count first and reads standard input only
 when both sets are accepted.
 

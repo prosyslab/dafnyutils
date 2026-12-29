@@ -918,7 +918,8 @@ proof says nothing about a run that breaks one.
    detached directory whose parent is itself, as in a lazily unmounted file
    system, is outside the model. A bind mount may show a file at a second name
    that its link count does not include, so link counts bound the names of a
-   directory only. No mount shows or covers a symbolic link.
+   directory only. No mount shows or covers a symbolic link. Names are compared byte by byte, so a directory
+   that finds one entry under two spellings, as with ext4 case folding or vfat, is outside the model.
 9. Command-line arguments and the environment are valid UTF-8. The .NET runtime
    replaces invalid bytes before the adapter sees them.
 10. A directory stream returns each entry that keeps its name and object from the
@@ -982,15 +983,20 @@ Every trusted filesystem result satisfies `ValidFilesystemObservation`:
 
 - errno is never negative, and the call succeeds exactly when errno is 0;
 - no success that the model rules out;
-- a failure returns some native errno; effects stay within the per-operation limits;
-- successful directory creation and file writes have the expected effect.
+- a failure returns some native errno, its effects stay within the per-operation
+  limits, and a query or `Sync` changes nothing;
+- a successful creation of a file, directory, hard link or special node, a
+  successful unlink, `rmdir` or truncation and a successful timestamp change have
+  the effect that the model gives them;
+- a write or append has the effect of its outcome, including what a failure
+  leaves behind.
 
 `TrustedFilesystemEffectContractFields` links the request, the prior filesystem
 and the result, and requires this check. Keep that link and the check when you
-use these contracts. Other success
-effects come from each operation's own predicate. The check is proved
-satisfiable and never replaces a native errno. The native filesystem is still
-trusted.
+use these contracts. `CreateSymlink`, `DeletePath`, `SetFileMode` and
+`RenamePath` do not go through it: their own predicates state their effects. The
+check is proved satisfiable and never replaces a native errno. The native
+filesystem is still trusted.
 
 ### Opaque definitions
 
