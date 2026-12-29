@@ -990,7 +990,11 @@ module MvSpec {
                            old(io.trustedNativeFailures()), old(io.dirHandles()), old(io.env()));
     match raw.mode
     case ModeRun => Ran(context, raw, old(io.fs()), io.fs(), report)
-    case ModeRejected(diagnostic) => io.fs() == old(io.fs()) && report == Rejected(diagnostic, 1)
+    case ModeInvalidUpdate(value) =>
+      io.fs() == old(io.fs()) &&
+      report == Rejected(CliText.InvalidWordText("mv", "--update", value, UpdateWords()), 1)
+    case ModeSecondTarget =>
+      io.fs() == old(io.fs()) && report == Rejected("mv: multiple target directories specified\n", 1)
     case ModeHelp => io.fs() == old(io.fs()) && report == Printed(Utf8.Encode(HelpText), 0)
     case ModeVersion => io.fs() == old(io.fs()) && report == Printed(Utf8.Encode(VersionText), 0)
   }

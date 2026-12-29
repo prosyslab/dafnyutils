@@ -37,7 +37,7 @@ module Mv {
     // GNU stops at a second -t and at a wrong value of --update while it reads the options.
     method EndsEarly(raw: MvSchema.MvCmdRaw) returns (ends: bool)
     {
-      ends := raw.mode.ModeRejected?;
+      ends := raw.mode.ModeInvalidUpdate? || raw.mode.ModeSecondTarget?;
     }
 
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)

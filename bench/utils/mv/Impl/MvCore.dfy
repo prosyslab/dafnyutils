@@ -1317,8 +1317,10 @@ module MvCore {
     match raw.mode {
       case ModeRun =>
         result := Run(raw, io, context);
-      case ModeRejected(diagnostic) =>
-        result := Rejected(diagnostic, 1);
+      case ModeInvalidUpdate(value) =>
+        result := Rejected(CliText.InvalidWordText("mv", "--update", value, UpdateWords()), 1);
+      case ModeSecondTarget =>
+        result := Rejected("mv: multiple target directories specified\n", 1);
       case ModeHelp =>
         result := Printed(Utf8.Encode(HelpText), 0);
       case ModeVersion =>

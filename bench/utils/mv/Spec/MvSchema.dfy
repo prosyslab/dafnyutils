@@ -1,14 +1,12 @@
 include "../../../core/CliText.dfy"
 include "../../../core/CliTypes.dfy"
-include "../../../core/World.dfy"
 
 module MvSchema {
-  import BenchWorld
   import CliText
   import CliTypes
 
-  // ModeRejected: the command line is refused with this diagnostic and exit status 1.
-  datatype MvMode = ModeRun | ModeRejected(diagnostic: BenchWorld.Bytes) | ModeHelp | ModeVersion
+  // ModeInvalidUpdate holds a value of --update that is no word; ModeSecondTarget stands for a second -t.
+  datatype MvMode = ModeRun | ModeInvalidUpdate(value: string) | ModeSecondTarget | ModeHelp | ModeVersion
   datatype OverwriteMode = OverwriteDefault | OverwriteSkip
   datatype BackupMode = BackupOff | BackupSimple | BackupNumbered | BackupExisting
   datatype UpdateMode = UpdateAll | UpdateOlder | UpdateNone | UpdateNoneFail
@@ -95,7 +93,7 @@ module MvSchema {
         case "mv.suffix" => raw := raw.(makeBackups := true, backupSuffix := CliTypes.Some(value));
         case "mv.target_directory" =>
           if raw.targetDirectory.Some? {
-            raw := raw.(mode := ModeRejected("mv: multiple target directories specified\n"));
+            raw := raw.(mode := ModeSecondTarget);
           }
           raw := raw.(targetDirectory := CliTypes.Some(value));
         case "mv.update" =>
@@ -104,7 +102,7 @@ module MvSchema {
             match CliText.MatchWord(value, UpdateWords()) {
               case WordMatched(mode) => raw := raw.(updateMode := mode);
               case _ =>
-                raw := raw.(mode := ModeRejected(CliText.InvalidWordText("mv", "--update", value, UpdateWords())));
+                raw := raw.(mode := ModeInvalidUpdate(value));
             }
           }
         case "mv.verbose" => raw := raw.(verbose := true);

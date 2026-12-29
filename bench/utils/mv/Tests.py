@@ -148,6 +148,8 @@ def test_invalid_mode_locale_quoting_matches_coreutils(arg: str) -> None:
         ["a", "b", "-Q"],
         ["--exchange", "--bogus", "a", "b"],
         ["-i", "--update=bad", "a", "b"],
+        ["--update=bad", "a", "b"],
+        ["-t", "d", "-t", "d", "a"],
         ["-Z", "-t"],
     ],
 )
