@@ -202,13 +202,18 @@ module CsplitCore {
     }
   }
 
-  method SplitData(data: Bytes, numbers: seq<nat>) returns (pieces: seq<Bytes>, missing: Missing, closedFirst: bool)
+  // `cuts[k]` is where piece k starts.
+  method SplitData(data: Bytes, numbers: seq<nat>)
+    returns (pieces: seq<Bytes>, missing: Missing, closedFirst: bool, cuts: seq<nat>)
     requires forall k: nat {:trigger numbers[k]} | k < |numbers| :: 0 < numbers[k] && (k == 0 || numbers[k - 1] <= numbers[k])
     ensures Split(data, numbers, pieces, missing)
     ensures closedFirst == ClosedFirst(data, missing)
+    ensures |pieces| <= |cuts|
+    ensures forall k: nat {:trigger cuts[k]} | 0 < k < |pieces| ::
+              k <= |numbers| && LineOffset(data, numbers[k - 1], cuts[k])
   {
     pieces, missing, closedFirst := [], AllFound, false;
-    ghost var cuts: seq<nat> := [0];
+    cuts := [0];
     var line: nat, offset: nat, previous: nat := 1, 0, 0;
     var start: nat := 0;
     while |pieces| < |numbers|
@@ -241,6 +246,71 @@ module CsplitCore {
     }
     Proof.LastCut(data, numbers, pieces, cuts, missing);
     pieces := pieces + [data[start..]];
+  }
+
+  // Buffers of GNU
+
+  // How far GNU has read with its buffer from `start`.
+  method ReadBuffer(data: Bytes, start: nat, held: nat) returns (end: nat)
+    requires start <= |data|
+    ensures BufferRead(data, start, held, end) && start + held <= end
+    ensures |data| <= end || '\n' in data[start..end]
+  {
+    var newline := start;
+    while newline < |data| && data[newline] != '\n'
+      invariant start <= newline <= |data|
+      invariant '\n' !in data[start..newline]
+    {
+      newline := newline + 1;
+    }
+    var first := if held <= FirstRead then FirstRead + 1 else held + 1;
+    var size := first;
+    ghost var growth: nat := 0;
+    end := start + size - 1;
+    while end < |data| && end <= newline
+      invariant size == BufferSize(first, growth) && end == start + size - 1
+      invariant growth == 0 ||
+                var before := start + BufferSize(first, growth - 1) - 1; before < |data| && '\n' !in data[start..before]
+      decreases |data| - end
+    {
+      assert '\n' !in data[start..end] by {
+        assert data[start..end] <= data[start..newline];
+      }
+      size := size + size / 2;
+      growth := growth + 1;
+      end := start + size - 1;
+    }
+    if end < |data| {
+      assert data[start..end][newline - start] == '\n';
+    }
+  }
+
+  // The start of the buffer with which GNU reaches the end of the data.
+  method LastBuffer(data: Bytes) returns (start: nat, ghost end: nat)
+    ensures Buffer(data, start, end) && |data| <= end
+  {
+    start := 0;
+    var reached := ReadBuffer(data, 0, 0);
+    while reached < |data|
+      invariant start <= |data| && start <= reached && Buffer(data, start, reached)
+      invariant reached < |data| ==> '\n' in data[start..reached]
+      decreases |data| - start
+    {
+      var next := reached;
+      while data[next - 1] != '\n'
+        invariant start < next <= reached && '\n' in data[start..next]
+        invariant '\n' !in data[next..reached]
+        decreases next
+      {
+        assert data[start..next] == data[start..next - 1] + [data[next - 1]];
+        assert data[next - 1..reached] == [data[next - 1]] + data[next..reached];
+        next := next - 1;
+      }
+      var further := ReadBuffer(data, next, reached - next);
+      assert Buffer(data, next, further);
+      start, reached := next, further;
+    }
+    end := reached;
   }
 
   // Files
@@ -523,7 +593,7 @@ module CsplitCore {
                 old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput),
               old(io.fs()), old(io.stdin()), input, numbers, warnings, io.stdin(), io.fs(), report)
   {
-    hide IsInput, Taken, Usable, Split, Clash, Produced, SplitRun, ClosedFirst;
+    hide IsInput, Taken, Usable, Split, Clash, Loses, Produced, SplitRun, ClosedFirst;
     ghost var writer := Writer(io.umask(), io.now(), io.credentials(), io.trustedFilesystem());
     ghost var calls := Calls(io.statusObservations(), io.trustedNativeFailures());
     ghost var fs, before, streams := io.fs(), io.stdin(), io.trustedStreams();
@@ -566,19 +636,31 @@ module CsplitCore {
     assert Usable(input, read, text) by {
       reveal Usable;
     }
-    var pieces, missing, closedFirst := SplitData(text, numbers);
+    var pieces, missing, closedFirst, cuts := SplitData(text, numbers);
     assert 0 < |pieces| by {
       reveal Split;
     }
     var clash := FindClash(input, stdinFile, known, key, |data|, |pieces|, calls, io);
+    var lost := false;
     if clash < |pieces| {
+      assert 0 < clash by {
+        reveal Clash;
+      }
+      var start, end := LastBuffer(text);
+      lost := cuts[clash] < start;
+      assert LineOffset(text, numbers[clash - 1], cuts[clash]);
+    }
+    assert Loses(text, numbers, |pieces|, clash, lost) by {
+      reveal Loses;
+    }
+    if lost {
       var quoted := io.QuoteafPath(OutputName(clash));
       report := Rejected(warnings + ClashText(quoted), 1);
     } else {
       report := Produce(pieces, missing, closedFirst, input, read, text, warnings, writer, calls, io);
     }
     Proof.Opened(writer, calls, streams, stdinFile, fs, before, input, numbers, warnings, io.stdin(), io.fs(), report,
-                 overwritten, read, taken, text, pieces, missing, clash);
+                 overwritten, read, taken, text, pieces, missing, clash, lost);
   }
 
   method Prepare(raw: CsplitCmdRaw, io: BenchIO.IO) returns (report: Report)

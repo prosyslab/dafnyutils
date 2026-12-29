@@ -39,7 +39,7 @@ module CsplitProof {
     writer: Writer, calls: Calls, streams: TrustedStreamRequest -> TrustedStreamResult,
     stdinFile: IOResult<StandardFile>, fs: FileSystem, before: InputState, input: Input, numbers: seq<nat>,
     warnings: Bytes, after: InputState, fs2: FileSystem, report: Report, overwritten: bool, read: IOResult<Bytes>,
-    taken: InputState, text: Bytes, pieces: seq<Bytes>, missing: Missing, clash: nat)
+    taken: InputState, text: Bytes, pieces: seq<Bytes>, missing: Missing, clash: nat, lost: bool)
     requires IsInput(calls, fs, stdinFile, input, OutputName(0), overwritten)
     requires Taken(fs, streams, input, overwritten, before, taken, read) && after.bytes == taken.bytes
     requires input.File? ==>
@@ -47,13 +47,12 @@ module CsplitProof {
                                  else read) != OpenFailed
     requires Usable(input, read, text) && Split(text, numbers, pieces, missing)
     requires Clash(calls, fs, stdinFile, input, |C.ReadResultData(read)|, |pieces|, clash)
-    requires clash < |pieces| ==>
-               fs2 == fs && report == Rejected(warnings + ClashText(C.QuoteafPathResult(OutputName(clash))), 1)
-    requires clash >= |pieces| ==>
-               Produced(writer, calls, fs, input, read, text, pieces, missing, warnings, fs2, report)
+    requires Loses(text, numbers, |pieces|, clash, lost)
+    requires lost ==> fs2 == fs && report == Rejected(warnings + ClashText(C.QuoteafPathResult(OutputName(clash))), 1)
+    requires !lost ==> Produced(writer, calls, fs, input, read, text, pieces, missing, warnings, fs2, report)
     ensures SplitRun(writer, calls, streams, stdinFile, fs, before, input, numbers, warnings, after, fs2, report)
   {
-    hide IsInput, Taken, Usable, Split, Clash, Produced;
+    hide IsInput, Taken, Usable, Split, Clash, Loses, Produced;
   }
 
   // The blanks of a numeral end at `start`, so it has one sign and one run of digits.

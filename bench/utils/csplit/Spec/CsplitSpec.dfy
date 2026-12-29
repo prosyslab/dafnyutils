@@ -364,8 +364,8 @@ module CsplitSpec {
     else InputRead(input, fs, streams, before, after, read)
   }
 
-  // An input of more than FirstRead bytes that is also a later output is truncated while GNU still reads it. The
-  // benchmark refuses it. `clash` is the first such output, or the number of pieces.
+  // GNU truncates the input when it creates an output that is the input. `clash` is the first later output that is,
+  // or the number of pieces. An input of at most FirstRead bytes is in memory by then, so none is looked for.
   ghost predicate Clash(
     calls: Calls, fs: FileSystem, stdinFile: IOResult<StandardFile>, input: Input, size: nat, count: nat, clash: nat)
   {
@@ -377,9 +377,50 @@ module CsplitSpec {
       (clash < count ==> IsInput(calls, fs, stdinFile, input, OutputName(clash), true))
   }
 
+  // The sizes that GNU tries for one buffer: `first`, then half as much again each time.
+  function BufferSize(first: nat, growth: nat): (size: nat)
+    ensures first <= size
+  {
+    if growth == 0 then first else var smaller := BufferSize(first, growth - 1); smaller + smaller / 2
+  }
+
+  // A buffer of GNU starts at `start` with the `held` bytes from there that were read before. It takes the first size
+  // with which it holds a newline or reaches the end of the data, and GNU has then read up to `end`.
+  ghost predicate BufferRead(data: Bytes, start: nat, held: nat, end: nat)
+  {
+    var first := if held <= FirstRead then FirstRead + 1 else held + 1;
+    exists growth: nat ::
+      end == start + BufferSize(first, growth) - 1 && (|data| <= end || '\n' in data[start..end]) &&
+      (growth == 0 ||
+       var before := start + BufferSize(first, growth - 1) - 1; before < |data| && '\n' !in data[start..before])
+  }
+
+  // GNU starts each buffer after the last newline that it has read into the one before. One of its buffers starts at
+  // `start` and reads up to `end`.
+  ghost predicate Buffer(data: Bytes, start: nat, end: nat)
+    decreases start
+  {
+    if start == 0 then BufferRead(data, 0, 0, end)
+    else
+      exists previous: nat, reached: nat | previous < start ::
+        Buffer(data, previous, reached) && start <= reached < |data| && data[start - 1] == '\n' &&
+        '\n' !in data[start..reached] && BufferRead(data, start, reached - start, end)
+  }
+
+  // GNU gets no more of an input that it has truncated. So it loses data with output `clash` unless the line that this
+  // piece starts with is in the buffer that reaches the end of the data.
+  ghost predicate Loses(data: Bytes, numbers: seq<nat>, count: nat, clash: nat, lost: bool)
+  {
+    if 0 < clash < count && clash <= |numbers| then
+      var line := numbers[clash - 1];
+      exists offset: nat, start: nat, end: nat {:trigger LineOffset(data, line, offset), Buffer(data, start, end)} ::
+        LineOffset(data, line, offset) && Buffer(data, start, end) && |data| <= end && lost == (offset < start)
+    else !lost
+  }
+
   function ClashText(quoted: Bytes): Bytes
   {
-    CliText.NotSupportedText("csplit", "an input of more than 8190 bytes that is output file " + quoted)
+    CliText.NotSupportedText("csplit", "an input that output file " + quoted + " overwrites while it is still read")
   }
 
   // Outputs
@@ -544,10 +585,11 @@ module CsplitSpec {
       if input.File? && C.ReadResultStage(probed) == OpenFailed then
         fs2 == fs && report == Rejected(OpenErrorText(C.QuoteafPathResult(input.path), ErrorReason(probed.e)), 1)
       else
-        exists text: Bytes, pieces: seq<Bytes>, missing: Missing, clash: nat ::
+        exists text: Bytes, pieces: seq<Bytes>, missing: Missing, clash: nat, lost: bool ::
           Usable(input, read, text) && Split(text, numbers, pieces, missing) &&
           Clash(calls, fs, stdinFile, input, |C.ReadResultData(read)|, |pieces|, clash) &&
-          if clash < |pieces| then
+          Loses(text, numbers, |pieces|, clash, lost) &&
+          if lost then
             fs2 == fs && report == Rejected(warnings + ClashText(C.QuoteafPathResult(OutputName(clash))), 1)
           else Produced(writer, calls, fs, input, read, text, pieces, missing, warnings, fs2, report)
   }

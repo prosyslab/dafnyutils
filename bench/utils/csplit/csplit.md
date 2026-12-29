@@ -191,8 +191,11 @@ Not implemented; each is refused with `is not supported by this benchmark`, and 
 - `-b`/`--suffix-format`, `-f`/`--prefix`, `-k`/`--keep-files`, `--suppress-matched`, `-n`/`--digits`,
   `-q`/`-s`/`--quiet`/`--silent` and `-z`/`--elide-empty-files`. A value of `-n` that GNU rejects gets GNU's
   diagnostic. Such an invocation is refused also if GNU would report a missing operand.
-- An input of more than 8190 bytes that is also a later output of the same run. GNU truncates it while it
-  still reads it and loses the rest. A smaller input is read completely first, as GNU does.
+- An input that is also a later output of the same run and that GNU has not read completely when it creates
+  that output. GNU reads into buffers of whole lines, about 8 KiB each or larger for a longer line. It
+  truncates the input with that output and gets no more of it, so it loses data. It loses none, and the run
+  is supported, if the piece of that output starts with a line of the buffer that reaches the end of the
+  input, as for every input of at most 8190 bytes.
 
 Differences:
 

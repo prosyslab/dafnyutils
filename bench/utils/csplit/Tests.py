@@ -257,6 +257,8 @@ def assert_tree_parity(
 
 
 LINES = b"1\n2\n3\n4\n5\n"
+# 12,000 bytes in lines of 6: GNU's first buffer holds lines 1 to 1365, its last one the rest.
+NUMBERED = b"".join(b"%5d\n" % number for number in range(1, 2001))
 
 
 # The first output is the input under another name: GNU truncates it before it reads.
@@ -276,7 +278,7 @@ def test_input_that_is_the_first_output(scenario: dict[str, object]) -> None:
     assert_tree_parity(**scenario)
 
 
-# A small input is read completely before a later output overwrites it.
+# GNU has read the whole input before a later output overwrites it.
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -285,25 +287,66 @@ def test_input_that_is_the_first_output(scenario: dict[str, object]) -> None:
         {"args": ["-", "2", "4"], "files": {"xx02": LINES}, "stdin_path": "xx02"},
         {"args": ["xx01", "3", "9"], "files": {"xx01": LINES}},
         {"args": ["xx01", "3"], "files": {"xx01": b"a" * 8189 + b"\n"}},
+        {"args": ["xx01", "1990"], "files": {"xx01": NUMBERED}},
+        {"args": ["xx01", "1366"], "files": {"xx01": NUMBERED}},
+        {"args": ["xx02", "5", "1999"], "files": {"xx02": NUMBERED}},
+        {"args": ["-", "2000"], "files": {"xx01": NUMBERED}, "stdin_path": "xx01"},
+        {"args": ["xx01", "1995", "9999"], "files": {"xx01": NUMBERED}},
+        {"args": ["xx01", "2"], "files": {"xx01": b"a" * 20000 + b"\n" + b"b\n" * 10}},
     ],
-    ids=["name", "hard-link", "stdin", "failure-removes-input", "largest"],
+    ids=[
+        "name",
+        "hard-link",
+        "stdin",
+        "failure-removes-input",
+        "largest-first-read",
+        "last-buffer",
+        "first-line-of-last-buffer",
+        "second-output",
+        "large-stdin",
+        "large-failure",
+        "long-line",
+    ],
 )
 def test_input_that_is_a_later_output(scenario: dict[str, object]) -> None:
     # upstream: none - data safety when an operand is also an output name
     assert_tree_parity(**scenario)
 
 
-@pytest.mark.parametrize("name", ["xx01", "xx02"])
-def test_large_input_that_is_a_later_output_is_refused(name: str) -> None:
+@pytest.mark.parametrize(
+    ("data", "args"),
+    [
+        (b"a\n" * 4096, ["xx01", "2", "3"]),
+        (b"a\n" * 4096, ["xx02", "2", "3"]),
+        (NUMBERED, ["xx01", "1000"]),
+        (NUMBERED, ["xx01", "1365"]),
+        (NUMBERED, ["xx01", "1"]),
+        (NUMBERED, ["xx02", "5", "1000"]),
+        (b"x\n" + b"a" * 20000 + b"\n" + b"b\n" * 3000, ["xx01", "1"]),
+    ],
+    ids=["second", "third", "early-line", "line-before-last-buffer", "first", "two", "long-line"],
+)
+def test_input_that_gnu_loses_is_refused(data: bytes, args: list[str]) -> None:
     # upstream: none - GNU loses data here, so the benchmark refuses the run
-    data = b"a\n" * 4096
+    name = args[0]
     with tempfile.TemporaryDirectory() as directory:
         cwd = Path(directory)
         write_inputs(cwd, {name: data})
-        stdout, stderr, status = run_bench_csplit([name, "2", "3"], cwd)
+        stdout, stderr, status = run_bench_csplit(args, cwd)
         assert (stdout, status) == (b"", 1)
-        assert stderr.endswith(b"is not supported by this benchmark\n")
+        assert (
+            stderr
+            == (
+                f"csplit: an input that output file '{name}' overwrites while it is still read"
+                " is not supported by this benchmark\n"
+            ).encode()
+        )
         assert {path.name: path.read_bytes() for path in cwd.iterdir()} == {name: data}
+    with tempfile.TemporaryDirectory() as directory:
+        cwd = Path(directory)
+        write_inputs(cwd, {name: data})
+        run_system_csplit(args, cwd)
+        assert b"".join(generated_regular_files(cwd).values()) != data
 
 
 # After any failure the files that the run created are removed, the newest first.

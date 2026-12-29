@@ -76,7 +76,9 @@ input is one of the outputs, reads the input completely and splits it. `WritePie
 in order and stops at the first failure; `RemoveCreated` then removes the files that the run created,
 the newest first. The status of a name against the identity of the input decides two cases that GNU
 reaches because it reads while it writes: if `xx00` is the input, GNU truncates it before it reads, so
-the data is empty; if a larger input is a later output, GNU loses data, so the utility refuses the run.
+the data is empty. If the input is a later output, GNU truncates it when it creates that output and gets
+no more of it. `LastBuffer` follows GNU's buffers to the one that reaches the end of the data; if the
+piece of that output starts before it, GNU loses data and the utility refuses the run.
 This slice covers line numbers, not regular expressions or repeat counts.
 
 ### Proof idea
@@ -85,6 +87,8 @@ This slice covers line numbers, not regular expressions or repeat counts.
 input to one report of everything that the run prints. `PatternsRead` and `Warned` describe the
 accepted patterns and the diagnostic of the first other one. `Split` cuts the data where lines start,
 by newline counts, and `Written` and `Removed` chain the file system through the writes and removals.
+`Buffer` says where the buffers of GNU start and how far it has read with each, which `Loses` needs for an
+input that is also an output.
 `Printing` gives the order of counts and diagnostics, which decides the reason that a full standard
 output gets. The [proof](../bench/utils/csplit/Proof/CsplitProof.dfy) has the facts about numerals,
 line starts and cuts that the loops of the core use.
