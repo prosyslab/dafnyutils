@@ -147,6 +147,7 @@ Not implemented:
   input and uses the offset plus the bytes that could be read. The widths differ after a read error and for an offset
   behind the end of the file: with offset 1000 in a file of 8 bytes, GNU prints `0 0 0` and wc pads each `0` to four
   columns.
-- A regular standard input that cannot be read, such as one open for writing only: with no other counts than those of
-  `-c` and `-m`, GNU takes them from the size and succeeds; wc counts 0 and reports the read error.
+- A regular file operand or standard input that opens but cannot be read, such as a standard input open for writing
+  only: with no other counts than those of `-c` and `-m`, GNU takes them from the size without reading and succeeds,
+  unless the size is a multiple of the page size; wc reads, counts what it got and reports the read error.
 - Character sets: a character is a byte, as in the C locale.
