@@ -412,10 +412,10 @@ module RealpathSpec {
   }
 
   // The part that one operand prints: a resolved name on standard output or a diagnostic.
-  ghost predicate OperandPart(fs: BW.FileSystem,
-                              failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
-                              first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
-                                                                                             operand: string, result: PathResult, part: Part)
+  ghost predicate OperandPart(
+    fs: BW.FileSystem, failures: (BW.NativeFailureRequest) -> int, observations: BW.StatusTimeObservations,
+    first: nat, last: nat, raw: S.RealpathCmdRaw, cwd: BW.IOResult<string>, setup: Setup,
+                                                                   operand: string, result: PathResult, part: Part)
   {
     Canonicalizes(fs, failures, observations, first, last, raw, cwd, operand, result) &&
     match result
