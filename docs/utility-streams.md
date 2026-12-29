@@ -9,26 +9,20 @@ trust boundary. These are source-reading notes, not a new verification result.
 
 ### Implementation
 
-[`TransformMethod`](../bench/utils/base64/Impl/Base64Core.dfy) either encodes groups of
-three bytes into four alphabet characters with padding, then wraps the encoded
-text, or filters the input and decodes groups of four characters. Without
-ignore-garbage mode the filter removes newlines; with it, only alphabet characters
-and `=` survive. Terminal decoding can return bytes together with an invalid-input
-status. `TransformAfterReadMethod` treats an interrupted decode specially: it uses
-completed input buffers and complete quartets, so a read failure does not imply
-that every available partial byte is decoded.
+[`Prepare`](../bench/utils/base64/Impl/Base64Core.dfy) refuses the first bad `-w` value, then answers `--help`,
+`--version` or a second operand, and otherwise lets `Run` read the input and `Convert` it. Encoding cuts the data
+into groups of three bytes, writes four alphabet characters for each and cuts the text into lines. Decoding keeps
+the bytes that GNU reads (no newlines; with `-i` only alphabet characters and `=`), decodes quartet after quartet
+and writes what the first characters that are no quartet still give. After a failed read only the filled input
+buffers of 4096 bytes and their whole quartets are decoded.
 
 ### Proof idea
 
-[`EncodeRelation`, `WrappedRelation`, and `DecodeRelation`](../bench/utils/base64/Spec/Base64Spec.dfy)
-describe block arithmetic, line fragments, and valid blocks followed by a terminal
-fragment. `KeptInputRelation` requires an ordered selection containing exactly the
-bytes permitted by the filter. These relations specify both output and success,
-including partial terminal output. In
-[`TransformRelationImpliesSpec`](../bench/utils/base64/Proof/Base64Proof.dfy), separate
-encoding, wrapping, filtering, and decoding refinements establish the appropriate
-branch. The interrupted-read bridge adds the buffer-prefix restriction before
-the input observation and command relations are composed.
+[`Encoded`, `Wrapped` and `Decoded`](../bench/utils/base64/Spec/Base64Spec.dfy) say that the data or the text is a
+concatenation of groups, lines or quartets and that the output is the concatenation of what each of them gives.
+The loops of the core build both sequences side by side, so the methods prove these predicates directly. The
+report has the converted bytes and at most one diagnostic;
+[`ReportImpliesSpec`](../bench/utils/base64/Proof/Base64Proof.dfy) is then immediate.
 
 ## cat
 

@@ -1,779 +1,339 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "Base64Schema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module Base64Spec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Quote = StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import Schema = Base64Schema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
+  import opened Base64Schema
 
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
-    "Usage: base64 [OPTION]... [FILE]\n"
-    + "Base64 encode or decode FILE, or standard input, to standard output.\n"
-    + "\n"
-    + "With no FILE, or when FILE is -, read standard input.\n"
-    + "\n"
-    + "Mandatory arguments to long options are mandatory for short options too.\n"
-    + "  -d, --decode\n"
-    + "         decode data\n"
-    + "  -i, --ignore-garbage\n"
-    + "         when decoding, ignore non-alphabet characters\n"
-    + "  -w, --wrap=COLS\n"
-    + "         wrap encoded lines after COLS character (default 76).\n"
-    + "         Use 0 to disable line wrapping\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "The data are encoded as described for the base64 alphabet in RFC 4648.\n"
-    + "When decoding, the input may contain newlines in addition to the bytes of\n"
-    + "the formal base64 alphabet.  Use --ignore-garbage to attempt to recover\n"
-    + "from any other non-alphabet bytes in the encoded stream.\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/base64>\n"
-    + "or available locally via: info '(coreutils) base64 invocation'\n"
+    @"Usage: base64 [OPTION]... [FILE]
+Base64 encode or decode FILE, or standard input, to standard output.
+
+With no FILE, or when FILE is -, read standard input.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -d, --decode
+         decode data
+  -i, --ignore-garbage
+         when decoding, ignore non-alphabet characters
+  -w, --wrap=COLS
+         wrap encoded lines after COLS character (default 76).
+         Use 0 to disable line wrapping
+      --help
+         display this help and exit
+      --version
+         output version information and exit
+
+The data are encoded as described for the base64 alphabet in RFC 4648.
+When decoding, the input may contain newlines in addition to the bytes of
+the formal base64 alphabet.  Use --ignore-garbage to attempt to recover
+from any other non-alphabet bytes in the encoded stream.
+
+Report bugs to: bug-coreutils@gnu.org
+GNU coreutils home page: <https://www.gnu.org/software/coreutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/base64>
+or available locally via: info '(coreutils) base64 invocation'
+"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
-    "base64 (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by Simon Josefsson.\n"
+    @"base64 (GNU coreutils) 9.10.13-2cf49
+Copyright (C) 2026 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Simon Josefsson.
+"
   }
 
-  function InvalidWrapPrefix(): BenchWorld.Bytes { "base64: invalid wrap size: " }
-  function ExtraOperandPrefix(): BenchWorld.Bytes { "base64: extra operand " }
-  function ExtraOperandSuffix(): BenchWorld.Bytes { "\nTry 'base64 --help' for more information.\n" }
-  function ReadErrorPrefix(): BenchWorld.Bytes { "base64: read error: " }
-  function InputPathPrefix(): BenchWorld.Bytes { "base64: " }
-  function ErrorSeparator(): BenchWorld.Bytes { ": " }
-  function MessageNewline(): BenchWorld.Bytes { "\n" }
+  const OnWriteError := OutputFailure("base64: write error", 1, AtExit)
 
-  function InvalidWrapMessage(value: string): BenchWorld.Bytes
+  // The blanks of C's isspace: space, tab, newline, vertical tab, form feed and carriage return.
+  predicate IsSpace(ch: char)
   {
-    InvalidWrapPrefix() + SE.SpecLocaleQuoteBytes(Utf8.Encode(value)) + MessageNewline()
+    ch == ' ' || '\t' <= ch <= '\r'
   }
 
-  function InvalidInputMessage(): BenchWorld.Bytes
+  predicate IsSign(ch: char)
   {
-    "base64: invalid input\n"
+    ch == '+' || ch == '-'
   }
 
-  function ExtraOperandMessage(operand: string): BenchWorld.Bytes
+  predicate IsDigit(ch: char)
   {
-    ExtraOperandPrefix() + SE.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + ExtraOperandSuffix()
+    '0' <= ch <= '9'
   }
 
-  function ErrnoText(err: BenchWorld.IOError): string
+  // A number as strtol reads it with nothing after it: blanks, an optional sign and digits.
+  predicate IsNumber(text: string)
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    text != "" && IsDigit(text[|text| - 1]) &&
+    (forall ch <- text :: IsSpace(ch) || IsSign(ch) || IsDigit(ch)) &&
+    (forall i | 0 < i < |text| ::
+       (IsSpace(text[i]) ==> IsSpace(text[i - 1])) && (IsDigit(text[i - 1]) ==> IsDigit(text[i]))) &&
+    (forall i | 0 <= i < |text| - 1 :: IsSign(text[i]) ==> IsDigit(text[i + 1]))
   }
 
-  function StdinReadErrorMessage(error: BenchWorld.IOError): BenchWorld.Bytes
+  // GNU refuses any other -w value, and a number below zero.
+  predicate RefusedWrap(text: string)
   {
-    ReadErrorPrefix() + Utf8.Encode(ErrnoText(error)) + MessageNewline()
+    !IsNumber(text) || ('-' in text && exists ch <- text :: '1' <= ch <= '9')
   }
 
-  function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  // GNU reads the -w values in order and ends at the first one that it refuses.
+  predicate Refuses(wraps: seq<string>)
   {
-    if IOContract.IOErrorIsReadFailure(err) &&
-       !(err.ReadFailure? && err.readStage == BenchWorld.CloseFailed) then
-      ReadErrorPrefix() + Utf8.Encode(ErrnoText(err)) + MessageNewline()
+    exists text <- wraps :: RefusedWrap(text)
+  }
+
+  // The number that the digits of `text` spell.
+  function Value(text: string): nat
+  {
+    if text == "" then 0
     else
-      InputPathPrefix() + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-      ErrorSeparator() + Utf8.Encode(ErrnoText(err)) + MessageNewline()
+      var last := text[|text| - 1];
+      var rest := Value(text[..|text| - 1]);
+      if IsDigit(last) then rest * 10 + (last as int - '0' as int) else rest
   }
 
-  function Alphabet(index: nat): char
+  // INTMAX_MAX. GNU takes a larger wrap size as 0, which wraps nothing.
+  const MaxColumns: nat := 9223372036854775807
+
+  function Columns(text: string): nat
+  {
+    if Value(text) > MaxColumns then 0 else Value(text)
+  }
+
+  // The last -w counts, and lines have 76 characters without one.
+  function Width(wraps: seq<string>): nat
+  {
+    if wraps == [] then 76 else Columns(wraps[|wraps| - 1])
+  }
+
+  function InvalidWrapText(text: string): Bytes
+  {
+    "base64: invalid wrap size: " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(text)) + "\n"
+  }
+
+  function ExtraOperandText(operand: string): Bytes
+  {
+    "base64: extra operand " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(operand)) + "\n" +
+    CliText.TryHelpText("base64")
+  }
+
+  const InvalidInputText: Bytes := "base64: invalid input\n"
+
+  // GNU names a file that does not open or close. A failed read of it, and every failure of standard input, is a
+  // "read error".
+  function InputErrorText(input: Input, error: IOError, reason: string): Bytes
+  {
+    var named := input.File? &&
+                 (!C.IOErrorIsReadFailure(error) || (error.ReadFailure? && error.readStage == CloseFailed));
+    "base64: " + (if named then Quote.SpecQuoteFBytes(Utf8.Encode(input.path)) else "read error") + ": " +
+    Utf8.Encode(reason) + "\n"
+  }
+
+  // The alphabet of RFC 4648.
+  function Alphabet(index: nat): RawByte
     requires index < 64
   {
-    if index < 26 then
-      (('A' as int) + index as int) as char
-    else if index < 52 then
-      (('a' as int) + (index - 26) as int) as char
-    else if index < 62 then
-      (('0' as int) + (index - 52) as int) as char
-    else if index == 62 then
-      '+'
+    if index < 26 then ('A' as int + index) as char
+    else if index < 52 then ('a' as int + index - 26) as char
+    else if index < 62 then ('0' as int + index - 52) as char
+    else if index == 62 then '+'
+    else '/'
+  }
+
+  // The position of a character in the alphabet, -1 if it has none.
+  function Sextet(ch: char): int
+  {
+    if 'A' <= ch <= 'Z' then ch as int - 'A' as int
+    else if 'a' <= ch <= 'z' then ch as int - 'a' as int + 26
+    else if '0' <= ch <= '9' then ch as int - '0' as int + 52
+    else if ch == '+' then 62
+    else if ch == '/' then 63
+    else -1
+  }
+
+  predicate InAlphabet(ch: char)
+  {
+    Sextet(ch) >= 0
+  }
+
+  // The four characters for one to three bytes. "=" stands for a byte that is missing.
+  function Quad(group: Bytes): Bytes
+    requires 1 <= |group| <= 3
+  {
+    var first := group[0] as int;
+    var second := if |group| > 1 then group[1] as int else 0;
+    var third := if |group| > 2 then group[2] as int else 0;
+    [Alphabet(first / 4), Alphabet(first % 4 * 16 + second / 16)] +
+    (if |group| > 1 then [Alphabet(second % 16 * 4 + third / 64)] else "=") +
+    (if |group| > 2 then [Alphabet(third % 64)] else "=")
+  }
+
+  // `pieces` have `size` characters each; only the last one may be shorter.
+  predicate CutBy(pieces: seq<Bytes>, size: nat)
+  {
+    forall i | 0 <= i < |pieces| :: 0 < |pieces[i]| <= size && (i + 1 < |pieces| ==> |pieces[i]| == size)
+  }
+
+  ghost predicate Encoded(data: Bytes, encoded: Bytes)
+  {
+    exists groups: seq<Bytes>, quads: seq<Bytes> ::
+      data == Concat(groups) && encoded == Concat(quads) && CutBy(groups, 3) && |quads| == |groups| &&
+      forall i | 0 <= i < |groups| :: quads[i] == Quad(groups[i])
+  }
+
+  // `text` in lines of `width` characters, each with a newline. A width of 0 adds nothing.
+  ghost predicate Wrapped(text: Bytes, width: nat, output: Bytes)
+  {
+    if width == 0 then output == text
     else
-      '/'
+      exists lines: seq<Bytes>, ended: seq<Bytes> ::
+        text == Concat(lines) && output == Concat(ended) && CutBy(lines, width) && |ended| == |lines| &&
+        forall i | 0 <= i < |lines| :: ended[i] == lines[i] + "\n"
   }
 
-  function ByteValue(ch: char): nat
-    ensures ByteValue(ch) < 256
+  // When decoding, GNU skips newlines, and with -i every byte that is neither of the alphabet nor "=".
+  predicate Read(ch: RawByte, ignoreGarbage: bool)
   {
-    ((ch as int) as nat) % 256
+    if ignoreGarbage then InAlphabet(ch) || ch == '=' else ch != '\n'
   }
 
-  function ByteChar(value: nat): char
+  function Significant(data: Bytes, ignoreGarbage: bool): Bytes
   {
-    (value % 256) as char
-  }
-
-  function DecodeValue(ch: char): int
-  {
-    if 'A' <= ch <= 'Z' then
-      (ch as int) - ('A' as int)
-    else if 'a' <= ch <= 'z' then
-      26 + (ch as int) - ('a' as int)
-    else if '0' <= ch <= '9' then
-      52 + (ch as int) - ('0' as int)
-    else if ch == '+' then
-      62
-    else if ch == '/' then
-      63
+    if data == [] then []
     else
-      -1
+      var last := data[|data| - 1];
+      Significant(data[..|data| - 1], ignoreGarbage) + (if Read(last, ignoreGarbage) then [last] else [])
   }
 
-  function Valid64(ch: char): bool
-  {
-    DecodeValue(ch) >= 0
-  }
+  // The input buffer of the decoder, BASE64_LENGTH(3 * 1024) bytes.
+  const BufferSize: nat := 4096
 
-  ghost predicate StrictlyIncreasing(indices: seq<nat>)
+  // What is decoded of the data that a read delivered. After a failed read GNU has decoded only the input buffers
+  // that it filled, and of them only whole quartets.
+  function DecoderText(data: Bytes, ignoreGarbage: bool, interrupted: bool): Bytes
   {
-    forall i, j :: 0 <= i < j < |indices| ==> indices[i] < indices[j]
-  }
-
-  ghost predicate KeptInputRelation(
-    data: BenchWorld.Bytes,
-    ignoreGarbage: bool,
-    kept: BenchWorld.Bytes,
-    indices: seq<nat>
-  )
-  {
-    |indices| == |kept| &&
-    StrictlyIncreasing(indices) &&
-    (forall k :: 0 <= k < |indices| ==>
-                   indices[k] < |data| && kept[k] == data[indices[k]]) &&
-    (forall i :: 0 <= i < |data| ==>
-                   ((i in indices) ==
-                    (if ignoreGarbage
-                     then Valid64(data[i]) || data[i] == '='
-                     else data[i] != '\n')))
-  }
-
-  ghost predicate EncodeBlockRelation(
-    data: BenchWorld.Bytes,
-    encoded: BenchWorld.Bytes,
-    block: nat
-  )
-    requires block < (|data| + 2) / 3
-    requires |encoded| == 4 * ((|data| + 2) / 3)
-  {
-    var input := 3 * block;
-    var output := 4 * block;
-    var b0 := ByteValue(data[input]);
-    encoded[output] == Alphabet(b0 / 4) &&
-    encoded[output + 1] ==
-    Alphabet(
-      (b0 % 4) * 16 +
-      (if input + 1 < |data| then ByteValue(data[input + 1]) / 16 else 0)
-    ) &&
-    encoded[output + 2] ==
-    (if input + 1 < |data|
-     then Alphabet(
-               (ByteValue(data[input + 1]) % 16) * 4 +
-               (if input + 2 < |data| then ByteValue(data[input + 2]) / 64 else 0)
-             )
-     else '=') &&
-    encoded[output + 3] ==
-    (if input + 2 < |data|
-     then Alphabet(ByteValue(data[input + 2]) % 64)
-     else '=')
-  }
-
-  ghost predicate EncodeRelation(
-    data: BenchWorld.Bytes,
-    encoded: BenchWorld.Bytes
-  )
-  {
-    |encoded| == 4 * ((|data| + 2) / 3) &&
-    forall block :: 0 <= block < (|data| + 2) / 3 ==>
-                      EncodeBlockRelation(data, encoded, block)
-  }
-
-  ghost predicate WrappedWitnessRelation(
-    encoded: BenchWorld.Bytes,
-    width: nat,
-    output: BenchWorld.Bytes,
-    chunks: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-    requires width > 0
-  {
-    ((|encoded| == 0) == (|chunks| == 0)) &&
-    (forall line {:trigger chunks[line]} ::
-       0 <= line < |chunks| ==>
-         var start := line * width;
-         var end :=
-           if (line + 1) * width < |encoded|
-           then (line + 1) * width
-           else |encoded|;
-         start < |encoded| &&
-         start < end <= |encoded| &&
-         chunks[line] == encoded[start..end] + ['\n'] &&
-         (line + 1 < |chunks| ==>
-            (line + 1) * width < |encoded|) &&
-         (line + 1 == |chunks| ==>
-            (line + 1) * width >= |encoded|)) &&
-    FragmentsConcatenate(chunks, output, cuts)
-  }
-
-  ghost predicate WrappedRelation(
-    encoded: BenchWorld.Bytes,
-    width: nat,
-    output: BenchWorld.Bytes
-  )
-  {
-    if width == 0 then
-      output == encoded
+    if !interrupted then Significant(data, ignoreGarbage)
     else
-      exists chunks: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-        WrappedWitnessRelation(
-          encoded, width, output, chunks, cuts
-        )
+      var buffered := if ignoreGarbage then Significant(data, true) else data;
+      var text := Significant(buffered[..|buffered| - |buffered| % BufferSize], false);
+      text[..|text| - |text| % 4]
   }
 
-  ghost predicate DecodeFullBlockRelation(
-    data: BenchWorld.Bytes,
-    start: nat,
-    output: BenchWorld.Bytes
-  )
-    requires start + 4 <= |data|
+  // The bytes that the first characters of `text` give: one for two of the alphabet, two for three, three for four.
+  function Given(text: Bytes): Bytes
   {
-    var c0 := data[start];
-    var c1 := data[start + 1];
-    var c2 := data[start + 2];
-    var c3 := data[start + 3];
-    Valid64(c0) && Valid64(c1) &&
-    ((Valid64(c2) && Valid64(c3) &&
-      output == [
-        ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat),
-        ByteChar((((DecodeValue(c1) % 16) * 16 + DecodeValue(c2) / 4) as nat)),
-        ByteChar(((((DecodeValue(c2) % 4) * 64) + DecodeValue(c3)) as nat))
-      ]) ||
-     (c2 == '=' && c3 == '=' && DecodeValue(c1) % 16 == 0 &&
-      output == [
-        ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat)
-      ]) ||
-     (Valid64(c2) && c3 == '=' && DecodeValue(c2) % 4 == 0 &&
-      output == [
-        ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat),
-        ByteChar((((DecodeValue(c1) % 16) * 16 + DecodeValue(c2) / 4) as nat))
-      ]))
-  }
-
-  ghost predicate DecodeTerminalRelation(
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    ok: bool
-  )
-  {
-    var remaining := |data|;
-    (remaining >= 4 ==>
-       !(exists fullOutput: BenchWorld.Bytes ::
-           DecodeFullBlockRelation(data, 0, fullOutput))) &&
-    if remaining == 0 then
-      output == [] && ok
-    else if remaining == 1 then
-      output == [] && !ok
+    if |text| < 2 || !InAlphabet(text[0]) || !InAlphabet(text[1]) then []
     else
-      var c0 := data[0];
-      var c1 := data[1];
-      if !Valid64(c0) || !Valid64(c1) then
-        output == [] && !ok
-      else if remaining == 2 then
-        output == [
-          ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat)
-        ] &&
-        (ok == (DecodeValue(c1) % 16 == 0))
+      [(Sextet(text[0]) * 4 + Sextet(text[1]) / 16) as char] +
+      if |text| < 3 || !InAlphabet(text[2]) then []
       else
-        var c2 := data[2];
-        if c2 == '=' then
-          output == [
-            ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat)
-          ] &&
-          !ok
-        else if !Valid64(c2) then
-          output == [ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat)] && !ok
-        else if remaining == 3 then
-          output == [
-            ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat),
-            ByteChar((((DecodeValue(c1) % 16) * 16 + DecodeValue(c2) / 4) as nat))
-          ] &&
-          (ok == (DecodeValue(c2) % 4 == 0))
-        else
-          var c3 := data[3];
-          if c3 == '=' then
-            output == [
-              ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat),
-              ByteChar((((DecodeValue(c1) % 16) * 16 + DecodeValue(c2) / 4) as nat))
-            ] &&
-            !ok
-          else
-            output == [
-              ByteChar((DecodeValue(c0) * 4 + DecodeValue(c1) / 16) as nat),
-              ByteChar((((DecodeValue(c1) % 16) * 16 + DecodeValue(c2) / 4) as nat))
-            ] && !ok
+        [(Sextet(text[1]) % 16 * 16 + Sextet(text[2]) / 4) as char] +
+        if |text| < 4 || !InAlphabet(text[3]) then []
+        else [(Sextet(text[2]) % 4 * 64 + Sextet(text[3])) as char]
   }
 
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  // Four characters of the alphabet, or two or three of them before "=" whose unused bits are 0.
+  predicate IsQuartet(text: Bytes)
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |fragments| ==>
-                                     cuts[i] <= cuts[i + 1] &&
-                                     cuts[i + 1] <= |combined| &&
-                                     cuts[i + 1] == cuts[i] + |fragments[i]| &&
-                                     combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    |text| == 4 && InAlphabet(text[0]) && InAlphabet(text[1]) &&
+    ((InAlphabet(text[2]) && InAlphabet(text[3])) ||
+     (text[2] == '=' && text[3] == '=' && Sextet(text[1]) % 16 == 0) ||
+     (InAlphabet(text[2]) && text[3] == '=' && Sextet(text[2]) % 4 == 0))
   }
 
-  ghost predicate DecodeWitnessRelation(
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    ok: bool,
-    blocks: nat,
-    fragments: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
+  // The end of a text may also be a quartet without its "=", with the unused bits 0.
+  predicate EndsWell(rest: Bytes)
   {
-    4 * blocks <= |data| &&
-    |fragments| == blocks + 1 &&
-    (forall block :: 0 <= block < blocks ==>
-                       DecodeFullBlockRelation(data, 4 * block, fragments[block])) &&
-    DecodeTerminalRelation(
-      data[4 * blocks..], fragments[blocks], ok
-    ) &&
-    FragmentsConcatenate(fragments, output, cuts)
+    rest == [] ||
+    (2 <= |rest| <= 3 && (forall ch <- rest :: InAlphabet(ch)) &&
+     Sextet(rest[|rest| - 1]) % (if |rest| == 2 then 16 else 4) == 0)
   }
 
-  ghost predicate DecodeRelation(
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    ok: bool
-  )
+  // GNU decodes quartet after quartet. At the first characters that are none it writes the bytes that they give
+  // and, unless they end the text well, rejects the input.
+  ghost predicate Decoded(text: Bytes, output: Bytes, ok: bool)
   {
-    exists blocks: nat,
-      fragments: seq<BenchWorld.Bytes>,
-      cuts: seq<nat> ::
-      DecodeWitnessRelation(data, output, ok, blocks, fragments, cuts)
+    exists quartets: seq<Bytes>, bytes: seq<Bytes>, rest: Bytes ::
+      text == Concat(quartets) + rest && output == Concat(bytes) + Given(rest) && |bytes| == |quartets| &&
+      (forall i | 0 <= i < |quartets| :: IsQuartet(quartets[i]) && bytes[i] == Given(quartets[i])) &&
+      (|rest| >= 4 ==> !IsQuartet(rest[..4])) &&
+      ok == EndsWell(rest)
   }
 
-  // basenc.c fills BASE64_LENGTH(3 * 1024) encoded bytes before decoding.
-  const DECODE_INPUT_BUFFER_BYTES: nat := 4096
-
-  ghost predicate CompleteBufferPrefixRelation(
-    source: BenchWorld.Bytes, buffered: BenchWorld.Bytes
-  )
+  // What is written for the data of the input, and whether GNU accepts it.
+  ghost predicate Converted(raw: Base64CmdRaw, data: Bytes, interrupted: bool, output: Bytes, ok: bool)
   {
-    |buffered| <= |source| && buffered == source[..|buffered|] &&
-    |buffered| % DECODE_INPUT_BUFFER_BYTES == 0 &&
-    |source| - |buffered| < DECODE_INPUT_BUFFER_BYTES
+    if raw.decode then Decoded(DecoderText(data, raw.ignoreGarbage, interrupted), output, ok)
+    else ok && exists encoded: Bytes :: Encoded(data, encoded) && Wrapped(encoded, Width(raw.wraps), output)
   }
 
-  ghost predicate CompletedInputBuffersRelation(
-    data: BenchWorld.Bytes, ignoreGarbage: bool, buffered: BenchWorld.Bytes
-  )
+  // Reading stopped before the end of the input. If only closing the input failed, all of it was read.
+  predicate Interrupted(input: Input, result: IOResult<Bytes>)
   {
-    if ignoreGarbage then
-      exists source: BenchWorld.Bytes, indices: seq<nat> ::
-        KeptInputRelation(data, true, source, indices) &&
-        CompleteBufferPrefixRelation(source, buffered)
-    else CompleteBufferPrefixRelation(data, buffered)
+    result.Err? && (input.Stdin? || (result.e.ReadFailure? && result.e.readStage == ReadFailed))
   }
 
-  ghost predicate InterruptedDecodeRelation(
-    data: BenchWorld.Bytes, ignoreGarbage: bool, output: BenchWorld.Bytes, ok: bool
-  )
+  // The report after `input` was read with `result`. A rejected input has its own diagnostic instead of the one
+  // for a failed read or close.
+  ghost predicate InputReport(raw: Base64CmdRaw, input: Input, result: IOResult<Bytes>, report: Report)
   {
-    exists buffered: BenchWorld.Bytes, kept: BenchWorld.Bytes, indices: seq<nat> ::
-      CompletedInputBuffersRelation(data, ignoreGarbage, buffered) &&
-      KeptInputRelation(buffered, false, kept, indices) &&
-      DecodeRelation(kept[..4 * (|kept| / 4)], output, ok)
+    exists output: Bytes, ok: bool ::
+      Converted(raw, C.ReadResultData(result), Interrupted(input, result), output, ok) &&
+      report == Report(
+        [Out(output),
+         Diag(if !ok then InvalidInputText
+              else if result.Err? then InputErrorText(input, result.e, ErrorReason(result.e))
+              else [])],
+        if ok && result.Ok? then 0 else 1)
   }
 
-  ghost predicate TransformAfterReadRelation(
-    cmd: Schema.Base64Cmd, data: BenchWorld.Bytes, stage: BenchWorld.FileReadStage,
-    output: BenchWorld.Bytes, ok: bool
-  )
-  {
-    if cmd.decode && stage == BenchWorld.ReadFailed then
-      InterruptedDecodeRelation(data, cmd.ignoreGarbage, output, ok)
-    else TransformRelation(cmd, data, output, ok)
-  }
-
-  ghost predicate TransformRelation(
-    cmd: Schema.Base64Cmd,
-    data: BenchWorld.Bytes,
-    output: BenchWorld.Bytes,
-    ok: bool
-  )
-  {
-    if cmd.decode then
-      exists kept: BenchWorld.Bytes, indices: seq<nat> ::
-        KeptInputRelation(data, cmd.ignoreGarbage, kept, indices) &&
-        DecodeRelation(kept, output, ok)
-    else
-      exists encoded: BenchWorld.Bytes ::
-        EncodeRelation(data, encoded) &&
-        WrappedRelation(encoded, cmd.wrapWidth, output) &&
-        ok
-  }
-
-  ghost predicate DecimalValueFromRelation(
-    text: string,
-    i: nat,
-    acc: nat,
-    value: nat
-  )
-    requires i <= |text|
-    decreases |text| - i
-  {
-    if i == |text| then
-      value == acc
-    else
-      '0' <= text[i] <= '9' &&
-      DecimalValueFromRelation(
-        text,
-        i + 1,
-        acc * 10 +
-        (((text[i] as int) - ('0' as int)) as nat),
-        value
-      )
-  }
-
-  ghost predicate DecimalValueRelation(text: string, value: nat)
-  {
-    |text| > 0 &&
-    DecimalValueFromRelation(text, 0, 0, value)
-  }
-
-  ghost predicate FirstInvalidWrap(
-    args: seq<Schema.WidthArg>,
-    i: nat
-  )
-    decreases |args|
-  {
-    i < |args| &&
-    if i == 0 then
-      !(exists value: nat ::
-          DecimalValueRelation(args[0].text, value))
-    else
-      exists value: nat ::
-        DecimalValueRelation(args[0].text, value) &&
-        FirstInvalidWrap(args[1..], i - 1)
-  }
-
-  ghost predicate AllWrapsValid(args: seq<Schema.WidthArg>)
-    decreases |args|
-  {
-    |args| == 0 ||
-    exists value: nat ::
-      DecimalValueRelation(args[0].text, value) &&
-      AllWrapsValid(args[1..])
-  }
-
-  ghost predicate InputsRelation(
-    operands: seq<string>,
-    inputs: seq<Schema.Input>
-  )
-  {
-    if |operands| == 0 then
-      |inputs| == 0
-    else
-      |inputs| > 0 &&
-      inputs[0] ==
-      (if operands[0] == "-"
-       then Schema.Stdin
-       else Schema.File(operands[0])) &&
-      InputsRelation(operands[1..], inputs[1..])
-  }
-
-  ghost predicate RunInputsRelation(
-    operands: seq<string>,
-    inputs: seq<Schema.Input>
-  )
-  {
-    if |operands| == 0 then
-      inputs == [Schema.Stdin]
-    else
-      InputsRelation(operands, inputs)
-  }
-
-  ghost predicate HelpSelected(raw: Schema.Base64CmdRaw)
-  {
-    raw.seenHelp &&
-    (!raw.seenVersion ||
-     raw.helpTokenIndex <= raw.versionTokenIndex) &&
-    forall i: nat | FirstInvalidWrap(raw.wrapArgs, i) ::
-      raw.helpTokenIndex <= raw.wrapArgs[i].tokenIndex
-  }
-
-  ghost predicate VersionSelected(raw: Schema.Base64CmdRaw)
-  {
-    raw.seenVersion &&
-    forall i: nat | FirstInvalidWrap(raw.wrapArgs, i) ::
-      raw.versionTokenIndex <= raw.wrapArgs[i].tokenIndex
-  }
-
-  ghost predicate RunOrExtraAtWidth(
-    raw: Schema.Base64CmdRaw,
-    width: nat,
-    cmd: Schema.Base64Cmd
-  )
-  {
-    if |raw.operands| > 1 then
-      cmd == Schema.Base64Cmd(
-        Schema.ModeExtraOperand(raw.operands[1]),
-        raw.seenDecode,
-        false,
-        width,
-        "",
-        []
-      )
-    else
-      exists inputs: seq<Schema.Input> ::
-        RunInputsRelation(raw.operands, inputs) &&
-        cmd == Schema.Base64Cmd(
-          Schema.ModeRun,
-          raw.seenDecode,
-          raw.seenIgnoreGarbage,
-          width,
-          "",
-          inputs
-        )
-  }
-
-  ghost predicate CommandRelation(
-    raw: Schema.Base64CmdRaw,
-    cmd: Schema.Base64Cmd
-  )
-  {
-    if HelpSelected(raw) then
-      cmd == Schema.Base64Cmd(
-        Schema.ModeHelp,
-        raw.seenDecode,
-        false,
-        76,
-        "",
-        []
-      )
-    else if VersionSelected(raw) then
-      cmd == Schema.Base64Cmd(
-        Schema.ModeVersion,
-        raw.seenDecode,
-        false,
-        76,
-        "",
-        []
-      )
-    else if |raw.wrapArgs| == 0 then
-      RunOrExtraAtWidth(raw, 76, cmd)
-    else if exists i: nat ::
-              FirstInvalidWrap(raw.wrapArgs, i) then
-      exists i: nat ::
-        FirstInvalidWrap(raw.wrapArgs, i) &&
-        cmd == Schema.Base64Cmd(
-          Schema.ModeInvalidWrap,
-          raw.seenDecode,
-          false,
-          76,
-          raw.wrapArgs[i].text,
-          []
-        )
-    else
-      exists width: nat ::
-        AllWrapsValid(raw.wrapArgs) &&
-        DecimalValueRelation(
-          raw.wrapArgs[|raw.wrapArgs| - 1].text,
-          width
-        ) &&
-        RunOrExtraAtWidth(raw, width, cmd)
-  }
-
-  twostate predicate InputTraceRelation(
-    cmd: Schema.Base64Cmd,
-    io: BenchIO.IO,
-    data: BenchWorld.Bytes,
-    errorOutput: BenchWorld.Bytes,
-    hadReadError: bool,
-    stage: BenchWorld.FileReadStage
-  )
+  // A refused -w value decides first, then --help or --version, then a second operand.
+  twostate predicate PreparedSpec(raw: Base64CmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    |cmd.inputs| == 1 &&
-    match cmd.inputs[0]
-    case Stdin =>
-      var read := IOContract.ObservedReadStdinResultFields(old(io.stdin()), old(io.trustedStreams()));
-      data == IOContract.ReadResultData(read) &&
-      errorOutput == (if read.Err? then StdinReadErrorMessage(read.e) else []) &&
-      hadReadError == read.Err? &&
-      stage == (if read.Err? then BenchWorld.ReadFailed else BenchWorld.ReadSucceeded)
-    case File(path) =>
-      match IOContract.ObservedReadFileResultFields(
-          old(io.fs()), old(io.trustedStreams()), path
-        )
-      case Ok(fileData) =>
-        data == fileData &&
-        errorOutput == [] &&
-        !hadReadError && stage == BenchWorld.ReadSucceeded
-      case Err(err) =>
-        data == IOContract.ReadFailureData(err) &&
-        errorOutput == ErrorMessage(path, err) &&
-        hadReadError && stage == (if err.ReadFailure? then err.readStage else BenchWorld.ReadSucceeded)
-  }
-
-  twostate predicate PreparedSpec(raw: Schema.Base64CmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    exists cmd: Schema.Base64Cmd ::
-      CommandRelation(raw, cmd) &&
-      (if cmd.mode == Schema.ModeHelp then
-         io.stdin() == old(io.stdin()) &&
-         plannedStdout == old(io.stdout()) + HelpText() &&
-         plannedStderr == old(io.stderr()) &&
-         exit == 0
-       else if cmd.mode == Schema.ModeVersion then
-         io.stdin() == old(io.stdin()) &&
-         plannedStdout == old(io.stdout()) + VersionText() &&
-         plannedStderr == old(io.stderr()) &&
-         exit == 0
-       else if cmd.mode == Schema.ModeInvalidWrap then
-         io.stdin() == old(io.stdin()) &&
-         plannedStdout == old(io.stdout()) &&
-         plannedStderr ==
-         old(io.stderr()) +
-         InvalidWrapMessage(cmd.invalidWrapValue) &&
-         exit == 1
-       else if cmd.mode != Schema.ModeRun then
-         match cmd.mode
-         case ModeExtraOperand(operand) =>
-           io.stdin() == old(io.stdin()) &&
-           plannedStdout == old(io.stdout()) &&
-           plannedStderr ==
-           old(io.stderr()) + ExtraOperandMessage(operand) &&
-           exit == 1
-         case _ =>
-           false
-       else
-         exists data: BenchWorld.Bytes,
-           errorOutput: BenchWorld.Bytes,
-           hadReadError: bool,
-           stage: BenchWorld.FileReadStage,
-           output: BenchWorld.Bytes,
-           ok: bool ::
-           InputTraceRelation(
-             cmd, io, data, errorOutput, hadReadError, stage
-           ) &&
-           TransformAfterReadRelation(
-             cmd, data, stage, output, ok
-           ) &&
-           io.stdin() ==
-           (if cmd.inputs[0].Stdin?
-            then IOContract.ObservedReadStdinRemainingFields(old(io.stdin()), old(io.trustedStreams()))
-            else old(io.stdin())) &&
-           plannedStdout == old(io.stdout()) + output &&
-           plannedStderr ==
-           old(io.stderr()) + (if cmd.decode && !ok then InvalidInputMessage() else errorOutput) &&
-           exit ==
-           (if hadReadError || !ok
-            then 1
-            else 0))
-  }
-
-  function Emits(raw: Schema.Base64CmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorText(message: string): string
-  {
-    "base64: write error: " + message + "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorText(message))
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.Base64CmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
+    if Refuses(raw.wraps) then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      exists i: nat | i < |raw.wraps| ::
+        !Refuses(raw.wraps[..i]) && RefusedWrap(raw.wraps[i]) &&
+        report == Rejected(InvalidWrapText(raw.wraps[i]), 1)
+    else if !raw.mode.ModeRun? || |raw.operands| > 1 then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == match raw.mode
+                case ModeHelp => Printed(HelpText(), 0)
+                case ModeVersion => Printed(VersionText(), 0)
+                case ModeRun => Rejected(ExtraOperandText(raw.operands[1]), 1)
     else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
+      var input := InputsOf(raw.operands)[0];
+      exists result: IOResult<Bytes>, after: InputState ::
+        InputRead(input, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, result) &&
+        io.stdin().bytes == after.bytes &&
+        InputReport(raw, input, result, report)
   }
 
-  twostate predicate Spec(raw: Schema.Base64CmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: Base64CmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

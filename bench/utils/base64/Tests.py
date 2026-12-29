@@ -1,12 +1,19 @@
 """Check base64 byte-transform parity against GNU coreutils and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -379,3 +387,169 @@ def test_escape_audit_missing_file(path: str) -> None:
         ref = run_system_base64([path], cwd)
         bench = run_bench_base64([path], cwd)
         assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+def assert_base64_exact(args: list[str], cwd: Path, *, input_data: bytes = b"") -> None:
+    assert_result_matches_reference(
+        run_system_base64(args, cwd, input_data=input_data),
+        run_bench_base64(args, cwd, input_data=input_data),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# A wrap size is a number as strtol reads it. One above INTMAX_MAX wraps nothing.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "+10",
+        " 10",
+        "\t7",
+        "-0",
+        "007",
+        "9223372036854775807",
+        "9223372036854775808",
+        "99999999999999999999999",
+        "-1",
+        "-99999999999999999999999",
+        "",
+        "+",
+        "1 ",
+        "- 1",
+        "0x10",
+    ],
+)
+def test_wrap_sizes_match_coreutils(tmp_path: Path, value: str) -> None:
+    # upstream: none - follows coreutils/src/basenc.c and gnulib xdectoimax
+    assert_base64_exact(["-w", value], tmp_path, input_data=b"hello, world")
+
+
+# A refused wrap size ends the run where it is read; a later bad option is not reached.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-w", "x", "--bogus"],
+        ["-w", "x", "-Z"],
+        ["--bogus", "-w", "x"],
+        ["--help", "--bogus"],
+        ["--version", "-Z"],
+        ["--help", "one", "two"],
+        ["-w", "3", "-w", "x", "-w", "y", "--help"],
+        ["-diZ"],
+        ["-dw"],
+        ["--decode=1"],
+        ["--help=x"],
+        ["--ignore-garbage="],
+        ["--wrap"],
+        ["--=x"],
+    ],
+)
+def test_early_exit_diagnostics_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/basenc/base64.pl
+    assert_base64_exact(args, tmp_path, input_data=b"a")
+
+
+# What is left of the input is decoded up to the first characters that are no quartet.
+@pytest.mark.parametrize(
+    "payload",
+    [b"YWJj!", b"Zm9vYg==!", b"YWJjZA=", b"YW=", b"YQ==YR==", b"A" * 4096 + b"!", b"AA==" * 1500],
+)
+@pytest.mark.parametrize("args", [["-d"], ["-di"]])
+def test_partial_decode_matches_coreutils(tmp_path: Path, args: list[str], payload: bytes) -> None:
+    # upstream: none - follows gnulib base64_decode_ctx
+    assert_base64_exact(args, tmp_path, input_data=payload)
+
+
+# Long inputs are encoded and decoded across the buffers of GNU.
+@pytest.mark.parametrize("size", [30719, 30720, 30721, 70000])
+def test_long_input_matches_coreutils(tmp_path: Path, size: int) -> None:
+    # upstream: coreutils/tests/basenc/base64.pl
+    data = bytes(i % 251 for i in range(size))
+    assert_base64_exact([], tmp_path, input_data=data)
+    encoded = run_system_base64([], tmp_path, input_data=data)[0]
+    assert_base64_exact(["-d"], tmp_path, input_data=encoded)
+
+
+# A standard input that was never open fails to read; a named file is not affected.
+@pytest.mark.parametrize("args", [[], ["-"], ["-d"], ["a"], ["missing"], ["-w", "x"], ["--help"]])
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"YQ==")
+    options = {
+        "cwd": tmp_path,
+        "env": parity_env(),
+        "stdin": subprocess.DEVNULL,
+        "preexec_fn": partial(os.close, 0),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+    }
+    expected = subprocess.run(["base64", *args], executable=str(COREUTILS_BASE64), **options)
+    actual = run_candidate(BENCH_BASE64_DLL, args, **options)
+    assert (actual.stdout, actual.stderr, actual.returncode) == (
+        expected.stdout,
+        expected.stderr,
+        expected.returncode,
+    )
+
+
+# A failed write is reported after the diagnostics, with a reason only if output was still pending.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help"],
+        ["--version"],
+        ["a"],
+        ["-d", "a"],
+        ["-d", "bad"],
+        ["missing"],
+        ["empty"],
+        ["-w", "x"],
+    ],
+)
+def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"YQ==")
+    (tmp_path / "bad").write_bytes(b"YQ==!")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_BASE64, BENCH_BASE64_DLL, "base64", args, tmp_path, StdoutFailure.FULL
+    )
+
+
+# A closed standard output always gives a reason. GNU opens a named file on the free descriptor 1, so the
+# rejected input of `-d` is taken from standard input here (see base64.md).
+@pytest.mark.parametrize(
+    "args,payload",
+    [
+        (["--help"], b""),
+        (["a"], b""),
+        (["-d", "a"], b""),
+        (["-d"], b"YQ==!"),
+        (["-d"], b"!"),
+        (["missing"], b""),
+        (["empty"], b""),
+    ],
+)
+def test_closed_stdout_matches_coreutils(tmp_path: Path, args: list[str], payload: bytes) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    (tmp_path / "a").write_bytes(b"YQ==")
+    (tmp_path / "empty").write_bytes(b"")
+    assert_failing_stdout_matches_reference(
+        COREUTILS_BASE64,
+        BENCH_BASE64_DLL,
+        "base64",
+        args,
+        tmp_path,
+        StdoutFailure.CLOSED,
+        input_data=payload,
+    )
+
+
+# A file that cannot be read, and one that cannot be opened.
+@pytest.mark.parametrize("path", [".", "a/x", "", "/proc/self/mem"])
+def test_unreadable_file_matches_coreutils(tmp_path: Path, path: str) -> None:
+    # upstream: coreutils/tests/basenc/base64.pl
+    (tmp_path / "a").write_bytes(b"a")
+    for args in ([path], ["-d", path]):
+        assert_base64_exact(args, tmp_path)

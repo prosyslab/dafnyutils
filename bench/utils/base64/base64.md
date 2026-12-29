@@ -65,10 +65,15 @@ to permit distorted data to be decoded.
 
 ## Benchmark scope
 
-Implemented: standard input, `-` or one named file; encoding; `-d`/`--decode`;
-`-i`/`--ignore-garbage` while decoding; `-w`/`--wrap` (`-w 0` disables wrapping).
+Implemented: standard input, `-` or one named file; encoding; `-d`/`--decode`; `-i`/`--ignore-garbage` while
+decoding; `-w`/`--wrap` with every value that GNU accepts (`-w 0` disables wrapping, and so does a value above
+9223372036854775807); `--help`; `--version`.
 
-Not implemented:
+The other encodings of `basenc` are not part of this utility.
 
-- The broader `basenc` alphabet family.
-- Exact partial-output diagnostics for every malformed decode edge case.
+Differences from GNU, apart from those in [docs/core-api.md](../../../docs/core-api.md#reports-and-failed-writes):
+
+- GNU reads the input of `-d` in pieces of 4096 bytes and stops at the piece that it rejects, so a next reader of
+  a shared standard input gets what follows. The utility has read the whole input.
+- With standard output closed, GNU opens a named file on the free descriptor 1. If it then rejects that input
+  while decoding, it prints `base64: write error` without a reason; the utility adds `: Bad file descriptor`.
