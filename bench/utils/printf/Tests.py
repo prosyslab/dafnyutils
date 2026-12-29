@@ -1,12 +1,15 @@
 """Check printf parity for the verified literal, escape, and string-format subset."""
 
 import fcntl
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -326,6 +329,40 @@ def test_long_format_and_many_arguments_match_coreutils() -> None:
                 run_bench_printf(args, cwd),
                 ignore_stderr_when_exit_nonzero=False,
             )
+
+
+# The write error has a reason only if the flush at the end still had output to write.
+@pytest.mark.parametrize(
+    "args",
+    [["abc"], ["abc%z"], ["abc", "x"]],
+    ids=["output", "invalid-conversion", "excess-argument"],
+)
+def test_write_failure_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Covers close_stdout failure through /dev/full.
+    with open("/dev/full", "wb") as sink:
+        reference = subprocess.run(
+            ["printf", *args],
+            executable=str(COREUTILS_PRINTF),
+            cwd=tmp_path,
+            env=parity_env(),
+            stdout=sink,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        )
+        candidate = run_candidate(
+            BENCH_PRINTF_DLL,
+            args,
+            cwd=tmp_path,
+            env=parity_env(),
+            stdout=sink,
+            stderr=subprocess.PIPE,
+            text=False,
+            check=False,
+            timeout=BENCH_COMMAND_TIMEOUT_SEC,
+        )
+    assert (reference.stderr, reference.returncode) == (candidate.stderr, candidate.returncode)
+    assert reference.returncode == 1
 
 
 # Verify the argument schema and the implementation's proof obligations.
