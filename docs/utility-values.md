@@ -230,13 +230,17 @@ Otherwise it is what `GetCwd` returns or, after another error than a lack of
 memory, the result of the search upwards: the names of a chain of directories
 from the root to the working directory, or the failure that stops the chain at
 some height with an errno that the system gives for that operation; as in GNU it
-is the first step at that height that fails. The answers
-that count are those to requests that fit the state (`Fits`): the files and the
-name of the working directory are the real ones, and a handle or descriptor
-belongs to an open listing. `pwd` changes no entry, so a listing request also
-carries the namespace history of the start, and the listing that it reads was
-opened at it. Without this, a request that no state can answer with success would
-prove a failure without any call.
+is the first step at that height that fails. A failed `closedir` counts only after
+the listing was read through to its end or to the wanted entry, so an error of
+`readdir` comes first; a name on the way up, and the report of a missing entry,
+need a successful `closedir`. The answers that count are those to requests that
+fit the state (`Fits`) and that are about the directory of the step (`Concerns`):
+the files and the name of the working directory are the real ones, a listing that
+is read or closed is one of that directory, and so is the descriptor of `fchdir`
+and `fstat`. `pwd` changes no entry, so a listing request also carries the
+namespace history of the start, and the listing that it reads was opened at it.
+Without this, a request that no state can answer with success would prove a
+failure without any call.
 [`AscentPrepend` and `PathOfNames`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
 the chain and its text during the ascent, and `Called` turns each directory call
 into an answered operation. The specification also states that the file system

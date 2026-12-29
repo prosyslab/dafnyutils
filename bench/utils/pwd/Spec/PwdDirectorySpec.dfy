@@ -77,12 +77,33 @@ module PwdDirectorySpec {
        exists handle | handle in request.capabilities :: request.capabilities[handle].descriptor == [request.fd])
   }
 
-  // `request` asks for `operation` at the directory `place`, `name` being the entry that lstat examines,
+  // `request` is about the directory `place`. Reading and closing a listing are about the listed directory, and
+  // fstat is about the directory of its descriptor, wherever pwd stands. fchdir moves from `place` into the
+  // listing of its parent. The other calls act at the working directory.
+  ghost predicate Concerns(request: W.DirectoryRequest, place: W.DirectoryPosition)
+  {
+    match request.operation
+    case DirectoryReadNext =>
+      request.handle in request.capabilities && request.capabilities[request.handle].position == place
+    case DirectoryClose =>
+      request.handle in request.capabilities && request.capabilities[request.handle].position == place
+    case DirectoryFstat =>
+      exists handle | handle in request.capabilities ::
+        request.capabilities[handle].descriptor == [request.fd] && request.capabilities[handle].position == place
+    case DirectoryFchdir =>
+      request.position == place && place in request.topology.nodes &&
+      exists handle | handle in request.capabilities ::
+        request.capabilities[handle].descriptor == [request.fd] &&
+        request.capabilities[handle].position == request.topology.nodes[place].parent
+    case _ => request.position == place
+  }
+
+  // `request` asks for `operation` on the directory `place`, `name` being the entry that lstat examines,
   // and the system answers it with `response`.
   ghost predicate Answers(machine: Machine, request: W.DirectoryRequest, operation: W.DirectoryOperation,
                           place: W.DirectoryPosition, name: string, response: W.DirectoryResponse)
   {
-    request.operation == operation && request.position == place && request.name == name &&
+    request.operation == operation && Concerns(request, place) && request.name == name &&
     request.topology == machine.tree && Fits(machine, request) && machine.answers(request) == response &&
     C.DirectoryResponseFields(request, response)
   }
@@ -159,11 +180,14 @@ module PwdDirectorySpec {
   }
 
   // `places` leads from a directory down to the working directory, and `names` are the names on the way.
+  // A name counts only if the listing that gave it was closed.
   ghost predicate Ascent(machine: Machine, root: W.HostInodeKey,
                          places: seq<W.DirectoryPosition>, names: seq<string>)
   {
     |places| == |names| + 1 && places[|names|] == machine.here && places[0] in machine.tree.nodes &&
-    (forall i: nat | i < |names| :: NamedChild(machine.tree, root, places[i], names[i], places[i + 1]))
+    (forall i: nat | i < |names| ::
+       NamedChild(machine.tree, root, places[i], names[i], places[i + 1]) &&
+       Succeeds(machine, W.DirectoryClose, places[i]))
   }
 
   // No entry of `above` matches `child`, apart from entries that lstat cannot examine.
@@ -174,6 +198,30 @@ module PwdDirectorySpec {
     forall name | name in parent.entries && EntryMatches(parent.status, parent.entries[name], child) ::
       NeedsLstat(parent.status, parent.entries[name], child) &&
       exists err: int :: Refused(machine, W.DirectoryEntryLstat, above, name, err)
+  }
+
+  // The listing `handle` of `above` was read without a failure, up to its end or to an entry for `child`.
+  ghost predicate ReadThrough(machine: Machine, above: W.DirectoryPosition, child: W.FileStatus, handle: int)
+    requires above in machine.tree.nodes
+  {
+    var parent := machine.tree.nodes[above];
+    exists request: W.DirectoryRequest, response: W.DirectoryResponse ::
+      Answers(machine, request, W.DirectoryReadNext, above, "", response) && request.handle == handle &&
+      response.err == 0 &&
+      (response.read.DirectoryEnd? ||
+       (response.read.name in parent.entries &&
+        EntryMatches(parent.status, parent.entries[response.read.name], child)))
+  }
+
+  // Closing a listing of `above` that was read through fails with `err`. A listing that could not be read is
+  // closed too, but then the failed read is the cause.
+  ghost predicate CloseRefused(machine: Machine, above: W.DirectoryPosition, child: W.FileStatus, err: int)
+    requires above in machine.tree.nodes
+  {
+    err != 0 &&
+    exists request: W.DirectoryRequest, response: W.DirectoryResponse ::
+      Answers(machine, request, W.DirectoryClose, above, "", response) && response.err == err &&
+      ReadThrough(machine, above, child, request.handle)
   }
 
   // The operation succeeds.
@@ -203,7 +251,8 @@ module PwdDirectorySpec {
     (Succeeds(machine, W.DirectoryFstat, above) || Succeeds(machine, W.DirectoryCurrentStatus, above))
   }
 
-  // The search stops between the directory `below` and its parent. The cause is the first step that fails.
+  // The search stops between the directory `below` and its parent. The cause is the first step that fails; a
+  // failure of closing the listing counts only after it was read through.
   ghost predicate ParentStops(machine: Machine, below: W.DirectoryPosition, cause: ParentCause)
     requires below in machine.tree.nodes
   {
@@ -218,9 +267,10 @@ module PwdDirectorySpec {
       (Refused(machine, W.DirectoryFstat, above, "", err) || Refused(machine, W.DirectoryCurrentStatus, above, "", err))
     case ReadFailed(err) =>
       Examines(machine, below) &&
-      (Refused(machine, W.DirectoryReadNext, above, "", err) || Refused(machine, W.DirectoryClose, above, "", err))
+      (Refused(machine, W.DirectoryReadNext, above, "", err) ||
+       (above in machine.tree.nodes && CloseRefused(machine, above, machine.tree.nodes[below].status, err)))
     case EntryMissing =>
-      Examines(machine, below) &&
+      Examines(machine, below) && Succeeds(machine, W.DirectoryClose, above) &&
       above in machine.tree.nodes && NoEntryMatches(machine, above, machine.tree.nodes[below].status)
   }
 

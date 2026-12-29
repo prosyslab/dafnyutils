@@ -117,9 +117,11 @@ module PwdRecoveryCore {
                             machine.tree.nodes[io.directoryPosition()].entries.Keys, |machine.history|)
     modifies io.directoryStateRegion, io.statusObservationsRegion
     ensures Shows(io, machine) && io.directoryPosition() == old(io.directoryPosition())
-    ensures handle in io.directoryCapabilities()
+    ensures handle in io.directoryCapabilities() &&
+            io.directoryCapabilities()[handle].position == io.directoryPosition()
     ensures readErr != 0 ==>
               Refused(machine, W.DirectoryReadNext, io.directoryPosition(), "", readErr)
+    ensures readErr == 0 ==> ReadThrough(machine, io.directoryPosition(), child, handle)
     ensures var above := io.directoryPosition();
             readErr == 0 && name != "" ==>
               name in machine.tree.nodes[above].entries &&
@@ -128,7 +130,8 @@ module PwdRecoveryCore {
   {
     hide *;
     reveal Shows(), CwdNamed(), NextRequest(), W.InodeChildNameValid();
-    assert handle in io.directoryCapabilities() by {
+    assert handle in io.directoryCapabilities() &&
+           io.directoryCapabilities()[handle].position == io.directoryPosition() by {
       reveal Native.Listing();
     }
     name, readErr := "", 0;
@@ -148,6 +151,7 @@ module PwdRecoveryCore {
                               |machine.history|);
       Native.ViewsOfModel(io);
       assert handle in io.directoryCapabilities() &&
+             io.directoryCapabilities()[handle].position == above &&
              io.directoryCapabilities()[handle].openedVersion == |machine.history| by {
         reveal Native.Listing();
       }
@@ -164,7 +168,10 @@ module PwdRecoveryCore {
                                io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
       Native.OperationCapabilities(request, machine.answers, response, io.directoryPosition(),
                                    io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-      Proof.Called(machine, request, response);
+      assert Concerns(request, above) by {
+        reveal Concerns();
+      }
+      Proof.Called(machine, above, request, response);
       if read.Err? {
         readErr := C.ResultErrno(read);
         return;
@@ -175,6 +182,9 @@ module PwdRecoveryCore {
         reveal C.DirectoryReadResultFields();
       }
       if read.v.DirectoryEnd? {
+        assert ReadThrough(machine, above, child, handle) by {
+          reveal ReadThrough();
+        }
         assert NoEntryMatches(machine, above, child) by {
           reveal NoEntryMatches(), Passed();
         }
@@ -202,7 +212,10 @@ module PwdRecoveryCore {
                                  io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
         Native.OperationCapabilities(lstatRequest, machine.answers, lstat, io.directoryPosition(),
                                      io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-        Proof.Called(machine, lstatRequest, lstat);
+        assert Concerns(lstatRequest, above) by {
+          reveal Concerns();
+        }
+        Proof.Called(machine, above, lstatRequest, lstat);
         if status.Err? {
           assert Passed(machine, above, child, found) by {
             reveal Passed(), EntryMatches(), NeedsLstat();
@@ -223,12 +236,20 @@ module PwdRecoveryCore {
         assert EntryMatches(parent, entries[found], child) by {
           reveal EntryMatches(), NeedsLstat();
         }
+        assert ReadThrough(machine, above, child, handle) by {
+          assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
+          reveal ReadThrough(), EntryMatches(), NeedsLstat();
+        }
         name := found;
         return;
       }
       if inode == child.hostKey.inode {
         assert EntryMatches(parent, entries[found], child) by {
           reveal EntryMatches(), NeedsLstat();
+        }
+        assert ReadThrough(machine, above, child, handle) by {
+          assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
+          reveal ReadThrough(), EntryMatches(), NeedsLstat();
         }
         name := found;
         return;
@@ -270,7 +291,10 @@ module PwdRecoveryCore {
     Native.ResponseErrnos(open, response);
     Native.OperationPosition(open, machine.answers, response, io.directoryPosition(),
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Proof.Called(machine, open, response);
+    assert Concerns(open, below) by {
+      reveal Concerns();
+    }
+    Proof.Called(machine, below, open, response);
     if openResult.Err? {
       stopped := [OpenFailed(C.ResultErrno(openResult))];
       assert ParentStops(machine, below, stopped[0]) by {
@@ -341,7 +365,10 @@ module PwdRecoveryCore {
                                  io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
     Native.MovedCwd(move, machine.answers, movement, io.directoryPosition(), io.directoryCapabilities(),
                     io.directoryOrdinal(), io.statusCursor(), io.fs());
-    Proof.Called(machine, move, movement);
+    assert Concerns(move, below) by {
+      reveal Concerns(), Native.Listing();
+    }
+    Proof.Called(machine, below, move, movement);
     if moved.Err? {
       stopped := [ChdirFailed(C.ResultErrno(moved))];
       assert ParentStops(machine, below, stopped[0]) by {
@@ -385,7 +412,10 @@ module PwdRecoveryCore {
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
     Native.OperationCapabilities(examine, machine.answers, examined, io.directoryPosition(),
                                  io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Proof.Called(machine, examine, examined);
+    assert Concerns(examine, above) by {
+      reveal Concerns(), Native.Listing();
+    }
+    Proof.Called(machine, above, examine, examined);
     if status.Err? {
       stopped := [StatusFailed(C.ResultErrno(status))];
       assert ParentStops(machine, below, stopped[0]) by {
@@ -423,7 +453,8 @@ module PwdRecoveryCore {
               name in machine.tree.nodes[above].entries &&
               EntryMatches(machine.tree.nodes[above].status, machine.tree.nodes[above].entries[name],
                            machine.tree.nodes[below].status) &&
-              parent.hostKey == machine.tree.nodes[above].status.hostKey
+              parent.hostKey == machine.tree.nodes[above].status.hostKey &&
+              Succeeds(machine, W.DirectoryClose, above)
   {
     hide *;
     reveal Shows(), CwdNamed(), NextRequest();
@@ -450,11 +481,23 @@ module PwdRecoveryCore {
     Native.ResponseErrnos(close, response);
     Native.OperationPosition(close, machine.answers, response, io.directoryPosition(),
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Proof.Called(machine, close, response);
+    assert Concerns(close, above) by {
+      reveal Concerns();
+    }
+    Proof.Called(machine, above, close, response);
+    assert closed.Ok? ==> Succeeds(machine, W.DirectoryClose, above) by {
+      reveal Succeeds(), C.DirectoryUnitResultFields();
+    }
     if readErr != 0 {
       stopped := [ReadFailed(readErr)];
     } else if closed.Err? {
       stopped := [ReadFailed(C.ResultErrno(closed))];
+      assert CloseRefused(machine, above, machine.tree.nodes[below].status, C.ResultErrno(closed)) by {
+        assert ReadThrough(machine, above, machine.tree.nodes[below].status, close.handle) by {
+          reveal ReadThrough(), EntryMatches(), NeedsLstat();
+        }
+        reveal CloseRefused();
+      }
     } else if name == "" {
       stopped := [EntryMissing];
       assert NoEntryMatches(machine, above, machine.tree.nodes[below].status) by {
@@ -492,7 +535,10 @@ module PwdRecoveryCore {
     Native.ResponseErrnos(request, response);
     Native.OperationPosition(request, machine.answers, response, io.directoryPosition(),
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Proof.Called(machine, request, response);
+    assert Concerns(request, machine.here) by {
+      reveal Concerns();
+    }
+    Proof.Called(machine, machine.here, request, response);
     assert Shows(io, machine) by {
       reveal Shows();
     }
@@ -553,7 +599,10 @@ module PwdRecoveryCore {
     Native.ResponseErrnos(here, examined);
     Native.OperationPosition(here, machine.answers, examined, io.directoryPosition(),
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
-    Proof.Called(machine, here, examined);
+    assert Concerns(here, machine.here) by {
+      reveal Concerns();
+    }
+    Proof.Called(machine, machine.here, here, examined);
     if current.Err? {
       outcome := DirectoryFailed(CurrentDirectoryStatusFailed(C.ResultErrno(current)));
       assert Searched(machine, outcome) by {

@@ -53,7 +53,10 @@ module PwdLogicalCore {
                              io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor()) by {
       reveal C.DirectoryOperationSpec();
     }
-    Proof.Called(machine, request, response);
+    assert Concerns(request, machine.here) by {
+      reveal Concerns();
+    }
+    Proof.Called(machine, machine.here, request, response);
     accepted := dot.Ok? && dot.v.hostKey == named.v.hostKey;
     assert PwdExamined(machine, pwd, accepted) by {
       reveal PwdExamined(), C.DirectoryStatusResultFields();

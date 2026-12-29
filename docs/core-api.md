@@ -813,8 +813,9 @@ valid model/provider values; native postconditions do not manufacture an old
 state invariant. Pwd performs its GNU parent walk in task-owned code and proofs,
 including ordered entry search, conditional lstat for zero or cross-device raw
 inodes, memory-error precedence, fallback selection, real cwd movement and
-output. Its receipt chain preserves an earlier readdir errno over cleanup-close
-errno. None of these primitives implements robust_getcwd for the utility.
+output. Its specification reports a failed close only after the listing was read
+through, so an earlier readdir errno comes before the errno of the cleanup close.
+None of these primitives implements robust_getcwd for the utility.
 
 ## CLI and pure helpers
 

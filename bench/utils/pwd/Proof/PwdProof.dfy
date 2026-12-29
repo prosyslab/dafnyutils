@@ -6,16 +6,19 @@ module PwdProof {
   import C = IOContract
   import opened PwdDirectorySpec
 
-  lemma Called(machine: Machine, request: W.DirectoryRequest, response: W.DirectoryResponse)
+  lemma Called(machine: Machine, place: W.DirectoryPosition, request: W.DirectoryRequest,
+               response: W.DirectoryResponse)
     requires request.topology == machine.tree && machine.answers(request) == response
     requires Fits(machine, request) && C.DirectoryResponseFields(request, response)
-    ensures Answered(machine, request.operation, request.position, request.name, response)
+    requires Concerns(request, place)
+    ensures Answers(machine, request, request.operation, place, request.name, response)
+    ensures Answered(machine, request.operation, place, request.name, response)
     ensures response.err != 0 ==>
-              Refused(machine, request.operation, request.position, request.name, response.err)
+              Refused(machine, request.operation, place, request.name, response.err)
   {
     hide *;
     reveal Answered(), Answers(), Refused();
-    assert Answers(machine, request, request.operation, request.position, request.name, response);
+    assert Answers(machine, request, request.operation, place, request.name, response);
   }
 
   lemma StatusCalled(machine: Machine, before: nat, after: nat, path: W.Path, follow: bool,
@@ -40,6 +43,7 @@ module PwdProof {
                       names: seq<string>, above: W.DirectoryPosition, name: string)
     requires Ascent(machine, root, places, names)
     requires NamedChild(machine.tree, root, above, name, places[0])
+    requires Succeeds(machine, W.DirectoryClose, above)
     ensures Ascent(machine, root, [above] + places, [name] + names)
   {
     hide *;
@@ -48,6 +52,7 @@ module PwdProof {
     var extended := [name] + names;
     forall i: nat | i < |extended|
       ensures NamedChild(machine.tree, root, longer[i], extended[i], longer[i + 1])
+      ensures Succeeds(machine, W.DirectoryClose, longer[i])
     {
       if i > 0 {
         assert longer[i] == places[i - 1] && longer[i + 1] == places[i] && extended[i] == names[i - 1];

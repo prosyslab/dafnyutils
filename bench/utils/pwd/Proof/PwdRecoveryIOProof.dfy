@@ -124,6 +124,9 @@ module PwdRecoveryIOProof {
     ensures request.operation == DirectoryGetDescriptor && request.handle in request.capabilities ==>
               request.handle in capabilities &&
               capabilities[request.handle].position == request.capabilities[request.handle].position
+    ensures request.operation == DirectoryReadNext && request.handle in request.capabilities ==>
+              request.handle in capabilities &&
+              capabilities[request.handle].position == request.capabilities[request.handle].position
     ensures request.operation == DirectoryReadNext && request.handle in request.capabilities &&
             request.capabilities[request.handle].openedVersion == |request.namespaceHistory| &&
             response.err == 0 && response.read.DirectoryItem? ==>
