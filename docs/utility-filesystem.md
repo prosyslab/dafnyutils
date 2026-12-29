@@ -74,24 +74,22 @@ that already-established result. Failed copies do not imply rollback.
 
 ### Implementation
 
-[DuCore.Prepare](../bench/utils/du/Impl/DuCore.dfy#L101) reads each operand in order and
-prints its returned byte length and pathname, or appends its read diagnostic.
-It continues after failed operands and remembers whether any failed. This
-implementation covers apparent byte counts of readable file operands with the
-byte-count options selected;
-unsupported accounting requests produce an explicit error. It does not implement
-a general recursive disk-allocation traversal.
+[DuCore.Prepare](../bench/utils/du/Impl/DuCore.dfy) first takes every SIZE of
+`--block-size` in command-line order and ends the run at the first one that GNU
+refuses. `ListFiles` then asks for the status of each operand without following a
+final symbolic link, so no file is read. It remembers the device and inode
+numbers of the files that it has seen and lists each file once. Directory
+operands are reported as unsupported.
 
 ### Proof idea
 
-[DuSpec.RunRelation](../bench/utils/du/Spec/DuSpec.dfy#L191) requires an observation for
-every operand, a corresponding count or error fragment, and partitions proving
-that the fragments concatenate in operand order. Successful count fragments use
-`|data|`; the normal exit is nonzero exactly when some observation is an error.
-The implementation's prefix accumulators are converted into these finite witnesses
-by [DuProof.BuildRunWitness](../bench/utils/du/Proof/DuProof.dfy#L144) and
-[RunWitnessRefines](../bench/utils/du/Proof/DuProof.dfy#L237). The final bridge combines
-that relation with the trusted stream-write outcomes, including partial emission.
+[DuSpec.SizeOf](../bench/utils/du/Spec/DuSpec.dfy) says how GNU takes a SIZE: as a
+word, or as a number and a suffix, as `strtoumax` and gnulib read them.
+`DuProof.SizeUnique` shows that a SIZE has one reading, and `VerdictSaturates`
+lets the Core stop counting at 2^64.
+[DuSpec.Listed](../bench/utils/du/Spec/DuSpec.dfy) requires for every operand the
+name under which du looks at it, the answer of some status call on that name and
+the one write that the operand causes.
 
 ## link
 

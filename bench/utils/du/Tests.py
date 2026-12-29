@@ -1,13 +1,15 @@
 """Check du apparent-byte parity against GNU coreutils and verify proof surface."""
 
 import fcntl
-import re
+import os
 import tempfile
 from pathlib import Path
 
 import pytest
 
 from tools.test_support import (
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -15,6 +17,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -54,33 +57,34 @@ def build_du_once(request: pytest.FixtureRequest) -> None:
         fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
-def run_bench_du(args: list[str], cwd: Path) -> tuple[bytes, bytes, int]:
-    return run_bench_utility(BENCH_DU_DLL, args, cwd)
+def run_bench_du(
+    args: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> tuple[bytes, bytes, int]:
+    return run_bench_utility(BENCH_DU_DLL, args, cwd, env=env)
 
 
-def run_system_du(args: list[str], cwd: Path) -> tuple[bytes, bytes, int]:
-    return run_coreutils_utility(COREUTILS_DU, "du", args, cwd)
+def run_system_du(
+    args: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> tuple[bytes, bytes, int]:
+    return run_coreutils_utility(COREUTILS_DU, "du", args, cwd, env=env)
 
 
-def normalize_du_stderr(stderr: bytes) -> bytes:
-    text = stderr.decode("latin1")
-    text = re.sub(
-        r"Try '.*du --help' for more information\.\n",
-        "Try 'du --help' for more information.\n",
-        text,
-    )
-    return text.encode("latin1")
-
-
-def assert_du_parity(args: list[str], cwd: Path) -> None:
-    ref = run_system_du(args, cwd)
-    bench = run_bench_du(args, cwd)
+def assert_du_parity(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
     assert_result_matches_reference(
-        ref,
-        bench,
-        stderr_normalizer=normalize_du_stderr,
+        run_system_du(args, cwd, env),
+        run_bench_du(args, cwd, env),
         ignore_stderr_when_exit_nonzero=False,
     )
+
+
+def make_files(cwd: Path) -> None:
+    """Files of every kind that du counts without descending into a directory."""
+    (cwd / "file").write_bytes(b"abc")
+    (cwd / "other").write_bytes(b"payload")
+    (cwd / "link").symlink_to("file")
+    (cwd / "dangling").symlink_to("nowhere")
+    os.link(cwd / "file", cwd / "hard")
+    os.mkfifo(cwd / "fifo")
 
 
 def test_regular_file_bytes_match_coreutils() -> None:
@@ -138,52 +142,192 @@ def test_missing_file_diagnostic_matches_coreutils() -> None:
         assert_du_parity(["-b", "missing"], cwd)
 
 
-def test_invalid_option_matches_coreutils() -> None:
+# The size comes from the status: an unreadable file, a /proc file and a link are not read.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b", "unread"],
+        ["-b", "/proc/self/status"],
+        ["-b", "dangling", "link"],
+        ["-b", "fifo", "/dev/null"],
+    ],
+)
+def test_size_is_taken_from_the_status(args: list[str]) -> None:
+    # upstream: coreutils/tests/du/no-x.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+        (cwd / "unread").write_bytes(b"1234567")
+        (cwd / "unread").chmod(0)
+
+        assert_du_parity(args, cwd)
+
+
+# A file is counted once, also through a hard link, another spelling or a link given twice.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b", "file", "file", "other"],
+        ["-b", "hard", "file"],
+        ["-b", "file", "./file"],
+        ["-b", "link", "link", "file"],
+    ],
+)
+def test_repeated_files_are_counted_once(args: list[str]) -> None:
+    # upstream: coreutils/tests/du/hard-link.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+
+        assert_du_parity(args, cwd)
+
+
+# Names: empty operands, trailing slashes and names that need quoting.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b", "file", "", "other"],
+        ["-b", "file//", "file/"],
+        ["-b", "link/"],
+        ["-b", "no'file", "no file", "noé", "a" * 300],
+        ["-b", "--", "-b"],
+        ["-b", "-"],
+    ],
+)
+def test_operand_names_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/du/trailing-slash.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+
+        assert_du_parity(args, cwd)
+
+
+# The last of -b and -B decides the unit, and GNU refuses a bad SIZE where it stands.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-B", "1024", "-b", "other"],
+        ["-b", "--block-size=+01", "other"],
+        ["-b", "-B0b1", "other"],
+        ["-b", "--block-size=bogus", "other"],
+        ["-b", "-B1x", "other"],
+        ["-b", "-B", "08", "other"],
+        ["-b", "-B", "0K", "other"],
+        ["-b", "--block=1e", "other"],
+        ["-b", "-B", "18446744073709551616", "other"],
+        ["-b", "-B", "1Y", "other"],
+        ["-b", "-B", "", "other"],
+        ["-B", "x" * 100000, "-b", "other"],
+        ["-Z", "-Bx", "--help"],
+    ],
+)
+def test_block_size_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/du/apparent.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+
+        assert_du_parity(args, cwd)
+
+
+# GNU reports each command-line error and reads on; --help and --version still end the run.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bogus"],
+        ["-b", "-Z", "-Y", "file"],
+        ["-bZ", "file"],
+        ["--s", "file"],
+        ["--bytes=1", "file"],
+        ["-b", "file", "-B"],
+        ["-Z", "--help"],
+        ["-Z", "--version"],
+        ["--hel", "--bogus"],
+    ],
+)
+def test_command_line_errors_match_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/misc/invalid-opt.pl
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
+        make_files(cwd)
 
-        assert_du_parity(["--bogus"], cwd)
+        assert_du_parity(args, cwd)
 
 
-def test_help_and_version_exit_successfully() -> None:
+# POSIXLY_CORRECT ends the options at the first operand.
+def test_posixly_correct_stops_at_the_first_operand() -> None:
+    # upstream: none - getopt_long behavior that the shared reader follows.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+
+        assert_du_parity(["-b", "file", "-s"], cwd, env={**parity_env(), "POSIXLY_CORRECT": "1"})
+
+
+def test_help_and_version_match_coreutils() -> None:
     # upstream: coreutils/tests/help/help-version.sh
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
         for args in (["--help"], ["--version"]):
-            ref = run_system_du(args, cwd)
-            bench = run_bench_du(args, cwd)
-            assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+            assert_du_parity(args, cwd)
 
 
-def test_unsupported_default_accounting_reports_benchmark_diagnostic() -> None:
-    # upstream: none - Documents this benchmark slice's explicit rejection of default
-    # upstream-reason: allocated-block accounting.
+# A failed write ends the run at the first line that cannot be written.
+@pytest.mark.parametrize("failure", list(StdoutFailure))
+@pytest.mark.parametrize(
+    "args",
+    [["-b", "file"], ["-b", "missing", "file", "gone"], ["-b", "file", "file"], ["--version"]],
+)
+def test_failed_output_matches_coreutils(args: list[str], failure: StdoutFailure) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_files(cwd)
+
+        assert_failing_stdout_matches_reference(
+            COREUTILS_DU, BENCH_DU_DLL, "du", args, cwd, failure
+        )
+
+
+# Left-out features are reported as unsupported, never as invalid input.
+@pytest.mark.parametrize(
+    ("args", "feature"),
+    [
+        (["alpha.txt"], b"disk usage without '--bytes'"),
+        (["-b", "-B1024", "alpha.txt"], b"a unit other than one byte"),
+        (["--apparent-size", "alpha.txt"], b"a unit other than one byte"),
+        (["-b", "."], b"directory '.'"),
+        (["-b"], b"directory '.'"),
+        (["-bh", "alpha.txt"], b"option '-h'"),
+        (["-b", "--max-depth=1", "alpha.txt"], b"option '--max-depth'"),
+    ],
+)
+def test_left_out_features_report_benchmark_diagnostic(args: list[str], feature: bytes) -> None:
+    # upstream: none - Documents this benchmark slice's explicit rejection of left-out features.
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
         _ = (cwd / "alpha.txt").write_bytes(b"abcdef\n")
-        stdout, stderr, exit_code = run_bench_du(["alpha.txt"], cwd)
+        stdout, stderr, exit_code = run_bench_du(args, cwd)
 
     assert stdout == b""
-    assert stderr == b"du: this benchmark supports apparent byte counts only; use -b or --bytes\n"
+    assert stderr == b"du: " + feature + b" is not supported by this benchmark\n"
     assert exit_code == 1
 
 
 def test_deferred_du_regressions_inventory() -> None:
     # du/8gb.sh, du/long-from-unreadable.sh, du/no-deref.sh, and du/threshold.sh.
     # Not ported yet: default block accounting, recursive directory traversal,
-    # hard-link and inode accounting, symlink dereference policy, mount/device
-    # boundaries, huge sparse files, unreadable directories, thresholds, totals,
-    # and max-depth require filesystem metadata not carried by this World slice.
+    # inode mode, symlink dereference policy, mount/device boundaries, huge sparse
+    # files, unreadable directories, thresholds, totals, and max-depth.
     # Not ported yet: --files0-from requires NUL-delimited operand streams and
-    # directory-stdin exclusion checks outside this regular-file byte slice.
+    # directory-stdin exclusion checks outside this slice.
     # upstream: coreutils/tests/du/basic.sh
     # upstream: coreutils/tests/du/2g.sh
     # upstream: coreutils/tests/du/8gb.sh
     # upstream: coreutils/tests/du/bind-mount-dir-cycle.sh
     # upstream: coreutils/tests/du/files0-from.pl
     # upstream: coreutils/tests/du/files0-from-dir.sh
-    # upstream: coreutils/tests/du/hard-link.sh
     # upstream: coreutils/tests/du/inodes.sh
     # upstream: coreutils/tests/du/long-from-unreadable.sh
     # upstream: coreutils/tests/du/max-depth.sh
@@ -200,17 +344,17 @@ def test_du_verified_surface_targets(target: Path) -> None:
     run_dafny_verify(target)
 
 
-# Access errors use GNU's always-quoted shell rendering.
-@pytest.mark.parametrize("path", ["x'y", "x;y", "é"])
-def test_escape_audit_missing_file(path: str) -> None:
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        assert_du_parity(["-b", path], Path(tmp_dir))
-
-
-# A successful file name is printed as UTF-8 bytes.
+# A file name is printed as UTF-8 bytes.
 def test_escape_audit_success_unicode() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         cwd = Path(tmp_dir)
         name = "p2rhé3s1o5k-535"
         (cwd / name).write_bytes(b"content\n")
         assert_du_parity(["-b", name], cwd)
+
+
+# Access errors use GNU's always-quoted shell rendering.
+@pytest.mark.parametrize("path", ["x'y", "x;y", "é", "nl\nx"])
+def test_escape_audit_missing_file(path: str) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        assert_du_parity(["-b", path], Path(tmp_dir))

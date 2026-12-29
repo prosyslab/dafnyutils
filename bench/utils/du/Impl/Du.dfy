@@ -1,21 +1,18 @@
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/DuSchema.dfy"
+include "../../../core/CliSupport.dfy"
+include "../Spec/DuSpec.dfy"
 include "DuCore.dfy"
 include "../Proof/DuProof.dfy"
-include "../Spec/DuSpec.dfy"
 
 module Du {
   import BenchIO
-  import BenchWorld
-  import CliTypes
   import BenchItem
+  import CliTypes
   import S = DuSchema
+  import Spec = DuSpec
   import Core = DuCore
-  import DS = DuSpec
   import Proof = DuProof
 
-  class {:termination false} DuBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.DuCmdRaw> {
+  class DuBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.DuCmdRaw> {
     constructor()
     {
     }
@@ -30,33 +27,39 @@ module Du {
       schema := S.Schema();
     }
 
+    // GNU reports a command-line error and reads on.
     method ParseConfig() returns (cfg: CliTypes.ParseConfig)
     {
-      cfg := S.ParserConfig();
+      cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true);
     }
 
     method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.DuCmdRaw)
     {
-      raw := S.Decode(parsed);
+      raw := S.Decode(parsed, []);
     }
 
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
+    // After --help, --version or a refused SIZE nothing later matters.
+    method EndsEarly(raw: S.DuCmdRaw) returns (ends: bool)
     {
-      msg := S.ParseErrorMessage(err);
+      var stop, _, _ := Core.ReadSizes(raw.given);
+      ends := !raw.mode.ModeRun? || stop < |raw.given|;
     }
 
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<S.DuCmdRaw>)
+    method PlanParseFailure(result: CliTypes.ParseResult) returns (plan: CliTypes.CliPlan<S.DuCmdRaw>)
+      requires result.errors != []
+      decreases *
     {
-      var msg := S.ParseErrorMessage(err);
-      plan := CliTypes.CliEarlyExit(1, [], msg);
+      var raw := S.Decode(result.parsed, result.errors);
+      plan := CliTypes.CliRun(raw);
     }
 
     method RunCore(raw: S.DuCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdoutRegion, io.stderrRegion
-      ensures DS.Spec(raw, io, exit)
+      modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+      ensures Spec.Spec(raw, io, exit)
     {
-      exit := Core.RunCore(raw, io);
-      Proof.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

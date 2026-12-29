@@ -297,15 +297,21 @@ underlying devices.
 
 ## Benchmark scope
 
-Implemented: apparent-size byte counts for named regular files: `-b`/`--bytes`,
-`--apparent-size --block-size=1`, `-s`/`--summarize`, several operands in argument order,
-`--help` and `--version`.
+Implemented: apparent sizes in bytes of files that are not directories: `-b`/`--bytes`, or
+`-A`/`--apparent-size` with a `-B`/`--block-size` SIZE of 1 (such as `1`, `+1`, `0x1` or `'1`), where
+the last `-b` or `-B` counts; every SIZE that GNU refuses, with GNU's message; `-s`/`--summarize`;
+several operands in command-line order, each file listed once; long-option abbreviations, option
+permutation, `--`, `--help` and `--version`. The size comes from the status of a file, which is not
+read. A symbolic link without a slash after it is measured itself, and files other than regular files
+and links have the size 0.
 
 Not implemented:
 
-- Default block usage without `-b`: it is rejected with an explicit benchmark diagnostic because
-  allocated block counts are not modeled.
-- Recursive directory traversal, hard-link deduplication, inode mode, dereference policy, mount
-  and device boundaries, excludes, thresholds, totals, timestamps, max-depth, and sparse-file
-  and device behavior: all are outside the current `World` metadata model.
-- `--files0-from` and NUL-delimited operand streams.
+- Disk usage in blocks: a run without `-A` or `-b` is refused, also with `-B1`.
+- Sizes in another unit: `--apparent-size` without `-b` or `-B`, also when `DU_BLOCK_SIZE`,
+  `BLOCK_SIZE` or `BLOCKSIZE` asks for bytes, and every other SIZE of `-B`.
+- Directories: each directory operand, also the default `.`, gets the diagnostic that it is not
+  supported. The other operands are still listed, also a file that GNU counts inside that directory.
+- `-0`, `-a`, `-c`, `-d`, `-D`, `-H`, `-h`, `-k`, `-L`, `-l`, `-m`, `-P`, `-S`, `-t`, `-X`, `-x`,
+  `--exclude`, `--files0-from`, `--inodes`, `--si`, `--time` and `--time-style`. Their values are not
+  checked, so GNU's complaint about such a value is missing.

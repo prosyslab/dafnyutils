@@ -27,8 +27,8 @@ obligation:
   symbol: Du.DuBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: S.DuCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion
-          ensures DS.Spec(raw, io, exit)
+          modifies io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/du/Impl/DuCore.dfy

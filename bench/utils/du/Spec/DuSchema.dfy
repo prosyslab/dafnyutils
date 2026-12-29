@@ -1,174 +1,85 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
 include "../../../core/CliTypes.dfy"
 
 module DuSchema {
-  import Utf8 = Utf8Semantics
-  import BenchWorld
-  import CliTypes
+  import opened CliTypes
 
-  datatype DuMode = ModeRun | ModeHelp | ModeVersion | ModeUnsupportedAccounting
+  datatype DuMode = ModeRun | ModeHelp | ModeVersion
 
-  datatype DuCmdRaw = DuCmdRaw(
-    seenApparentSize: bool,
-    seenBytes: bool,
-    seenBlockSize: bool,
-    blockSize: string,
-    seenSummarize: bool,
-    seenHelp: bool,
-    seenVersion: bool,
-    helpTokenIndex: int,
-    versionTokenIndex: int,
-    operands: seq<string>
-  )
+  // What the command line says about the unit of the sizes, and its errors. `option` is the name by which
+  // GNU reports a refused SIZE: "-B" or "--block-size".
+  datatype Given = BytesGiven | SizeGiven(option: string, size: string) | BadOption(error: ParseError)
 
-  datatype DuCmd = DuCmd(
-    mode: DuMode,
-    byteCounts: bool,
-    summarize: bool,
-    operands: seq<string>
-  )
+  // `apparentSize`: --apparent-size or --bytes was read. `given` holds every --bytes, every SIZE of
+  // --block-size and every command-line error, in command-line order.
+  datatype DuCmdRaw = DuCmdRaw(mode: DuMode, apparentSize: bool, given: seq<Given>, operands: seq<string>)
 
-  function RequestedByteCounts(raw: DuCmdRaw): bool
+  // The options of GNU du in the order of its `longopts`; -k and -m have no long name.
+  method Schema() returns (schema: CliSchema)
   {
-    raw.seenBytes ||
-    (raw.seenApparentSize && raw.seenBlockSize && raw.blockSize == "1")
+    schema := CliSchema([
+                          UnsupportedOption(['a'], ["all"], NoArg),
+                          OptionDecl("du.apparent_size", ['A'], ["apparent-size"], NoArg),
+                          OptionDecl("du.block_size", ['B'], ["block-size"], ReqArg),
+                          OptionDecl("du.bytes", ['b'], ["bytes"], NoArg),
+                          UnsupportedOption(['l'], ["count-links"], NoArg),
+                          UnsupportedOption(['L'], ["dereference"], NoArg),
+                          UnsupportedOption(['D', 'H'], ["dereference-args"], NoArg),
+                          UnsupportedOption([], ["exclude"], ReqArg),
+                          UnsupportedOption(['X'], ["exclude-from"], ReqArg),
+                          UnsupportedOption([], ["files0-from"], ReqArg),
+                          UnsupportedOption(['h'], ["human-readable"], NoArg),
+                          UnsupportedOption([], ["inodes"], NoArg),
+                          UnsupportedOption([], ["si"], NoArg),
+                          UnsupportedOption(['d'], ["max-depth"], ReqArg),
+                          UnsupportedOption(['0'], ["null"], NoArg),
+                          UnsupportedOption(['P'], ["no-dereference"], NoArg),
+                          UnsupportedOption(['x'], ["one-file-system"], NoArg),
+                          UnsupportedOption(['S'], ["separate-dirs"], NoArg),
+                          OptionDecl("du.summarize", ['s'], ["summarize"], NoArg),
+                          UnsupportedOption(['c'], ["total"], NoArg),
+                          UnsupportedOption(['t'], ["threshold"], ReqArg),
+                          UnsupportedOption([], ["time"], OptArg),
+                          UnsupportedOption([], ["time-style"], ReqArg),
+                          OptionDecl("du.help", [], ["help"], NoArg, Exits),
+                          OptionDecl("du.version", [], ["version"], NoArg, Exits),
+                          UnsupportedOption(['k'], [], NoArg),
+                          UnsupportedOption(['m'], [], NoArg)
+                        ]);
   }
 
-  function RequestedMode(raw: DuCmdRaw): DuMode
+  // GNU reports a command-line error and reads on. The reader stops at the first --help or --version.
+  // --summarize changes nothing for a FILE that is not a directory.
+  method Decode(parsed: ParsedArgs, errors: seq<LocatedError>) returns (raw: DuCmdRaw)
   {
-    if raw.seenHelp && (!raw.seenVersion || raw.helpTokenIndex <= raw.versionTokenIndex) then
-      ModeHelp
-    else if raw.seenVersion then
-      ModeVersion
-    else if !RequestedByteCounts(raw) then
-      ModeUnsupportedAccounting
-    else
-      ModeRun
-  }
-
-  function EffectiveOperands(raw: DuCmdRaw): seq<string>
-  {
-    if |raw.operands| == 0 then ["."] else raw.operands
-  }
-
-  function Command(raw: DuCmdRaw): DuCmd
-  {
-    DuCmd(RequestedMode(raw), RequestedByteCounts(raw), raw.seenSummarize, EffectiveOperands(raw))
-  }
-
-  method Schema() returns (s: CliTypes.CliSchema)
-  {
-    s := CliTypes.CliSchema(
-      [
-        CliTypes.OptionDecl("du.apparent_size", ['A'], ["apparent-size"], CliTypes.NoArg),
-        CliTypes.OptionDecl("du.block_size", ['B'], ["block-size"], CliTypes.ReqArg),
-        CliTypes.OptionDecl("du.bytes", ['b'], ["bytes"], CliTypes.NoArg),
-        CliTypes.OptionDecl("du.summarize", ['s'], ["summarize"], CliTypes.NoArg),
-        CliTypes.OptionDecl("du.help", [], ["help"], CliTypes.NoArg),
-        CliTypes.OptionDecl("du.version", [], ["version"], CliTypes.NoArg)
-      ],
-      true
-    );
-  }
-
-  method ParserConfig() returns (cfg: CliTypes.ParseConfig)
-  {
-    cfg := CliTypes.ParseConfig(CliTypes.GNU_Permute, true, true, true);
-  }
-
-  method Decode(p: CliTypes.ParsedArgs) returns (raw: DuCmdRaw)
-  {
-    var seenApparentSize := false;
-    var seenBytes := false;
-    var seenBlockSize := false;
-    var blockSize := "";
-    var seenSummarize := false;
-    var seenHelp := false;
-    var seenVersion := false;
-    var helpTokenIndex := -1;
-    var versionTokenIndex := -1;
-
-    var i := 0;
-    while i < |p.options|
-      decreases |p.options| - i
+    raw := DuCmdRaw(ModeRun, false, [], parsed.positionals);
+    var reported := 0;
+    for i := 0 to |parsed.options|
+      invariant 0 <= reported <= |errors|
     {
-      var occ := p.options[i];
-      if occ.key == "du.apparent_size" {
-        seenApparentSize := true;
+      while reported < |errors| && errors[reported].optionsBefore <= i
+        invariant 0 <= reported <= |errors|
+      {
+        raw := raw.(given := raw.given + [BadOption(errors[reported].error)]);
+        reported := reported + 1;
       }
-      if occ.key == "du.block_size" {
-        match occ.value
-        case Some(value) =>
-          seenBlockSize := true;
-          blockSize := value;
-        case None =>
-      }
-      if occ.key == "du.bytes" {
-        seenBytes := true;
-        seenApparentSize := true;
-        seenBlockSize := true;
-        blockSize := "1";
-      }
-      if occ.key == "du.summarize" {
-        seenSummarize := true;
-      }
-      if occ.key == "du.help" {
-        seenHelp := true;
-        if helpTokenIndex == -1 || occ.tokenIndex < helpTokenIndex {
-          helpTokenIndex := occ.tokenIndex;
+      var option := parsed.options[i];
+      match option.key
+      case "du.help" => return raw.(mode := ModeHelp);
+      case "du.version" => return raw.(mode := ModeVersion);
+      case "du.apparent_size" => raw := raw.(apparentSize := true);
+      case "du.bytes" => raw := raw.(apparentSize := true, given := raw.given + [BytesGiven]);
+      case "du.block_size" =>
+        if option.value.Some? {
+          var name := match option.src case Short(_) => "-B" case Long(long) => "--" + long;
+          raw := raw.(given := raw.given + [SizeGiven(name, option.value.value)]);
         }
-      }
-      if occ.key == "du.version" {
-        seenVersion := true;
-        if versionTokenIndex == -1 || occ.tokenIndex < versionTokenIndex {
-          versionTokenIndex := occ.tokenIndex;
-        }
-      }
-      i := i + 1;
+      case _ =>
     }
-
-    raw := DuCmdRaw(
-      seenApparentSize,
-      seenBytes,
-      seenBlockSize,
-      blockSize,
-      seenSummarize,
-      seenHelp,
-      seenVersion,
-      helpTokenIndex,
-      versionTokenIndex,
-      p.positionals
-    );
-  }
-
-  function ParseErrorText(e: CliTypes.ParseError): string
-  {
-    if e.kind == CliTypes.UnknownOption || e.kind == CliTypes.UnexpectedValue then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "du: unrecognized option '" + e.rawToken + "'\n" +
-        "Try 'du --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "du: invalid option -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'du --help' for more information.\n"
-      else
-        "du: invalid option\nTry 'du --help' for more information.\n"
-    else if e.kind == CliTypes.MissingValue then
-      if |e.rawToken| > 2 && e.rawToken[0] == '-' && e.rawToken[1] == '-' then
-        "du: option '" + e.rawToken + "' requires an argument\n" +
-        "Try 'du --help' for more information.\n"
-      else if |e.rawToken| > 1 && e.rawToken[0] == '-' then
-        "du: option requires an argument -- '" + [e.rawToken[1]] + "'\n" +
-        "Try 'du --help' for more information.\n"
-      else
-        "du: option requires an argument\nTry 'du --help' for more information.\n"
-    else
-      "du: option '" + e.rawToken + "' is ambiguous\n" +
-      "Try 'du --help' for more information.\n"
-  }
-
-  method ParseErrorMessage(e: CliTypes.ParseError) returns (message: BenchWorld.Bytes)
-  {
-    message := Utf8.Encode(ParseErrorText(e));
+    while reported < |errors|
+      invariant 0 <= reported <= |errors|
+    {
+      raw := raw.(given := raw.given + [BadOption(errors[reported].error)]);
+      reported := reported + 1;
+    }
   }
 }

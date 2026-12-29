@@ -1,311 +1,164 @@
 include "../Spec/DuSpec.dfy"
-include "../../../core/World.dfy"
-include "../Spec/DuSchema.dfy"
-include "../Impl/DuCore.dfy"
 
 module DuProof {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
-  import BenchWorld
-  import Schema = DuSchema
-  import Core = DuCore
-  import Spec = DuSpec
+  import opened BenchWorld
+  import opened Emission
+  import opened DuSchema
+  import opened DuSpec
 
-  lemma OutputSegment(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    count: nat,
-    i: nat
-  )
-    requires i < count <= |cmd.operands|
-    ensures |Core.PrefixOutputCore(cmd, preFs, preStreams, i + 1)| <=
-            |Core.PrefixOutputCore(cmd, preFs, preStreams, count)|
-    ensures Core.PrefixOutputCore(cmd, preFs, preStreams, count)[
-            |Core.PrefixOutputCore(cmd, preFs, preStreams, i)|..
-            |Core.PrefixOutputCore(cmd, preFs, preStreams, i + 1)|
-            ] == Spec.OutputPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i))
-    decreases count - i
+  // A number that is too large stays at the limit while it is read.
+  function Saturated(value: nat): nat
   {
-    if i + 1 < count {
-      OutputSegment(cmd, preFs, preStreams, count - 1, i);
-      assert Core.PrefixOutputCore(cmd, preFs, preStreams, count) ==
-             Core.PrefixOutputCore(cmd, preFs, preStreams, count - 1) +
-             Spec.OutputPieceSpec(
-               cmd.operands[count - 1],
-               Core.ReadResultCore(cmd, preFs, preStreams, count - 1)
-             );
+    if value < Limit then value else Limit
+  }
+
+  lemma SaturatedStep(value: nat, base: nat, digit: nat)
+    requires 0 < base
+    ensures Saturated(Saturated(value) * base + digit) == Saturated(value * base + digit)
+  {
+    if value >= Limit {
+      assert Limit * base >= Limit;
+      assert value * base >= value;
+    }
+  }
+
+  lemma ValueOfNext(text: string, start: nat, end: nat, base: nat)
+    requires start <= end < |text|
+    ensures ValueOf(text[start..end + 1], base) == ValueOf(text[start..end], base) * base + DigitValue(text[end])
+  {
+    assert text[start..end + 1][..end - start] == text[start..end];
+  }
+
+  lemma PowPositive(base: nat, exponent: nat)
+    requires 0 < base
+    ensures 0 < Pow(base, exponent)
+  {
+  }
+
+  // The verdict does not depend on how large a number that is too large is.
+  lemma VerdictSaturates(value: nat, rest: string)
+    ensures Verdict(Saturated(value), rest) == Verdict(value, rest)
+  {
+    if value >= Limit && rest != "" && Power(rest[0]) != 0 {
+      var unit: nat := if SuffixLength(rest) == 2 then 1000 else 1024;
+      var scale := Pow(unit, Power(rest[0]));
+      PowPositive(unit, Power(rest[0]));
+      assert value * scale >= value;
+      assert Limit * scale >= Limit;
+    }
+  }
+
+  lemma RunUnique(text: string, from: nat, first: nat, second: nat, digits: string)
+    requires Run(text, from, first, digits) && Run(text, from, second, digits)
+    ensures first == second
+  {
+    if first < second {
+      assert text[first] in digits;
+    } else if second < first {
+      assert text[second] in digits;
+    }
+  }
+
+  lemma LeadingNumberUnique(text: string, first: Lead, second: Lead)
+    requires LeadingNumber(text, first) && LeadingNumber(text, second)
+    ensures first == second
+  {
+    var blank1: nat :| Run(text, 0, blank1, Blanks) &&
+                       var at := if blank1 < |text| && text[blank1] == '+' then blank1 + 1 else blank1;
+                       if at < |text| && text[at] in "0123456789" then NumberAt(text, at, first)
+                       else if text != "" && text[0] in "eEgGkKmMpPtTyYzZ" then first == Number(1, text)
+                       else first == NoNumber;
+    var blank2: nat :| Run(text, 0, blank2, Blanks) &&
+                       var at := if blank2 < |text| && text[blank2] == '+' then blank2 + 1 else blank2;
+                       if at < |text| && text[at] in "0123456789" then NumberAt(text, at, second)
+                       else if text != "" && text[0] in "eEgGkKmMpPtTyYzZ" then second == Number(1, text)
+                       else second == NoNumber;
+    RunUnique(text, 0, blank1, blank2, Blanks);
+    var at := if blank1 < |text| && text[blank1] == '+' then blank1 + 1 else blank1;
+    if at < |text| && text[at] in "0123456789" {
+      var radix := RadixAt(text, at);
+      var end1: nat :| Run(text, radix.start, end1, radix.digits) &&
+                       first == Number(ValueOf(text[radix.start..end1], radix.base), text[end1..]);
+      var end2: nat :| Run(text, radix.start, end2, radix.digits) &&
+                       second == Number(ValueOf(text[radix.start..end2], radix.base), text[end2..]);
+      RunUnique(text, radix.start, end1, end2, radix.digits);
+    }
+  }
+
+  lemma SizeUnique(text: string, first: SizeReading, second: SizeReading)
+    requires SizeOf(text, first) && SizeOf(text, second)
+    ensures first == second
+  {
+    var size := if text != "" && text[0] == '\'' then text[1..] else text;
+    if !(size != "" && (size <= "human-readable" || size <= "si")) {
+      var lead1: Lead :|
+        LeadingNumber(size, lead1) &&
+        first == match lead1 case NoNumber => NotASize case Number(value, rest) => Verdict(value, rest);
+      var lead2: Lead :|
+        LeadingNumber(size, lead2) &&
+        second == match lead2 case NoNumber => NotASize case Number(value, rest) => Verdict(value, rest);
+      LeadingNumberUnique(size, lead1, lead2);
+    }
+  }
+
+  // Whether sizes are in bytes after one more word of the command line.
+  lemma InBytesNext(given: seq<Given>, i: nat, inBytes: bool, reading: SizeReading)
+    requires i < |given| && (inBytes <==> InBytes(given[..i]))
+    requires given[i].SizeGiven? ==> SizeOf(given[i].size, reading)
+    ensures InBytes(given[..i + 1]) <==>
+            if given[i].BytesGiven? then true
+            else if given[i].SizeGiven? then reading == ByteUnit
+            else inBytes
+  {
+    var before := given[..i];
+    var after := given[..i + 1];
+    assert after[i] == given[i];
+    assert forall k | 0 <= k < i :: after[k] == before[k];
+    if given[i].BadOption? {
+      if InBytes(before) {
+        var last: nat :|
+          last < |before| && !before[last].BadOption? && (forall k | last < k < |before| :: before[k].BadOption?) &&
+          (before[last].BytesGiven? || SizeOf(before[last].size, ByteUnit));
+        assert after[last] == before[last];
+      }
+      if InBytes(after) {
+        var last: nat :|
+          last < |after| && !after[last].BadOption? && (forall k | last < k < |after| :: after[k].BadOption?) &&
+          (after[last].BytesGiven? || SizeOf(after[last].size, ByteUnit));
+        assert last < i && before[last] == after[last];
+      }
     } else {
-      assert count == i + 1;
-      assert Core.PrefixOutputCore(cmd, preFs, preStreams, count) ==
-             Core.PrefixOutputCore(cmd, preFs, preStreams, i) +
-             Spec.OutputPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i));
-    }
-  }
-
-  lemma ErrorSegment(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    count: nat,
-    i: nat
-  )
-    requires i < count <= |cmd.operands|
-    ensures |Core.PrefixErrorsCore(cmd, preFs, preStreams, i + 1)| <=
-            |Core.PrefixErrorsCore(cmd, preFs, preStreams, count)|
-    ensures Core.PrefixErrorsCore(cmd, preFs, preStreams, count)[
-            |Core.PrefixErrorsCore(cmd, preFs, preStreams, i)|..
-            |Core.PrefixErrorsCore(cmd, preFs, preStreams, i + 1)|
-            ] == Spec.ErrorPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i))
-    decreases count - i
-  {
-    hide *;
-    reveal Core.PrefixErrorsCore();
-    if i + 1 < count {
-      ErrorSegment(cmd, preFs, preStreams, count - 1, i);
-    }
-  }
-
-  lemma OutputEvidence(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    pieces: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-    requires |pieces| == |cmd.operands|
-    requires forall i: nat | i < |cmd.operands| ::
-               pieces[i] ==
-               Spec.OutputPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i))
-    requires |cuts| == |cmd.operands| + 1
-    requires forall i: nat | i <= |cmd.operands| ::
-               cuts[i] == |Core.PrefixOutputCore(cmd, preFs, preStreams, i)|
-    ensures Spec.FragmentsConcatenate(
-              pieces,
-              Core.PrefixOutputCore(cmd, preFs, preStreams, |cmd.operands|),
-              cuts
-            )
-  {
-    ghost var combined := Core.PrefixOutputCore(cmd, preFs, preStreams, |cmd.operands|);
-    assert |cuts| == |pieces| + 1;
-    assert cuts[0] == 0;
-    assert cuts[|pieces|] == |combined|;
-    forall i: nat {:trigger cuts[i + 1], pieces[i]} | i < |pieces|
-      ensures
-        cuts[i] <= cuts[i + 1] &&
-        cuts[i + 1] <= |combined| &&
-        cuts[i + 1] == cuts[i] + |pieces[i]| &&
-        combined[cuts[i]..cuts[i + 1]] == pieces[i]
-    {
-      OutputSegment(cmd, preFs, preStreams, |cmd.operands|, i);
-      assert cuts[i] == |Core.PrefixOutputCore(cmd, preFs, preStreams, i)|;
-      assert cuts[i + 1] == |Core.PrefixOutputCore(cmd, preFs, preStreams, i + 1)|;
-      assert pieces[i] == Spec.OutputPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i));
-    }
-    assert Spec.FragmentsConcatenate(pieces, combined, cuts);
-  }
-
-  lemma ErrorEvidence(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    pieces: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
-    requires |pieces| == |cmd.operands|
-    requires forall i: nat | i < |cmd.operands| ::
-               pieces[i] ==
-               Spec.ErrorPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i))
-    requires |cuts| == |cmd.operands| + 1
-    requires forall i: nat | i <= |cmd.operands| ::
-               cuts[i] == |Core.PrefixErrorsCore(cmd, preFs, preStreams, i)|
-    ensures Spec.FragmentsConcatenate(
-              pieces,
-              Core.PrefixErrorsCore(cmd, preFs, preStreams, |cmd.operands|),
-              cuts
-            )
-  {
-    ghost var combined := Core.PrefixErrorsCore(cmd, preFs, preStreams, |cmd.operands|);
-    assert |cuts| == |pieces| + 1;
-    assert cuts[0] == 0;
-    assert cuts[|pieces|] == |combined|;
-    forall i: nat {:trigger cuts[i + 1], pieces[i]} | i < |pieces|
-      ensures cuts[i] <= cuts[i + 1] &&
-              cuts[i + 1] <= |combined| &&
-              cuts[i + 1] == cuts[i] + |pieces[i]| &&
-              combined[cuts[i]..cuts[i + 1]] == pieces[i]
-    {
-      ErrorSegment(cmd, preFs, preStreams, |cmd.operands|, i);
-      assert cuts[i] == |Core.PrefixErrorsCore(cmd, preFs, preStreams, i)|;
-      assert cuts[i + 1] == |Core.PrefixErrorsCore(cmd, preFs, preStreams, i + 1)|;
-      assert pieces[i] == Spec.ErrorPieceSpec(cmd.operands[i], Core.ReadResultCore(cmd, preFs, preStreams, i));
-    }
-    assert Spec.FragmentsConcatenate(pieces, combined, cuts);
-  }
-  lemma {:induction false} BuildRunWitness(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult
-  ) returns (
-      observations: map<nat, BenchWorld.IOResult<BenchWorld.Bytes>>,
-      outputPieces: seq<BenchWorld.Bytes>,
-      outputCuts: seq<nat>,
-      errorPieces: seq<BenchWorld.Bytes>,
-      errorCuts: seq<nat>
-    )
-    ensures Spec.FileObservationRelation(cmd, preFs, preStreams, observations)
-    ensures Spec.PieceSequencesRelation(cmd, observations, outputPieces, errorPieces)
-    ensures Spec.FragmentsConcatenate(
-              outputPieces,
-              Core.PrefixOutputCore(cmd, preFs, preStreams, |cmd.operands|),
-              outputCuts
-            )
-    ensures Spec.FragmentsConcatenate(
-              errorPieces,
-              Core.PrefixErrorsCore(cmd, preFs, preStreams, |cmd.operands|),
-              errorCuts
-            )
-  {
-    observations := map[];
-    outputPieces := [];
-    outputCuts := [0];
-    errorPieces := [];
-    errorCuts := [0];
-
-    var i := 0;
-    while i < |cmd.operands|
-      invariant 0 <= i <= |cmd.operands|
-      invariant forall j: nat :: j in observations.Keys <==> j < i
-      invariant forall j: nat | j < i ::
-                  observations[j] == Core.ReadResultCore(cmd, preFs, preStreams, j)
-      invariant |outputPieces| == i
-      invariant |errorPieces| == i
-      invariant forall j: nat | j < i ::
-                  outputPieces[j] ==
-                  Spec.OutputPieceSpec(cmd.operands[j], observations[j]) &&
-                  errorPieces[j] ==
-                  Spec.ErrorPieceSpec(cmd.operands[j], observations[j])
-      invariant |outputCuts| == i + 1
-      invariant forall j: nat | j <= i ::
-                  outputCuts[j] == |Core.PrefixOutputCore(cmd, preFs, preStreams, j)|
-      invariant |errorCuts| == i + 1
-      invariant forall j: nat | j <= i ::
-                  errorCuts[j] == |Core.PrefixErrorsCore(cmd, preFs, preStreams, j)|
-      decreases |cmd.operands| - i
-    {
-      ghost var result := Core.ReadResultCore(cmd, preFs, preStreams, i);
-      ghost var outputPiece := Spec.OutputPieceSpec(cmd.operands[i], result);
-      ghost var errorPiece := Spec.ErrorPieceSpec(cmd.operands[i], result);
-
-      observations := observations[i := result];
-      assert forall j: nat :: j in observations.Keys <==> j < i + 1 by { hide *; }
-      outputPieces := outputPieces + [outputPiece];
-      errorPieces := errorPieces + [errorPiece];
-      outputCuts := outputCuts + [|Core.PrefixOutputCore(cmd, preFs, preStreams, i + 1)|];
-      errorCuts := errorCuts + [|Core.PrefixErrorsCore(cmd, preFs, preStreams, i + 1)|];
-      forall j: nat | j <= i + 1
-        ensures outputCuts[j] == |Core.PrefixOutputCore(cmd, preFs, preStreams, j)|
-        ensures errorCuts[j] == |Core.PrefixErrorsCore(cmd, preFs, preStreams, j)|
-      {
-        if j <= i {
-          assert j < |outputCuts| - 1;
-          assert j < |errorCuts| - 1;
-        } else {
-          assert j == i + 1;
+      if InBytes(after) {
+        var last: nat :|
+          last < |after| && !after[last].BadOption? && (forall k | last < k < |after| :: after[k].BadOption?) &&
+          (after[last].BytesGiven? || SizeOf(after[last].size, ByteUnit));
+        assert last == i;
+        if given[i].SizeGiven? {
+          SizeUnique(given[i].size, reading, ByteUnit);
         }
       }
-      i := i + 1;
-    }
-    OutputEvidence(cmd, preFs, preStreams, outputPieces, outputCuts);
-    ErrorEvidence(cmd, preFs, preStreams, errorPieces, errorCuts);
-  }
-
-  lemma HadErrorExists(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    count: nat
-  )
-    requires count <= |cmd.operands|
-    ensures Core.PrefixHadErrorCore(cmd, preFs, preStreams, count) <==>
-            (exists i: nat ::
-               i < count && Core.ReadResultCore(cmd, preFs, preStreams, i).Err?)
-    decreases count
-  {
-    if count > 0 {
-      HadErrorExists(cmd, preFs, preStreams, count - 1);
     }
   }
 
-  lemma RunWitnessRefines(
-    cmd: Schema.DuCmd,
-    preFs: BenchWorld.FileSystem, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    observations: map<nat, BenchWorld.IOResult<BenchWorld.Bytes>>,
-    outputPieces: seq<BenchWorld.Bytes>,
-    outputCuts: seq<nat>,
-    errorPieces: seq<BenchWorld.Bytes>,
-    errorCuts: seq<nat>,
-    exit: int
-  )
-    requires Spec.FileObservationRelation(cmd, preFs, preStreams, observations)
-    requires Spec.PieceSequencesRelation(cmd, observations, outputPieces, errorPieces)
-    requires Spec.FragmentsConcatenate(
-               outputPieces,
-               Core.PrefixOutputCore(cmd, preFs, preStreams, |cmd.operands|),
-               outputCuts
-             )
-    requires Spec.FragmentsConcatenate(
-               errorPieces,
-               Core.PrefixErrorsCore(cmd, preFs, preStreams, |cmd.operands|),
-               errorCuts
-             )
-    requires exit ==
-             (if Core.PrefixHadErrorCore(cmd, preFs, preStreams, |cmd.operands|) then 1 else 0)
-    ensures Spec.RunRelation(
-              cmd,
-              preFs, preStreams,
-              Core.PrefixOutputCore(cmd, preFs, preStreams, |cmd.operands|),
-              Core.PrefixErrorsCore(cmd, preFs, preStreams, |cmd.operands|),
-              exit
-            )
+  // Later answers do not change what is said about an earlier FILE.
+  lemma ListedKept(
+    operands: seq<string>, names: seq<string>, answers: seq<IOResult<FileStatus>>, name: string,
+    answer: IOResult<FileStatus>, i: nat, observations: StatusTimeObservations,
+    failures: NativeFailureRequest -> int, fs: FileSystem, part: Part)
+    requires i < |answers| < |operands| && |names| == |answers|
+    requires FileListed(operands, names, answers, i, observations, failures, fs, part)
+    ensures FileListed(operands, names + [name], answers + [answer], i, observations, failures, fs, part)
   {
-    HadErrorExists(cmd, preFs, preStreams, |cmd.operands|);
-    assert forall i: nat | i < |cmd.operands| ::
-        observations[i] == Core.ReadResultCore(cmd, preFs, preStreams, i);
-    assert (exists i: nat ::
-              i < |cmd.operands| && observations[i].Err?) <==>
-           (exists i: nat ::
-              i < |cmd.operands| && Core.ReadResultCore(cmd, preFs, preStreams, i).Err?);
+    var more := answers + [answer];
+    assert forall j | 0 <= j <= i :: more[j] == answers[j];
+    assert (names + [name])[i] == names[i];
+    assert CountedBefore(operands, more, i) == CountedBefore(operands, answers, i);
   }
 
-  twostate lemma PreparedSummaryImpliesPreparedSpec(raw: Schema.DuCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    requires Core.PreparedSummary(raw, io, exit, plannedStdout, plannedStderr)
-    ensures Spec.PreparedSpec(raw, io, exit, plannedStdout, plannedStderr)
+  twostate lemma ReportImpliesSpec(raw: DuCmdRaw, io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
+    ensures Spec(raw, io, exit)
   {
-
-    reveal Core.PreparedSummary();    var cmd := Schema.Command(raw);
-    if cmd.mode == Schema.ModeRun {
-      ghost var observations, outputPieces, outputCuts, errorPieces, errorCuts :=
-        BuildRunWitness(cmd, old(io.fs()), old(io.trustedStreams()));
-      RunWitnessRefines(
-        cmd,
-        old(io.fs()), old(io.trustedStreams()),
-        observations,
-        outputPieces,
-        outputCuts,
-        errorPieces,
-        errorCuts,
-        exit
-      );
-    }
-  }
-
-  twostate lemma CoreSummaryImpliesSpec(raw: Schema.DuCmdRaw, io: BenchIO.IO, exit: int)
-    requires Core.CoreSummary(raw, io, exit)
-    ensures Spec.Spec(raw, io, exit)
-  {
-    var output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int :|
-      Core.PreparedSummary(raw, io, normalExit, output, diagnostics) &&
-      Spec.EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                          io.trustedStreams(), output, diagnostics, normalExit, exit);
-    PreparedSummaryImpliesPreparedSpec(raw, io, normalExit,
-                                       output, diagnostics);
   }
 }
