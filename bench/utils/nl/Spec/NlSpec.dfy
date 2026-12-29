@@ -12,7 +12,6 @@ module NlSpec {
   import CliText
   import Decimal
   import Errnos
-  import Result = Results
   import StringEscaping
   import Utf8 = Utf8Semantics
   import opened BenchWorld
