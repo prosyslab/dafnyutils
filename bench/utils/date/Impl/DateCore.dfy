@@ -118,6 +118,8 @@ module DateCore {
     modifies io.nowRegion, io.statusObservationsRegion
     ensures PreparedSpec(raw, io, report)
   {
+    hide *;
+    reveal PreparedSpec(), FirstRefused();
     var refused := ScanShortcuts(raw.shortcuts);
     if refused < |raw.shortcuts| {
       var shortcut := raw.shortcuts[refused];
