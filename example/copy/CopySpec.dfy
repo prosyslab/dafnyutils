@@ -1,27 +1,26 @@
-include "../../bench/core/IO.dfy"
+include "../../bench/core/Emission.dfy"
 
 module CopySpec {
   import BenchIO
   import BenchWorld
   import C = IOContract
+  import opened Emission
 
-  twostate predicate CopyResult(io: BenchIO.IO, readErr: int, writeErr: int)
-    reads io.stdinRegion, io.stdoutRegion, io.trustedStreamsRegion
+  // The line for a failed write, which gets the reason, and the exit status then.
+  const OnWriteError := OutputFailure("copy: write error", 1, AtExit)
+
+  // The run prints the bytes that the read gave, also after a failed read, which makes the status 1.
+  twostate predicate PreparedSpec(io: BenchIO.IO, report: Report)
+    reads io.stdinRegion
   {
-    exists data: BenchWorld.Bytes, committed: nat ::
-      C.ReadStdinSpec(
-        old(io.stdin()), old(io.trustedStreams()), io.stdin(), data, readErr) &&
-      C.WriteStdoutSpec(
-        old(io.stdout()), old(io.trustedStreams()), io.stdout(), data, committed, writeErr)
+    exists data: BenchWorld.Bytes, readErr: int ::
+      C.ReadStdinSpec(old(io.stdin()), old(io.trustedStreams()), io.stdin(), data, readErr) &&
+      report == Printed(data, if readErr == 0 then 0 else 1)
   }
 
   twostate predicate Spec(io: BenchIO.IO, exit: int)
-    reads io.stdinRegion, io.stdoutRegion, io.trustedStreamsRegion
+    reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    (exists readErr: int, writeErr: int ::
-       CopyResult(io, readErr, writeErr) &&
-       exit == (if readErr == 0 && writeErr == 0 then 0 else 1)) &&
-    (exit == 0 ==>
-       io.stdout() == old(io.stdout()) + old(io.stdin()).bytes)
+    exists report: Report :: PreparedSpec(io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

@@ -8,11 +8,11 @@ module Copy {
   import CopyProof
 
   method RunCore(io: BenchIO.IO) returns (exit: int)
-    modifies io.stdinRegion, io.stdoutRegion
+    modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
     ensures CopySpec.Spec(io, exit)
   {
-    var readErr, writeErr := CopyCore.CopyInput(io);
-    exit := if readErr == 0 && writeErr == 0 then 0 else 1;
-    CopyProof.CopyResultImpliesSpec(io, readErr, writeErr, exit);
+    ghost var report;
+    exit, report := CopyCore.RunCore(io);
+    CopyProof.ReportImpliesSpec(io, report, exit);
   }
 }

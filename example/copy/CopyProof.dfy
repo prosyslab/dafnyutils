@@ -2,13 +2,12 @@ include "CopySpec.dfy"
 
 module CopyProof {
   import BenchIO
-  import CopySpec
+  import opened Emission
+  import opened CopySpec
 
-  twostate lemma CopyResultImpliesSpec(
-    io: BenchIO.IO, readErr: int, writeErr: int, exit: int)
-    requires CopySpec.CopyResult(io, readErr, writeErr)
-    requires exit == (if readErr == 0 && writeErr == 0 then 0 else 1)
-    ensures CopySpec.Spec(io, exit)
+  twostate lemma ReportImpliesSpec(io: BenchIO.IO, report: Report, exit: int)
+    requires PreparedSpec(io, report) && Emitted(io, report, OnWriteError, exit)
+    ensures Spec(io, exit)
   {
   }
 }

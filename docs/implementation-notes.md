@@ -18,7 +18,8 @@ For the contribution workflow, see [Extending benchmark](../CONTRIBUTING.md#exte
 
 **Example: copy stdin to stdout when a read returns partial data and an error.**
 Method bodies with `io: BenchIO.IO` that modify `io.stdinRegion` and
-`io.stdoutRegion`. Full version: [copy example](../example/copy/Copy.dfy).
+`io.stdoutRegion`. A utility returns this as a `Report` and lets `Print` write
+it, as the [copy example](../example/copy/CopyCore.dfy) does.
 
 Bad — drops bytes returned with a read error and ignores write errors:
 
@@ -155,13 +156,12 @@ exact diagnostics
 and the final exit status.
 
 Give filesystem-processing loops their own narrow `modifies` clause. For example,
-[`MkdirCore.RunCore`](../bench/utils/mkdir/Impl/MkdirCore.dfy) gathers diagnostic bytes
-while its loop modifies only `io.fsRegion`; it flushes the streams afterwards.
-Without that loop clause, Dafny inherits the enclosing method's broader stream
-frame, so the final output relation loses its starting stream values. State this
-preservation through the loop frame rather than adding unchanged-output equalities.
-The creation, stream-result and final existential-composition lemmas remain
-separate proof obligations.
+[`MkdirCore.CreateAll`](../bench/utils/mkdir/Impl/MkdirCore.dfy) modifies only
+`io.fsRegion` and returns a `Report`, which `Print` writes afterwards. So its loop
+cannot change the streams, and no invariant has to say so. State this preservation
+through the frame rather than adding unchanged-output equalities.
+[`ExtendCreations`](../bench/utils/mkdir/Proof/MkdirProof.dfy) adds one call to the
+chain of file systems that the specification asks for.
 
 **Test environment and comparisons**
 
@@ -192,9 +192,10 @@ Bad — calls the API but promises no utility behavior:
 
 ```dafny
 method BadRun(io: BenchIO.IO) returns (exit: int)
-  modifies io.stdinRegion, io.stdoutRegion
+  modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
 {
-  var readErr, writeErr := CopyCore.CopyInput(io);
+  ghost var report;
+  exit, report := CopyCore.RunCore(io);
   exit := 0; // A verifier has no postcondition to reject here.
 }
 ```
@@ -203,17 +204,17 @@ Good — ensures the complete copy specification, including the error policy:
 
 ```dafny
 method RunCore(io: BenchIO.IO) returns (exit: int)
-  modifies io.stdinRegion, io.stdoutRegion
+  modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
   ensures CopySpec.Spec(io, exit)
 {
-  var readErr, writeErr := CopyCore.CopyInput(io);
-  exit := if readErr == 0 && writeErr == 0 then 0 else 1;
-  CopyProof.CopyResultImpliesSpec(io, readErr, writeErr, exit);
+  ghost var report;
+  exit, report := CopyCore.RunCore(io);
+  CopyProof.ReportImpliesSpec(io, report, exit);
 }
 ```
 
-This is the entry point in [Copy.dfy](../example/copy/Copy.dfy). Changing its
-exit assignment to `exit := 0` makes verification fail.
+This is the entry point in [Copy.dfy](../example/copy/Copy.dfy). Adding
+`exit := 0;` at its end makes verification fail.
 
 - `open` means an API and a sufficient observable contract exist for the listed
   scope, based on source review and representative contract/native checks. It does not mean the

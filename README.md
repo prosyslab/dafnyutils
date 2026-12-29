@@ -58,10 +58,9 @@ dafnyutils/
 
 ## Example: Test and verify a small program
 
-This example copies standard input to standard output. It shows the same
-Spec → Core → Proof → entry structure as a utility contribution, with only two
-IO calls. The complete files are in
-[`example/copy/`](example/copy).
+This example copies standard input to standard output. It has the same
+Spec → Core → Proof → entry structure as a utility, without a command line. The
+complete files are in [`example/copy/`](example/copy).
 
 Run the commands below in the development container from this repository's root.
 
@@ -72,8 +71,9 @@ Write down the behavior before implementing it:
 - Read finite bytes from standard input, including NUL and non-UTF-8 bytes.
 - Write the bytes that were read, even if the read ended with an error.
 - Return exit status 0 only if both reading and writing succeed; otherwise return 1.
-- A failed write may leave a prefix of the requested bytes on standard output.
-- Do not write diagnostics or change files.
+- A failed write may leave a prefix of the requested bytes on standard output. It
+  is reported on standard error as `copy: write error: <reason>`.
+- Print no other diagnostic and do not change files.
 
 The example has no options or file operands. It is a teaching program, not a
 GNU `cat` contribution. A real utility also needs its approved option, diagnostic
@@ -81,89 +81,82 @@ and error behavior, GNU comparison tests and generated fuzz cases.
 
 ### 2. State the specification
 
-Open [CopySpec.dfy](example/copy/CopySpec.dfy).
-`CopyResult` describes the input consumed and output written using the existing
-contracts in `bench/core/IOContract.dfy`:
+Open [CopySpec.dfy](example/copy/CopySpec.dfy). A specification has two parts.
+`PreparedSpec` relates the system state to a `Report`: everything that the run
+prints and its exit status. It uses the contracts in
+`bench/core/IOContract.dfy`:
 
 ```dafny
-twostate predicate CopyResult(io: BenchIO.IO, readErr: int, writeErr: int)
-  reads io.stdinRegion, io.stdoutRegion, io.trustedStreamsRegion
+const OnWriteError := OutputFailure("copy: write error", 1, AtExit)
+
+twostate predicate PreparedSpec(io: BenchIO.IO, report: Report)
+  reads io.stdinRegion
 {
-  exists data: BenchWorld.Bytes, committed: nat ::
-    C.ReadStdinSpec(
-      old(io.stdin()), old(io.trustedStreams()), io.stdin(), data, readErr) &&
-    C.WriteStdoutSpec(
-      old(io.stdout()), old(io.trustedStreams()), io.stdout(), data, committed, writeErr)
+  exists data: BenchWorld.Bytes, readErr: int ::
+    C.ReadStdinSpec(old(io.stdin()), old(io.trustedStreams()), io.stdin(), data, readErr) &&
+    report == Printed(data, if readErr == 0 then 0 else 1)
+}
+
+twostate predicate Spec(io: BenchIO.IO, exit: int)
+  reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
+{
+  exists report: Report :: PreparedSpec(io, report) && Emitted(io, report, OnWriteError, exit)
 }
 ```
 
-The same `data` connects the two contracts. The read contract says it is the
-consumed input prefix. The write contract says that exactly `committed` bytes
-from its beginning were appended to stdout. Both contracts include the observed
-error code. `exists` states that these values describe the result; it does not
-run an algorithm or choose a different IO result.
+The read contract says that `data` is the consumed input prefix and `readErr` is
+the observed error, and the report prints those bytes. The second part,
+`Emitted` in [Emission.dfy](bench/core/Emission.dfy), says how a report reaches
+the two streams. A failed write leaves a prefix of the output, prints the line of
+`OnWriteError` and makes the status 1. `exists` states that these values describe
+the result; it does not run an algorithm or choose a different IO result.
 
 `old(...)` refers to the state before the call. `reads` lists the state this
-predicate uses, including the IO results supplied by the shared library.
-`twostate` allows the predicate to compare the state before and after a call.
+predicate uses. `twostate` allows the predicate to compare the state before and
+after a call.
 
-The main `Spec` adds the exit policy and makes the successful result explicit:
-
-```dafny
-twostate predicate Spec(io: BenchIO.IO, exit: int)
-  reads io.stdinRegion, io.stdoutRegion, io.trustedStreamsRegion
-{
-  (exists readErr: int, writeErr: int ::
-    CopyResult(io, readErr, writeErr) &&
-    exit == (if readErr == 0 && writeErr == 0 then 0 else 1)) &&
-  (exit == 0 ==>
-    io.stdout() == old(io.stdout()) + old(io.stdin()).bytes)
-}
-```
-
-On success, the bytes of stdin up to its end are appended unchanged. On failure,
-`CopyResult` still constrains the consumed and written prefixes. The specification
-does not assume that IO succeeds.
+A utility also lists one row for each GNU option in its `Schema`. Its `Decode`
+turns the parsed command line into a raw command, which `PreparedSpec` takes as a
+further argument; see [Extending benchmark](CONTRIBUTING.md#extending-benchmark).
 
 ### 3. Implement the IO calls
 
-[CopyCore.dfy](example/copy/CopyCore.dfy) contains the code:
+[CopyCore.dfy](example/copy/CopyCore.dfy) contains the code. `Prepare` computes
+the report:
 
 ```dafny
-method CopyInput(io: BenchIO.IO) returns (readErr: int, writeErr: int)
-  modifies io.stdinRegion, io.stdoutRegion
-  ensures CopySpec.CopyResult(io, readErr, writeErr)
+method Prepare(io: BenchIO.IO) returns (report: Report)
+  modifies io.stdinRegion
+  ensures PreparedSpec(io, report)
 {
   var read := io.ReadStdin();
-  var data := C.ReadResultData(read);
-  readErr := C.ResultErrno(read);
-  var write := io.WriteStdout(data);
-  writeErr := C.ResultErrno(write);
+  var readErr := C.ResultErrno(read);
+  report := Printed(C.ReadResultData(read), if readErr == 0 then 0 else 1);
 }
 ```
 
-`modifies` permits changes only to the two stream regions. There is no extra
-assertion saying stderr or the filesystem stays unchanged: the narrow list
-already guarantees that. The method promises `CopyResult` for every returned
-result, including read and write failures.
+`modifies` permits changes only to standard input. The method promises
+`PreparedSpec` for every returned result, including a read failure. `Print`
+writes the report and ensures `Emitted`; most utilities use this same method.
+`RunCore` calls `Prepare` and then `Print`.
 
 ### 4. Connect the result to the main specification
 
-[CopyProof.dfy](example/copy/CopyProof.dfy) proves that
-`CopyResult`, together with the chosen exit status, implies `Spec`. Its lemma
-body is empty because Dafny can prove this small implication from the library
-contracts. An empty lemma body is still checked; it is not an assumed fact.
+[CopyProof.dfy](example/copy/CopyProof.dfy) proves in `ReportImpliesSpec` that
+`PreparedSpec` and `Emitted` imply `Spec`. Its lemma body is empty because Dafny
+can prove this small implication by itself. An empty lemma body is still checked;
+it is not an assumed fact.
 
 [Copy.dfy](example/copy/Copy.dfy) combines the pieces:
 
 ```dafny
 method RunCore(io: BenchIO.IO) returns (exit: int)
-  modifies io.stdinRegion, io.stdoutRegion
+  modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
   ensures CopySpec.Spec(io, exit)
 {
-  var readErr, writeErr := CopyCore.CopyInput(io);
-  exit := if readErr == 0 && writeErr == 0 then 0 else 1;
-  CopyProof.CopyResultImpliesSpec(io, readErr, writeErr, exit);
+  ghost var report;
+  exit, report := CopyCore.RunCore(io);
+  CopyProof.ReportImpliesSpec(io, report, exit);
 }
 ```
 
@@ -185,7 +178,7 @@ Expected output, exit 0 (the library warnings and make command lines are omitted
 
 ```text
 ...
-Dafny program verifier finished with 10 verified, 0 errors
+Dafny program verifier finished with 15 verified, 0 errors
 ...
 ```
 
@@ -197,8 +190,8 @@ example, not newly proved native IO code.
 Dafny warns that these are source-library files. The target allows those warnings,
 as the repository's utility verifier does. It does not skip any example proof.
 
-The Dafny methods have no loops or recursion and prove termination of their own
-code. Actual stream reads can wait for input; completion depends on the supplied
+The example's methods have no loops or recursion and prove termination of their
+own code. Actual stream reads can wait for input; completion depends on the supplied
 IO contracts and a finite input that reaches EOF or an error.
 
 ### 6. Build and run the program
@@ -245,13 +238,14 @@ Expected output, exit 0 (build lines omitted):
 [Tests.py](example/copy/Tests.py) checks empty input, all 256
 byte values, a write to `/dev/full`, and a directory supplied as stdin. Tests
 check stdout, stderr and exit status where applicable. The two error tests must
-return 1, not silently report success. These Linux tests exercise the actual
+return 1, not silently report success, and the failed write must be reported.
+These Linux tests exercise the actual
 adapter; they do not inject every possible partial read or write failure. The
 proof constrains those partial results under the shared IO contracts.
 
 ### 8. See a bug fail both checks
 
-For a exercise, change the exit assignment in `Copy.dfy` to:
+For an exercise, add this line at the end of `RunCore` in `Copy.dfy`:
 
 ```dafny
 exit := 0;
@@ -267,12 +261,12 @@ Expected output, exit 2 from make (other lines omitted):
 
 ```text
 ...
-Dafny program verifier finished with 9 verified, 1 error
+Dafny program verifier finished with 14 verified, 1 error
 ...
 ```
 
-The failing condition is the lemma's requirement that the exit status matches
-the two error results. Now check the executable too:
+The failing condition is the postcondition of `RunCore`: `Spec` ties the exit
+status to the read and write results. Now check the executable too:
 
 ```sh
 make -C example/copy test
@@ -287,11 +281,7 @@ Expected output, exit 2 from make (build output and failure details omitted):
 ```
 
 The two failure cases catch the wrong exit status; the two successful IO cases
-still pass. Restore the original assignment before continuing:
-
-```dafny
-exit := if readErr == 0 && writeErr == 0 then 0 else 1;
-```
+still pass. Remove the added line before continuing.
 
 ```sh
 make -C example/copy verify test
@@ -301,7 +291,7 @@ Expected output, exit 0 (other lines omitted):
 
 ```text
 ...
-Dafny program verifier finished with 10 verified, 0 errors
+Dafny program verifier finished with 15 verified, 0 errors
 ...
 4 passed in <seconds>s
 ...

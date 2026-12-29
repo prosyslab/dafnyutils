@@ -33,7 +33,7 @@ def test_binary_input() -> None:
     assert (result.stdout, result.stderr, result.returncode) == (data, b"", 0)
 
 
-# A failed stdout write must return failure instead of claiming a successful copy.
+# A failed stdout write must be reported and must not count as a successful copy.
 def test_full_output_device() -> None:
     with open("/dev/full", "wb") as output:
         result = subprocess.run(
@@ -44,7 +44,8 @@ def test_full_output_device() -> None:
             timeout=10,
             check=False,
         )
-    assert (result.stderr, result.returncode) == (b"", 1)
+    message = b"copy: write error: No space left on device\n"
+    assert (result.stderr, result.returncode) == (message, 1)
 
 
 # Reading a directory as stdin must return failure without emitting data.
