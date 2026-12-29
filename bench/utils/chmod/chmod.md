@@ -145,3 +145,11 @@ Differences from GNU:
   it with `fstatfs`, and the model has no file system type query. Only the order of changes and lines differs.
 - With `-R`, `--preserve-root` and `--dereference`, GNU also skips the entry after a symbolic link to `/` that
   it refuses (`chmod.c` reads one entry too many). This `chmod` handles that entry.
+- Deep trees without `-L`. Each level keeps one directory open, and the adapter gives out (N - 128) / 2 of
+  them, where N is the descriptor limit of the process (the .NET runtime raises the soft limit to the hard
+  limit). With N = 1024, `chmod -R` changes 448 nested directories; it changes the mode of the next one, reports
+  `cannot read directory` with `Too many open files` and leaves what is in it unchanged. GNU changes every
+  entry.
+- Very deep trees without `-L`. The walk recurses once for each level. With a stack of 8 MiB, `chmod -R`
+  changes 6000 nested directories, but with 7000 it aborts with `Stack overflow.` and leaves the tree partly
+  changed. GNU changes every entry.

@@ -14,8 +14,9 @@ change from `--reference` or from MODE, looks up `/` for `--preserve-root` and w
 where the lines depend on it, and `Enter` lists a directory through a handle. As in GNU's `fts`, a
 name below an operand is reached from the handle of its directory, so paths of 4096 bytes or more
 work. With `-L` it is reached by its whole path, and the directory is closed before its names are
-visited. [`ChmodModeCore`](../bench/utils/chmod/Impl/ChmodModeCore.dfy) reads MODE into a syntax tree
-and computes the permissions.
+visited. The limits for deep trees are listed in [`chmod.md`](../bench/utils/chmod/chmod.md).
+[`ChmodModeCore`](../bench/utils/chmod/Impl/ChmodModeCore.dfy) reads MODE into a syntax tree and computes
+the permissions.
 
 ### Proof idea
 
