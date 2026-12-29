@@ -164,6 +164,10 @@ module TruncateCore {
       if count < MinSize || MaxSize < count {
         var quoted := io.QuoteafPath(path);
         diagnostic := BlockOverflowText(job.count, block, quoted);
+      } else if !job.modifier.Absolute? && job.base.OwnSize? && status.kind.FifoKind? {
+        var quoted := io.QuoteafPath(path);
+        var reason := io.GetCLocaleErrnoText(ESPIPE);
+        diagnostic := CannotText("get the size of", quoted, reason);
       } else if MaxSize < wanted {
         var quoted := io.QuoteafPath(path);
         diagnostic := ExtendOverflowText(quoted);

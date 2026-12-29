@@ -279,6 +279,9 @@ Written by Padraig Brady.
     if 0 < block <= 2305843009213693952 then block else 512
   }
 
+  // The errno of a seek in a FIFO, which has no position.
+  const ESPIPE: int := 29
+
   // The size for a file of `current` bytes. A negative result is raised to 0 later.
   function WantedSize(modifier: Modifier, current: int, count: int): int
   {
@@ -344,6 +347,9 @@ Written by Padraig Brady.
       var wanted := WantedSize(job.modifier, current, count);
       if count < MinSize || MaxSize < count then
         after == fs && diagnostic == BlockOverflowText(job.count, block, quoted)
+      else if !job.modifier.Absolute? && job.base.OwnSize? && status.kind.FifoKind? then
+        // The size of a FILE that is not regular comes from a seek to its end, which a FIFO refuses.
+        after == fs && diagnostic == CannotText("get the size of", quoted, C.CLocaleErrnoTextResult(ESPIPE))
       else if MaxSize < wanted then after == fs && diagnostic == ExtendOverflowText(quoted)
       else Truncated(calls, fs, after, path, if wanted < 0 then 0 else wanted, diagnostic)
   }

@@ -76,5 +76,9 @@ Not implemented:
   `failed to truncate` with `Permission denied`.
 - Other effects of having no descriptor: a failed close is reported as a failed open, a file replaced between
   the calls is resized by name, and with `-c` a file that exists is opened with `O_CREAT`.
-- Block devices as FILE operands: GNU takes their size from a seek, the utility from the status.
+- A `--size` relative to a device FILE, without `--reference`: for a FILE that is not regular GNU takes the
+  size from a seek, the utility from the status, which gives 0. For a block device GNU gets the size of the
+  device. On a terminal the seek fails and GNU reports `cannot get the size of`; a file status does not tell
+  a terminal from `/dev/null`, so the utility goes on and reports `failed to truncate`. A FIFO, whose size
+  cannot be taken either, gets GNU's line.
 - Signals and externally closed output pipes: the IO interface returns errno outcomes, not process signals.

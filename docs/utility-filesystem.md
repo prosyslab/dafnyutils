@@ -330,7 +330,8 @@ in order, as GNU does while it reads options; `EndsEarly` uses the same method. 
 help, version and the checks of the command line. With `--reference`, `ResizeByReference` reads the
 status of the reference file first and refuses one that is not a regular file. `Open` opens or creates
 each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
-blocks or relative to the file, computes the new size and truncates. A failure does not stop the run.
+blocks or relative to the file, computes the new size and truncates. A size relative to a FIFO ends in
+GNU's `cannot get the size of`. A failure does not stop the run.
 
 ### Proof idea
 

@@ -64,6 +64,8 @@ def snapshot(directory: Path) -> dict[str, tuple[object, ...]]:
         mode = stat.S_IMODE(metadata.st_mode)
         if path.is_symlink():
             observed[name] = ("symlink", os.readlink(path), mode, metadata.st_uid, metadata.st_gid)
+        elif path.is_fifo():
+            observed[name] = ("fifo", mode, metadata.st_uid, metadata.st_gid)
         elif path.is_dir():
             observed[name] = ("directory", mode, metadata.st_uid, metadata.st_gid)
         else:
@@ -86,19 +88,30 @@ def assert_parity(
     args: list[str],
     directory: Path,
     env: dict[str, str] | None = None,
+    fifo: str | None = None,
 ) -> None:
-    """Run one GNU scenario in two small, independent benchmark oracle fixtures."""
+    """Run one GNU scenario in two small, independent benchmark oracle fixtures.
+
+    A `fifo` is added to each fixture, with a reader held so that it can be opened for writing.
+    """
     reference_dir = directory / "reference"
     candidate_dir = directory / "candidate"
     fixture(reference_dir)
     fixture(candidate_dir)
     reference, candidate = executables
+    readers = []
     try:
+        if fifo is not None:
+            for side in (reference_dir, candidate_dir):
+                os.mkfifo(side / fifo)
+                readers.append(os.open(side / fifo, os.O_RDONLY | os.O_NONBLOCK))
         expected = run_coreutils_utility(reference, UTILITY, args, reference_dir, env=env)
         actual = run_bench_utility(candidate, args, candidate_dir, env=env)
         assert_result_matches_reference(expected, actual, ignore_stderr_when_exit_nonzero=False)
         assert snapshot(candidate_dir) == snapshot(reference_dir)
     finally:
+        for reader in readers:
+            os.close(reader)
         (reference_dir / "blocked").chmod(0o755)
         (candidate_dir / "blocked").chmod(0o755)
 
@@ -239,6 +252,22 @@ def test_filesystem_scenario(
 ) -> None:
     # upstream: coreutils/tests/truncate/truncate-dangling-symlink.sh
     assert_parity(executables, args, tmp_path)
+
+
+# A FIFO has no position, so only sizes that do not need its own size reach the truncation.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-s", "+1", "fifo"],
+        ["-s", "<3", "fifo", "a"],
+        ["-o", "-s", "-1", "fifo"],
+        ["-s", "3", "fifo"],
+        ["-r", "ref", "-s", "+1", "fifo"],
+    ],
+)
+def test_fifo_operand(executables: tuple[Path, Path], tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Checks the size of a FILE that GNU asks a seek for.
+    assert_parity(executables, args, tmp_path, fifo="fifo")
 
 
 # A later size keeps the modifier of an earlier one; a bad size wins over everything read after it.
