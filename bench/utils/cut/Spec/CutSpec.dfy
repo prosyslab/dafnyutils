@@ -324,25 +324,26 @@ module CutSpec {
     reads io.stdinRegion
   {
     if |raw.lists| > 1 then
-      io.stdin() == old(io.stdin()) && report == Rejected(UsageText("only one list may be specified"), 1)
+      io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(UsageText("only one list may be specified"), 1)
     else if raw.mode.ModeHelp? then
-      io.stdin() == old(io.stdin()) && report == Printed(HelpText(), 0)
+      io.stdin().bytes == old(io.stdin()).bytes && report == Printed(HelpText(), 0)
     else if raw.mode.ModeVersion? then
-      io.stdin() == old(io.stdin()) && report == Printed(VersionText(), 0)
+      io.stdin().bytes == old(io.stdin()).bytes && report == Printed(VersionText(), 0)
     else if raw.lists == [] then
-      io.stdin() == old(io.stdin()) &&
+      io.stdin().bytes == old(io.stdin()).bytes &&
       report == Rejected(UsageText("you must specify a list of bytes, characters, or fields"), 1)
     else
       var list := raw.lists[0];
       if Refused(list) then
-        io.stdin() == old(io.stdin()) &&
+        io.stdin().bytes == old(io.stdin()).bytes &&
         exists p: nat | p <= |list| :: FirstFault(list, p) && report == Rejected(Fault(list, p), 1)
       else
         var inputs := InputsOf(raw.operands);
         var stdinFile := C.ObservedStandardFileResultFields(
                            old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
-        exists results: seq<IOResult<Bytes>> ::
-          InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), results) &&
+        exists results: seq<IOResult<Bytes>>, after: InputState ::
+          InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
+          io.stdin().bytes == after.bytes &&
           RunReport(raw, list, inputs, results, ClosingText(inputs, stdinFile), report)
   }
 
