@@ -70,11 +70,7 @@ Not implemented:
 - A screen line of more than 262143 bytes, which needs a width above 262143 or NUL, backspace or carriage-return
   bytes: GNU writes it in pieces and `-s` can then fold only at a blank of the last piece. With `-s -w270000`, GNU
   folds `x ` followed by 280000 `y` only after 270000 bytes, and fold also after the blank.
-- Buffering of standard output: when it cannot be written, GNU stops as soon as its buffer overflows; fold reads
-  every input and prints every diagnostic first.
-- Closed pipes: GNU is ended by `SIGPIPE` without a message; fold reports a failed write and exits 1. With the signal
-  ignored, both report the failed write.
+- A width of tens of thousands of digits together with an error in another option, or with `-c`: fold overflows its
+  stack instead of reporting the option.
 - Reading in blocks: after a byte 0xff, GNU leaves the blocks that it has not read for a second `-` operand.
 - Character sets and column widths of multibyte characters: the C locale counts bytes.
-- Merged streams: GNU writes each diagnostic between the outputs around it. fold writes all of standard output and
-  then all diagnostics, so `2>&1` can show them in another order.

@@ -31,7 +31,7 @@ module Fold {
 
     method EndsEarly(raw: S.FoldCmdRaw) returns (ends: bool)
     {
-      ends := raw.mode.ModeBadWidth?;
+      ends := Spec.Refuses(raw.widths);
     }
 
     method RunCore(raw: S.FoldCmdRaw, io: BenchIO.IO) returns (exit: int)

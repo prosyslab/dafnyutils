@@ -378,6 +378,45 @@ def test_full_stdout_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
     )
 
 
+# A width that GNU refuses ends the run where it is read; the last width counts.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-w", "x", "--help"],
+        ["--help", "-w", "x"],
+        ["-w", "x", "--bogus"],
+        ["--bogus", "-w", "x"],
+        ["-w", "3", "-w", "0", "--version"],
+        ["-w", "0", "-w", "y"],
+        ["-w", "x", "-c"],
+        ["-w", "9", "-3"],
+        ["-3", "-w", "9"],
+    ],
+)
+def test_widths_across_options_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - follows coreutils/src/fold.c getopt_long loop
+    assert_result_matches_reference(
+        run_system_fold(args, tmp_path, input_data=b"abcdefgh ij\n"),
+        run_bench_fold(args, tmp_path, input_data=b"abcdefgh ij\n"),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
+# The stack that a width takes does not grow with its length.
+@pytest.mark.parametrize(
+    "value",
+    ["0" * 40000 + "5", "9" * 40000, " " * 40000 + "+5"],
+    ids=["leading-zeros", "too-large", "blanks"],
+)
+def test_long_width_matches_coreutils(tmp_path: Path, value: str) -> None:
+    # upstream: none - follows coreutils/src/fold.c xnumtoumax call
+    assert_result_matches_reference(
+        run_system_fold(["-w", value], tmp_path, input_data=b"abcdefgh ij\n"),
+        run_bench_fold(["-w", value], tmp_path, input_data=b"abcdefgh ij\n"),
+        ignore_stderr_when_exit_nonzero=False,
+    )
+
+
 # The fold CLI schema module verifies independently.
 @pytest.mark.dafny_verify
 def test_fold_schema_verifies() -> None:

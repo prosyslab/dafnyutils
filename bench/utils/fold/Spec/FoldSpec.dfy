@@ -60,10 +60,57 @@ Written by David MacKenzie.
 
   const OnWriteError := OutputFailure("fold: write error", 1, AtExit)
 
-  function BadWidthText(text: string): Bytes
+  // The value of a width text.
+  datatype Width = Columns(count: nat) | OutOfRange | NotANumber
+
+  // GNU takes white space and then a "+" before the digits.
+  function SkipSpace(text: string): string
+  {
+    if text != "" && (text[0] == ' ' || '\t' <= text[0] <= '\r') then SkipSpace(text[1..]) else text
+  }
+
+  function Digits(text: string): string
+  {
+    var rest := SkipSpace(text);
+    if rest != "" && rest[0] == '+' then rest[1..] else rest
+  }
+
+  predicate AllDigits(text: string)
+  {
+    forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
+  }
+
+  function DigitsValue(digits: string): nat
+    requires AllDigits(digits)
+  {
+    if digits == "" then 0
+    else DigitsValue(digits[..|digits| - 1]) * 10 + (digits[|digits| - 1] as int - '0' as int)
+  }
+
+  // 18446744073709551606 is SIZE_MAX less the tab width and one.
+  function WidthValue(text: string): Width
+  {
+    var digits := Digits(text);
+    if digits == "" || !AllDigits(digits) then NotANumber
+    else if 1 <= DigitsValue(digits) <= 18446744073709551606 then Columns(DigitsValue(digits))
+    else OutOfRange
+  }
+
+  // GNU reads the widths in order and ends at the first one that it refuses.
+  predicate Refuses(widths: seq<string>)
+  {
+    exists i | 0 <= i < |widths| :: !WidthValue(widths[i]).Columns?
+  }
+
+  predicate FirstRefused(widths: seq<string>, i: nat)
+  {
+    i < |widths| && !WidthValue(widths[i]).Columns? && forall j: nat | j < i :: WidthValue(widths[j]).Columns?
+  }
+
+  function BadWidthText(text: string, outOfRange: bool): Bytes
   {
     "fold: invalid number of columns: " + StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(text)) +
-    (if WidthValue(text).OutOfRange? then ": Numerical result out of range\n" else "\n")
+    (if outOfRange then ": Numerical result out of range\n" else "\n")
   }
 
   function ReadErrorText(input: Input, reason: string): Bytes
@@ -87,6 +134,9 @@ Written by David MacKenzie.
   {
     byte == ' ' || byte == '\t'
   }
+
+  // What the options say about the screen lines.
+  datatype Layout = Layout(bytes: bool, spaces: bool, width: nat)
 
   // What a screen line takes over from the one before it: GNU measures its first `again` bytes a second time,
   // without comparing their columns with the width, and a backspace goes back `back` columns until a byte sets that
@@ -120,28 +170,29 @@ Written by David MacKenzie.
 
   // The first `count` bytes of `line` fit on one screen line. GNU keeps a first byte that is too wide by itself and
   // compares the column with the width only behind the bytes that it measures again.
-  ghost predicate Fits(raw: FoldCmdRaw, line: Bytes, carry: Carry, count: nat)
+  ghost predicate Fits(layout: Layout, line: Bytes, carry: Carry, count: nat)
     requires count <= |line|
   {
-    forall j: nat | 2 <= j <= count && carry.again < j :: Measure(raw.bytes, line[..j], carry).column <= raw.width
+    forall j: nat | 2 <= j <= count && carry.again < j ::
+      Measure(layout.bytes, line[..j], carry).column <= layout.width
   }
 
   // `fit` is the length of the longest start of `line` that fits.
-  ghost predicate LongestFit(raw: FoldCmdRaw, line: Bytes, carry: Carry, fit: nat)
+  ghost predicate LongestFit(layout: Layout, line: Bytes, carry: Carry, fit: nat)
   {
-    1 <= fit <= |line| && Fits(raw, line, carry, fit) && (fit == |line| || !Fits(raw, line, carry, fit + 1))
+    1 <= fit <= |line| && Fits(layout, line, carry, fit) && (fit == |line| || !Fits(layout, line, carry, fit + 1))
   }
 
   // The first screen line takes `count` bytes of the input line `line`. With -s, a line that has to be folded is
   // folded after the last blank that fits, if there is one, and the `again` bytes that fit behind that blank are
   // measured again.
-  ghost predicate FirstCount(raw: FoldCmdRaw, line: Bytes, carry: Carry, count: nat, again: nat)
+  ghost predicate FirstCount(layout: Layout, line: Bytes, carry: Carry, count: nat, again: nat)
   {
     if line == [] then count == 0 && again == 0
     else
       exists fit: nat ::
-        LongestFit(raw, line, carry, fit) &&
-        if fit < |line| && raw.spaces && (exists i | 0 <= i < fit :: IsBlank(line[i]))
+        LongestFit(layout, line, carry, fit) &&
+        if fit < |line| && layout.spaces && (exists i | 0 <= i < fit :: IsBlank(line[i]))
         then
           0 < count <= fit && again == fit - count && IsBlank(line[count - 1]) &&
           (forall i | count <= i < fit :: !IsBlank(line[i]))
@@ -149,23 +200,24 @@ Written by David MacKenzie.
   }
 
   // `screen` is the first screen line of `rest`. It holds the newline of the input line if it ends that line.
-  ghost predicate ScreenLine(raw: FoldCmdRaw, rest: Bytes, carry: Carry, screen: Bytes, next: Carry)
+  ghost predicate ScreenLine(layout: Layout, rest: Bytes, carry: Carry, screen: Bytes, next: Carry)
   {
     screen != [] &&
     exists line: Bytes, count: nat ::
       line <= rest && '\n' !in line && (line == rest || rest[|line|] == '\n') &&
-      FirstCount(raw, line, carry, count, next.again) && count <= |line| &&
-      next.back == Measure(raw.bytes, line[..count], carry).back &&
+      FirstCount(layout, line, carry, count, next.again) && count <= |line| &&
+      next.back == Measure(layout.bytes, line[..count], carry).back &&
       screen == if count == |line| && line != rest then line + "\n" else line[..count]
   }
 
   // `screens` cuts `text` into screen lines. `back` and `end` are the backspace widths before and after the text.
-  ghost predicate ScreenLines(raw: FoldCmdRaw, text: Bytes, back: nat, screens: seq<Bytes>, end: nat)
+  ghost predicate ScreenLines(layout: Layout, text: Bytes, back: nat, screens: seq<Bytes>, end: nat)
   {
     Concat(screens) == text &&
     exists carries: seq<Carry> ::
       |carries| == |screens| + 1 && carries[0] == Carry(0, back) && carries[|screens|].back == end &&
-      forall i: nat | i < |screens| :: ScreenLine(raw, Concat(screens[i..]), carries[i], screens[i], carries[i + 1])
+      forall i: nat | i < |screens| ::
+        ScreenLine(layout, Concat(screens[i..]), carries[i], screens[i], carries[i + 1])
   }
 
   // A screen line that does not end an input line is followed by a newline, unless the input ends there.
@@ -184,25 +236,25 @@ Written by David MacKenzie.
 
   // What GNU writes for one input with the text `text`: the folded text, then the diagnostic of a failed read.
   ghost predicate InputWrite(
-    raw: FoldCmdRaw, input: Input, result: IOResult<Bytes>, back: nat, text: Bytes, write: seq<Part>, end: nat
+    layout: Layout, input: Input, result: IOResult<Bytes>, back: nat, text: Bytes, write: seq<Part>, end: nat
   )
   {
     TextOf(C.ReadResultData(result), text) &&
     exists screens: seq<Bytes> ::
-      ScreenLines(raw, text, back, screens, end) &&
+      ScreenLines(layout, text, back, screens, end) &&
       write == [Out(Folded(screens)),
                 Diag(if result.Err? then ReadErrorText(input, ErrorReason(result.e)) else [])]
   }
 
   ghost predicate RunReport(
-    raw: FoldCmdRaw, inputs: seq<Input>, results: seq<IOResult<Bytes>>, closing: seq<Part>, report: Report
+    layout: Layout, inputs: seq<Input>, results: seq<IOResult<Bytes>>, closing: seq<Part>, report: Report
   )
     requires |results| == |inputs|
   {
     exists texts: seq<Bytes>, writes: seq<seq<Part>>, backs: seq<nat> ::
       |texts| == |inputs| && |writes| == |inputs| && |backs| == |inputs| + 1 && backs[0] == 0 &&
       (forall i: nat | i < |inputs| ::
-         InputWrite(raw, inputs[i], results[i], backs[i], texts[i], writes[i], backs[i + 1])) &&
+         InputWrite(layout, inputs[i], results[i], backs[i], texts[i], writes[i], backs[i + 1])) &&
       report == Report(Concat(writes) + closing,
                        if closing != [] || exists i: nat | i < |results| :: results[i].Err? then 1 else 0)
   }
@@ -215,23 +267,28 @@ Written by David MacKenzie.
     else []
   }
 
+  // A bad width decides first, then --help or --version. The last width counts; without one it is 80.
   twostate predicate PreparedSpec(raw: FoldCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    if !raw.mode.ModeRun? then
+    if Refuses(raw.widths) then
       io.stdin().bytes == old(io.stdin()).bytes &&
-      report == match raw.mode
-                case ModeHelp => Printed(HelpText(), 0)
-                case ModeVersion => Printed(VersionText(), 0)
-                case ModeBadWidth(text) => Rejected(BadWidthText(text), 1)
+      exists i: nat ::
+        FirstRefused(raw.widths, i) &&
+        report == Rejected(BadWidthText(raw.widths[i], WidthValue(raw.widths[i]).OutOfRange?), 1)
+    else if !raw.mode.ModeRun? then
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
     else
+      var width := if raw.widths == [] then 80 else WidthValue(raw.widths[|raw.widths| - 1]).count;
       var inputs := InputsOf(raw.operands);
       var stdinFile := C.ObservedStandardFileResultFields(
                          old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
       exists results: seq<IOResult<Bytes>>, after: InputState ::
         InputsRead(inputs, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), after, results) &&
         io.stdin().bytes == after.bytes &&
-        RunReport(raw, inputs, results, ClosingWrites(inputs, stdinFile), report)
+        RunReport(
+          Layout(raw.bytes, raw.spaces, width), inputs, results, ClosingWrites(inputs, stdinFile), report)
   }
 
   twostate predicate Spec(raw: FoldCmdRaw, io: BenchIO.IO, exit: int)
