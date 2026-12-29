@@ -34,18 +34,13 @@ BENCH_PWD_DLL = bench_dll_path(ROOT, ROOT / "_build" / "bench" / "pwd_bench.dll"
 COREUTILS_PWD = coreutils_binary_path(ROOT, ROOT / "_build" / "coreutils" / "src" / "pwd")
 PWD_VERIFY_TARGETS = [
     ROOT / "bench" / "utils" / "pwd" / "Spec/PwdSchema.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRecoverySpec.dfy",
+    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdDirectorySpec.dfy",
+    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Proof/PwdDirectoryModelProof.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Proof/PwdRecoveryIOProof.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Proof/PwdRecoveryTraceProof.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRecoveryParentSpec.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Impl/PwdRecoveryCore.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdPhysicalSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Proof/PwdProof.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdRuntimeModel.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdLogicalSpec.dfy",
+    ROOT / "bench" / "utils" / "pwd" / "Impl/PwdRecoveryCore.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/PwdLogicalCore.dfy",
-    ROOT / "bench" / "utils" / "pwd" / "Spec/PwdSpec.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/PwdCore.dfy",
     ROOT / "bench" / "utils" / "pwd" / "Impl/Pwd.dfy",
 ]

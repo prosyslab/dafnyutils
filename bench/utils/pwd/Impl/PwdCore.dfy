@@ -1,78 +1,76 @@
 include "../Spec/PwdSpec.dfy"
 include "PwdLogicalCore.dfy"
 include "PwdRecoveryCore.dfy"
-include "../Proof/PwdRecoveryTraceProof.dfy"
 
 module PwdCore {
   import BenchIO
   import C = IOContract
   import Utf8 = Utf8Semantics
-  import Model = PwdRuntimeModel
-  import Recovery = PwdRecoverySpec
   import RecoveryCore = PwdRecoveryCore
-  import Logical = PwdLogicalSpec
   import LogicalCore = PwdLogicalCore
-  import Physical = PwdPhysicalSpec
+  import opened PwdDirectorySpec
   import opened BenchWorld
   import opened Emission
   import opened PwdSchema
   import opened PwdSpec
 
-  method SelectDirectory(paths: PathChoice, io: BenchIO.IO)
-    returns (outcome: Recovery.DirectoryOutcome, ghost evidence: DirectoryEvidence)
+  method SelectDirectory(paths: PathChoice, io: BenchIO.IO) returns (outcome: DirectoryOutcome)
     modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures Recovery.DirectoryOutcomeFields(outcome)
-    ensures DirectorySelectionFields(paths, old(io.env()), old(Model.Inputs(io)),
-                                     old(Model.State(io)), Model.State(io), outcome, evidence)
+    ensures DirectorySelected(old(MachineOf(io)), UsesLogical(paths, old(io.env())), old(io.env()), outcome)
+    ensures io.fs().namespace == old(io.fs()).namespace && io.fs().inodes == old(io.fs()).inodes
   {
-    // The observation relations are passed on folded.
-    hide Physical.PhysicalSelectionFields;
-    hide Logical.NativeSelectionFields;
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
+    hide *;
+    ghost var machine := MachineOf(io);
     ghost var env := io.env();
-    ghost var logicalEvidence := Logical.SelectionEvidence([], []);
-    var selected := false;
-    var logicalDirectory := "";
     var logical := paths.ChoseLogical?;
     if paths.NoChoice? {
       var posix := io.GetEnv("POSIXLY_CORRECT");
+      assert posix.Ok? <==> "POSIXLY_CORRECT" in env by {
+        reveal C.GetEnvSpec(), C.GetEnvContractFields();
+      }
       logical := posix.Ok?;
     }
-    assert logical == UsesLogical(paths, env);
+    assert logical == UsesLogical(paths, env) by {
+      reveal UsesLogical();
+    }
     if logical {
       var pwd := io.GetEnv("PWD");
+      assert (pwd.Ok? <==> "PWD" in env) && (pwd.Ok? ==> pwd.v == env["PWD"]) by {
+        reveal C.GetEnvSpec(), C.GetEnvContractFields();
+      }
       if pwd.Ok? {
-        selected, logicalEvidence := LogicalCore.SelectLogical(pwd.v, io);
-        logicalDirectory := pwd.v;
+        assert MachineOf(io) == machine by {
+          reveal MachineOf();
+        }
+        var accepted := LogicalCore.SelectLogical(pwd.v, io);
+        if accepted {
+          outcome := DirectoryRecovered(pwd.v);
+          assert DirectorySelected(machine, logical, env, outcome) by {
+            reveal DirectorySelected();
+          }
+          return;
+        }
       }
     }
-    ghost var logicalAfter := Model.State(io);
-    if selected {
-      outcome := Recovery.DirectoryRecovered(logicalDirectory);
-      evidence := DirectoryEvidence(true, logicalAfter, logicalEvidence, []);
-      assert Recovery.DirectoryOutcomeFields(outcome) by {
-        reveal Logical.NativeSelectionFields(), Recovery.LogicalSelectionFields(), Recovery.LogicalTextFields();
-      }
-    } else {
-      outcome := RecoveryCore.PhysicalDirectory(io);
-      ghost var physical :| Physical.PhysicalSelectionFields(inputs, logicalAfter, Model.State(io), outcome, physical);
-      evidence := DirectoryEvidence(false, logicalAfter, logicalEvidence, [physical]);
+    assert MachineOf(io) == machine by {
+      reveal MachineOf();
     }
-    assert DirectorySelectionFields(paths, env, inputs, before, Model.State(io), outcome, evidence);
+    outcome := RecoveryCore.PhysicalDirectory(io);
+    assert DirectorySelected(machine, logical, env, outcome) by {
+      reveal DirectorySelected();
+    }
   }
 
   method Prepare(raw: PwdCmdRaw, io: BenchIO.IO) returns (report: Report)
     modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
     ensures PreparedSpec(raw, io, report)
   {
+    hide HelpText, VersionText;
     match raw.mode
     case ModeHelp => return Printed(HelpText(), 0);
     case ModeVersion => return Printed(VersionText(), 0);
     case ModeRun =>
-      var outcome, evidence := SelectDirectory(raw.paths, io);
+      var outcome := SelectDirectory(raw.paths, io);
       var warning := if raw.operands == [] then [] else [Diag(IgnoringText)];
       if outcome.DirectoryRecovered? {
         report := Report(warning + [Out(Utf8.Encode(outcome.directory) + "\n")], 0);
@@ -114,7 +112,6 @@ module PwdCore {
   {
     var report := Prepare(raw, io);
     exit := Print(report, io);
-    assert Model.Inputs(io) == old(Model.Inputs(io));
     assert PreparedSpec(raw, io, report);
   }
 }

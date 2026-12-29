@@ -1,763 +1,600 @@
-include "../../../core/Utf8.dfy"
-include "../../../core/World.dfy"
-include "../Spec/PwdRecoverySpec.dfy"
 include "../../../core/IO.dfy"
+include "../Spec/PwdSpec.dfy"
 include "../Proof/PwdRecoveryIOProof.dfy"
-include "../Proof/PwdRecoveryTraceProof.dfy"
-include "../Spec/PwdRuntimeModel.dfy"
-include "../Spec/PwdRecoveryParentSpec.dfy"
 include "../Proof/PwdProof.dfy"
 
 module PwdRecoveryCore {
   import BenchIO
-  import BenchWorld
-  import IOContract
+  import W = BenchWorld
   import C = IOContract
   import Errno = Errnos
   import Utf8 = Utf8Semantics
-  import Spec = PwdRecoverySpec
-  import NativeProof = PwdRecoveryIOProof
-  import Trace = PwdRecoveryTraceProof
-  import Model = PwdRuntimeModel
-  import ParentSpec = PwdRecoveryParentSpec
-  import PhysicalSpec = PwdPhysicalSpec
-  import PhysicalProof = PwdProof
+  import opened PwdDirectorySpec
+  import PwdSpec
+  import Native = PwdRecoveryIOProof
+  import Proof = PwdProof
 
-  method FormatRecoveryFailure(failure: Spec.RecoveryFailure, io: BenchIO.IO)
-    returns (diagnostic: BenchWorld.Bytes)
-    requires Spec.ValidRecoveryFailure(failure)
-    ensures diagnostic == Spec.RecoveryDiagnosticSpec(failure)
+  // The request that the next directory call of `io` makes.
+  ghost function NextRequest(io: BenchIO.IO, operation: W.DirectoryOperation, handle: int, fd: int, name: string):
+    W.DirectoryRequest
+    reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion, io.dirHandlesRegion
   {
-    var quoted: BenchWorld.Bytes := [];
-    if failure.RootAttributesFailed? {
-      quoted := io.QuoteafPath("/");
-    } else if failure.CurrentDirectoryStatusFailed? {
-      quoted := io.QuoteafPath(".");
-    } else if !failure.MemoryExhausted? {
-      var argument := Spec.ParentArgumentText(failure.height);
-      quoted := io.QuoteArgument(Utf8.Encode(argument));
-    }
-    var reason := "";
-    var err := Spec.RecoveryFailureErr(failure);
-    if err != 0 {
-      reason := io.GetCLocaleErrnoText(err);
-    }
-    diagnostic := Spec.RecoveryFailureText(failure, quoted, reason);
+    W.DirectoryRequest(operation, io.directoryOrdinal(), io.fs(), io.directoryTopology(), io.directoryPosition(),
+                       io.directoryCapabilities(), handle, fd, name, io.statusCursor(), io.dirHandles().Keys)
   }
 
-  method ChooseLogicalFromStatuses(pwd: string,
-                                   observations: seq<BenchWorld.IOResult<BenchWorld.FileStatus>>) returns (selected: bool)
-    requires if !Spec.LogicalTextFields(pwd) then |observations| == 0
-             else |observations| >= 1 &&
-                  (if observations[0].Err? then |observations| == 1 else |observations| == 2)
-    ensures Spec.LogicalSelectionFields(pwd, observations, selected)
+  // The working directory of `io` has the name of its place, or is still the one of the start.
+  ghost predicate CwdNamed(io: BenchIO.IO, machine: Machine)
+    reads io.fsRegion, io.directoryStateRegion
   {
-    var valid := Spec.LogicalTextFields(pwd);
-    if !valid {
-      return false;
-    }
-    if observations[0].Err? {
-      return false;
-    }
-    if observations[1].Err? {
-      return false;
-    }
-    return observations[0].v.hostKey == observations[1].v.hostKey;
+    (io.directoryPosition() == machine.here && io.fs().cwd == machine.fs.cwd) ||
+    (io.directoryPosition() in machine.tree.nodes &&
+     machine.tree.nodes[io.directoryPosition()].pathname == (if io.fs().cwd == "" then [] else [io.fs().cwd]))
   }
 
-  method ChooseEntryMatch(child: BenchWorld.FileStatus, parent: BenchWorld.FileStatus,
-                          observation: Spec.EntryObservation) returns (matched: bool)
-    requires Spec.EntryObservationFields(child, parent, observation)
-    ensures matched <==> Spec.EntryMatchFields(child, parent, observation)
+  // `io` still answers as `machine` did at the start. Only the working directory may have moved.
+  ghost predicate Shows(io: BenchIO.IO, machine: Machine)
+    reads io.fsRegion, io.directoryStateRegion, io.trustedNativeFailuresRegion
   {
-    if observation.read.Err? || observation.read.v.DirectoryEnd? {
-      return false;
-    }
-    var entry := observation.read.v;
-    var crossDevice := parent.hostKey.device != child.hostKey.device;
-    if entry.inode == 0 || crossDevice {
-      var status := observation.entryStatus[0];
-      if status.Err? {
-        return false;
-      }
-      if status.v.hostKey.inode != child.hostKey.inode {
-        return false;
-      }
-      return !crossDevice || status.v.hostKey.device == child.hostKey.device;
-    }
-    return entry.inode == child.hostKey.inode;
+    machine.tree == io.directoryTopology() && machine.answers == io.directoryObservations() &&
+    machine.times == io.statusObservations() && machine.failures == io.trustedNativeFailures() &&
+    machine.fs.namespace == io.fs().namespace && machine.fs.inodes == io.fs().inodes &&
+    io.directoryPosition() in machine.tree.nodes && CwdNamed(io, machine)
   }
 
-  method ChooseParentCompletion(height: nat, readErr: int, closeErr: int, found: bool)
-    returns (failure: seq<Spec.RecoveryFailure>)
-    requires height >= 1 && readErr >= 0 && closeErr >= 0
-    ensures Spec.ParentCompletionFields(height, readErr, closeErr, found, failure)
-    ensures |failure| <= 1
-    ensures |failure| == 1 ==> Spec.ValidRecoveryFailure(failure[0])
-  {
-    if readErr != 0 {
-      return [Spec.ParentReadFailed(height, readErr)];
-    }
-    if closeErr != 0 {
-      return [Spec.ParentReadFailed(height, closeErr)];
-    }
-    if !found {
-      return [Spec.ParentEntryMissing(height)];
-    }
-    return [];
-  }
-
-
-  method ReadEntryObservation(child: BenchWorld.FileStatus, parent: BenchWorld.FileStatus,
-                              handle: int, io: BenchIO.IO)
-    returns (observation: Spec.EntryObservation, ghost calls: seq<Spec.RuntimeObservation>)
-    requires handle in io.directoryCapabilities()
-    requires !io.directoryCapabilities()[handle].includeDots
-    requires C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
-    modifies io.directoryStateRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures Spec.RuntimeTraceFields(old(Model.Inputs(io)),old(Model.State(io)),Model.State(io),calls)
-    ensures Spec.EntryCallBindings(child,parent,handle,observation,calls)
-    ensures io.directoryPosition() == old(io.directoryPosition())
-    ensures handle in io.directoryCapabilities()
-    ensures observation.read.Ok? && observation.read.v.DirectoryItem? ==>
-              io.directoryCapabilities()[handle].remaining < old(io.directoryCapabilities()[handle].remaining)
-    ensures !io.directoryCapabilities()[handle].includeDots
-    ensures C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
+  // The request that `io` makes next fits its state.
+  lemma NextFits(io: BenchIO.IO, machine: Machine, operation: W.DirectoryOperation, handle: int, fd: int,
+                 name: string)
+    requires io.directoryTopology() == machine.tree
+    requires io.fs().namespace == machine.fs.namespace && io.fs().inodes == machine.fs.inodes
+    requires CwdNamed(io, machine)
+    requires operation == W.DirectoryReadNext || operation == W.DirectoryClose ==>
+               handle in io.directoryCapabilities()
+    requires operation == W.DirectoryFchdir || operation == W.DirectoryFstat ==>
+               exists item | item in io.directoryCapabilities() :: io.directoryCapabilities()[item].descriptor == [fd]
+    ensures Fits(machine, NextRequest(io, operation, handle, fd, name))
   {
     hide *;
-    reveal C.DirectoryReadResultFields(), C.DirectoryStatusResultFields();
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
-    Trace.InputsMatchModel(io);
-    ghost var readRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryReadNext,
-                                                         before.ordinal,before.fs,inputs.topology,before.position,before.capabilities,
-                                                         handle,0,"",before.statusOrdinal,inputs.occupiedLegacyHandles);
-    assert C.DirectoryOperationCapabilitiesCurrentFields(io.directoryTopology(),
-                                                         io.directoryCapabilities(),BenchWorld.DirectoryReadNext,handle,0) by {
-      reveal C.DirectoryOperationCapabilitiesCurrentFields();
+    reveal Fits(), CwdNamed(), NextRequest(), C.WorkingDirectoryAgreesFields();
+  }
+
+  // The listing of `above` has passed the entry `name`, which does not stand for `child`.
+  ghost predicate Passed(machine: Machine, above: W.DirectoryPosition, child: W.FileStatus, name: string)
+    requires above in machine.tree.nodes && name in machine.tree.nodes[above].entries
+  {
+    var parent := machine.tree.nodes[above];
+    EntryMatches(parent.status, parent.entries[name], child) ==>
+      NeedsLstat(parent.status, parent.entries[name], child) &&
+      exists err: int :: Refused(machine, W.DirectoryEntryLstat, above, name, err)
+  }
+
+  method FormatRecoveryFailure(failure: RecoveryFailure, io: BenchIO.IO) returns (diagnostic: W.Bytes)
+    ensures diagnostic == DiagnosticText(failure)
+  {
+    match failure {
+      case MemoryExhausted =>
+        diagnostic := "pwd: memory exhausted\n";
+      case RootAttributesFailed(err) =>
+        var quoted := io.QuoteafPath("/");
+        var reason := io.GetCLocaleErrnoText(err);
+        diagnostic := "pwd: failed to get attributes of " + quoted + (": " + Utf8.Encode(reason) + "\n");
+      case CurrentDirectoryStatusFailed(err) =>
+        var quoted := io.QuoteafPath(".");
+        var reason := io.GetCLocaleErrnoText(err);
+        diagnostic := "pwd: failed to stat " + quoted + (": " + Utf8.Encode(reason) + "\n");
+      case ParentFailed(height, cause) =>
+        var parent := io.QuoteArgument(Utf8.Encode(ParentArgumentText(height)));
+        if cause.EntryMissing? {
+          diagnostic := "pwd: couldn't find directory entry in " + parent + " with matching i-node\n";
+        } else {
+          var reason := io.GetCLocaleErrnoText(cause.err);
+          var tail := parent + (": " + Utf8.Encode(reason) + "\n");
+          if cause.OpenFailed? {
+            diagnostic := "pwd: cannot open directory " + tail;
+          } else if cause.ChdirFailed? {
+            diagnostic := "pwd: failed to chdir to " + tail;
+          } else if cause.StatusFailed? {
+            diagnostic := "pwd: failed to stat " + tail;
+          } else {
+            diagnostic := "pwd: reading directory " + tail;
+          }
+        }
     }
-    var read := io.ReadDirectoryCapability(handle);
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var middle := Model.State(io);
-    ghost var readResponse := inputs.observations(readRequest);
-    assert C.DirectoryResponseFields(readRequest,readResponse) by {
-      hide *;
-      reveal C.DirectoryOperationSpec();
+  }
+
+  // Reads the listing until an entry stands for `child`.
+  method FindParentName(child: W.FileStatus, parent: W.FileStatus, handle: int, ghost machine: Machine,
+                        io: BenchIO.IO)
+    returns (name: string, readErr: int)
+    requires Shows(io, machine)
+    requires parent.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey
+    requires Native.Listing(machine.tree, io.directoryCapabilities(), handle, io.directoryPosition(),
+                            machine.tree.nodes[io.directoryPosition()].entries.Keys)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures Shows(io, machine) && io.directoryPosition() == old(io.directoryPosition())
+    ensures handle in io.directoryCapabilities()
+    ensures readErr != 0 ==>
+              Refused(machine, W.DirectoryReadNext, io.directoryPosition(), "", readErr)
+    ensures var above := io.directoryPosition();
+            readErr == 0 && name != "" ==>
+              name in machine.tree.nodes[above].entries &&
+              EntryMatches(parent, machine.tree.nodes[above].entries[name], child)
+    ensures readErr == 0 && name == "" ==> NoEntryMatches(machine, io.directoryPosition(), child)
+  {
+    hide *;
+    reveal Shows(), CwdNamed(), NextRequest(), W.InodeChildNameValid();
+    assert handle in io.directoryCapabilities() by {
+      reveal Native.Listing();
     }
-    NativeProof.ResponseErrnos(readRequest,readResponse);
-    NativeProof.OperationCapabilities(readRequest,inputs.observations,readResponse,
-                                      middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal);
-    NativeProof.OperationPosition(readRequest,inputs.observations,readResponse,
-                                  middle.position,middle.capabilities,middle.ordinal,middle.statusOrdinal);
-    NativeProof.ReadName(readRequest,readResponse);
-    ghost var readCall := Spec.RuntimeObservation(before,middle,
-                                                  Spec.DirectoryAction(readRequest,readResponse));
-    assert Spec.RuntimeObservationFields(inputs,readCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,readCall);
-    calls := [readCall];
-    var statuses: seq<BenchWorld.IOResult<BenchWorld.FileStatus>> := [];
-    if read.Ok? && read.v.DirectoryItem? &&
-       (read.v.inode == 0 || parent.hostKey.device != child.hostKey.device) {
-      ghost var entryRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryEntryLstat,
-                                                            middle.ordinal,middle.fs,inputs.topology,middle.position,middle.capabilities,
-                                                            0,0,read.v.name,middle.statusOrdinal,inputs.occupiedLegacyHandles);
-      var status := io.LstatCwdEntry(read.v.name);
-      Trace.InputsMatchModel(io);
-      assert Model.Inputs(io) == inputs;
-      ghost var after := Model.State(io);
-      ghost var entryResponse := inputs.observations(entryRequest);
-      assert C.DirectoryResponseFields(entryRequest,entryResponse) by {
-        hide *;
+    name, readErr := "", 0;
+    ghost var above := io.directoryPosition();
+    ghost var entries := machine.tree.nodes[above].entries;
+    ghost var remaining := entries.Keys;
+    while true
+      invariant Shows(io, machine) && io.directoryPosition() == above
+      invariant name == "" && readErr == 0
+      invariant entries == machine.tree.nodes[above].entries
+      invariant Native.Listing(machine.tree, io.directoryCapabilities(), handle, above, remaining)
+      invariant remaining <= entries.Keys
+      invariant forall n | n in entries && n !in remaining :: Passed(machine, above, child, n)
+      decreases remaining
+    {
+      Native.ListingIsCurrent(machine.tree, io.directoryCapabilities(), handle, above, remaining);
+      Native.ViewsOfModel(io);
+      assert handle in io.directoryCapabilities() by {
+        reveal Native.Listing();
+      }
+      NextFits(io, machine, W.DirectoryReadNext, handle, 0, "");
+      ghost var request := NextRequest(io, W.DirectoryReadNext, handle, 0, "");
+      var read := io.ReadDirectoryCapability(handle);
+      Native.ViewsOfModel(io);
+      ghost var response := machine.answers(request);
+      assert C.DirectoryResponseFields(request, response) by {
         reveal C.DirectoryOperationSpec();
       }
-      NativeProof.ResponseErrnos(entryRequest,entryResponse);
-      NativeProof.OperationCapabilities(entryRequest,inputs.observations,entryResponse,
-                                        after.position,after.capabilities,after.ordinal,after.statusOrdinal);
-      NativeProof.OperationPosition(entryRequest,inputs.observations,entryResponse,
-                                    after.position,after.capabilities,after.ordinal,after.statusOrdinal);
-      ghost var entryCall := Spec.RuntimeObservation(middle,after,
-                                                     Spec.DirectoryAction(entryRequest,entryResponse));
-      assert Spec.RuntimeObservationFields(inputs,entryCall) by {
-        reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
+      Native.ResponseErrnos(request, response);
+      Native.OperationPosition(request, machine.answers, response, io.directoryPosition(),
+                               io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+      Native.OperationCapabilities(request, machine.answers, response, io.directoryPosition(),
+                                   io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+      Proof.Called(machine, request, response);
+      if read.Err? {
+        readErr := C.ResultErrno(read);
+        return;
       }
-      Trace.SingleObservation(inputs,entryCall);
-      Trace.ConcatTraces(inputs,before,middle,after,calls,[entryCall]);
-      calls := calls+[entryCall];
-      statuses := [status];
-    }
-    observation := Spec.EntryObservation(read,statuses);
-    assert Spec.EntryCallBindings(child,parent,handle,observation,calls) by {
-      reveal Spec.EntryCallBindings(), Spec.EntryObservationFields();
-      reveal Spec.EntryNeedsStatusFields(), Spec.EntryNameFields(), Spec.DirectoryActionFields();
+      Native.ReadListing(request, machine.answers, response, io.directoryPosition(), io.directoryCapabilities(),
+                         io.directoryOrdinal(), io.statusCursor(), above, remaining);
+      assert read.v == response.read by {
+        reveal C.DirectoryReadResultFields();
+      }
+      if read.v.DirectoryEnd? {
+        assert NoEntryMatches(machine, above, child) by {
+          reveal NoEntryMatches(), Passed();
+        }
+        return;
+      }
+      var found := read.v.name;
+      var inode := read.v.inode;
+      remaining := remaining - {found};
+      var crossDevice := parent.hostKey.device != child.hostKey.device;
+      assert (inode == 0 || crossDevice) <==> NeedsLstat(parent, entries[found], child) by {
+        reveal NeedsLstat();
+      }
+      if inode == 0 || crossDevice {
+        Native.ViewsOfModel(io);
+        NextFits(io, machine, W.DirectoryEntryLstat, 0, 0, found);
+        ghost var lstatRequest := NextRequest(io, W.DirectoryEntryLstat, 0, 0, found);
+        var status := io.LstatCwdEntry(found);
+        Native.ViewsOfModel(io);
+        ghost var lstat := machine.answers(lstatRequest);
+        assert C.DirectoryResponseFields(lstatRequest, lstat) by {
+          reveal C.DirectoryOperationSpec();
+        }
+        Native.ResponseErrnos(lstatRequest, lstat);
+        Native.OperationPosition(lstatRequest, machine.answers, lstat, io.directoryPosition(),
+                                 io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+        Native.OperationCapabilities(lstatRequest, machine.answers, lstat, io.directoryPosition(),
+                                     io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+        Proof.Called(machine, lstatRequest, lstat);
+        if status.Err? {
+          assert Passed(machine, above, child, found) by {
+            reveal Passed(), EntryMatches(), NeedsLstat();
+          }
+          continue;
+        }
+        Native.LstatEntry(lstatRequest, lstat);
+        assert status.v == lstat.status by {
+          reveal C.DirectoryStatusResultFields();
+        }
+        if status.v.hostKey.inode != child.hostKey.inode ||
+           (crossDevice && status.v.hostKey.device != child.hostKey.device) {
+          assert Passed(machine, above, child, found) by {
+            reveal Passed(), EntryMatches(), NeedsLstat();
+          }
+          continue;
+        }
+        assert EntryMatches(parent, entries[found], child) by {
+          reveal EntryMatches(), NeedsLstat();
+        }
+        name := found;
+        return;
+      }
+      if inode == child.hostKey.inode {
+        assert EntryMatches(parent, entries[found], child) by {
+          reveal EntryMatches(), NeedsLstat();
+        }
+        name := found;
+        return;
+      }
+      assert Passed(machine, above, child, found) by {
+        reveal Passed(), EntryMatches(), NeedsLstat();
+      }
     }
   }
 
-  method FindParentName(child: BenchWorld.FileStatus, parent: BenchWorld.FileStatus,
-                        handle: int, io: BenchIO.IO)
-    returns (name: string, readErr: int, ghost evidence: Spec.SearchWitness)
-    requires handle in io.directoryCapabilities()
-    requires !io.directoryCapabilities()[handle].includeDots
-    requires C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
-    modifies io.directoryStateRegion, io.statusObservationsRegion
-    ensures name == "" || BenchWorld.InodeChildNameValid(name)
-    ensures readErr >= 0
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures Spec.SearchWitnessFields(old(Model.Inputs(io)),old(Model.State(io)),
-                                     Model.State(io),child,parent,handle,name,readErr,evidence)
-    ensures io.directoryPosition() == old(io.directoryPosition())
-    ensures handle in io.directoryCapabilities()
-    ensures !io.directoryCapabilities()[handle].includeDots
-    ensures C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
-  {
-    hide *;
-    reveal Spec.EntryObservationFields(), Spec.EntryNameFields();
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
-    evidence := Spec.SearchWitness([],[],[0]);
-    assert Spec.EntryWitnessFields(inputs,before,before,child,parent,handle,evidence) by {
-      reveal Spec.EntryWitnessFields(), Spec.RuntimeTraceFields();
-    }
-    name := "";
-    readErr := 0;
-    while true
-      invariant name == "" && readErr == 0
-      invariant io.directoryPosition() == old(io.directoryPosition())
-      invariant handle in io.directoryCapabilities()
-      invariant !io.directoryCapabilities()[handle].includeDots
-      invariant C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
-      invariant Model.Inputs(io) == inputs
-      invariant Spec.EntryWitnessFields(inputs,before,Model.State(io),child,parent,handle,evidence)
-      invariant forall i: nat | i < |evidence.entries| ::
-                  evidence.entries[i].read.Ok? && evidence.entries[i].read.v.DirectoryItem? &&
-                  !Spec.EntryMatchFields(child,parent,evidence.entries[i])
-      decreases io.directoryCapabilities()[handle].remaining
-    {
-      ghost var middle := Model.State(io);
-      var entry, ghostCalls := ReadEntryObservation(child,parent,handle,io);
-      assert Spec.EntryObservationFields(child,parent,entry) by {
-        reveal Spec.EntryCallBindings();
-      }
-      Trace.AppendEntry(inputs,before,middle,Model.State(io),child,parent,handle,evidence,entry,ghostCalls);
-      ghost var next := Spec.SearchWitness(evidence.entries+[entry],evidence.calls+ghostCalls,
-                                           evidence.boundaries+[|evidence.calls+ghostCalls|]);
-      assert forall i: nat | i+1 < |next.entries| ::
-          next.entries[i].read.Ok? && next.entries[i].read.v.DirectoryItem? &&
-          !Spec.EntryMatchFields(child,parent,next.entries[i]);
-      if entry.read.Err? {
-        readErr := C.ResultErrno(entry.read);
-        Trace.FinishEntrySearch(inputs,before,Model.State(io),child,parent,handle,name,readErr,next);
-        evidence := next;
-        return;
-      }
-      if entry.read.v.DirectoryEnd? {
-        Trace.FinishEntrySearch(inputs,before,Model.State(io),child,parent,handle,name,readErr,next);
-        evidence := next;
-        return;
-      }
-      var matched := ChooseEntryMatch(child,parent,entry);
-      if matched {
-        name := entry.read.v.name;
-        Trace.FinishEntrySearch(inputs,before,Model.State(io),child,parent,handle,name,readErr,next);
-        evidence := next;
-        return;
-      }
-      evidence := next;
-    }
-  }
-
-  method AccessParent(child: BenchWorld.FileStatus, height: nat, io: BenchIO.IO)
-    returns (parent: BenchWorld.FileStatus, handle: int,
-             failure: seq<Spec.RecoveryFailure>, ghost evidence: ParentSpec.AccessEvidence)
-    requires height >= 1
+  // Opens "..", enters that directory and examines it.
+  method AccessParent(height: Height, ghost machine: Machine, io: BenchIO.IO)
+    returns (parent: W.FileStatus, handle: int, stopped: seq<ParentCause>)
+    requires Shows(io, machine)
     modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures ParentSpec.AccessOutcomeFields(old(Model.Inputs(io)),old(Model.State(io)),
-                                           Model.State(io),height,parent,handle,failure,evidence)
-    ensures |failure| <= 1
-    ensures |failure| == 1 ==> Spec.ValidRecoveryFailure(failure[0])
-    ensures |failure| == 0 ==> parent.kind == BenchWorld.DirectoryKind
-    ensures |failure| == 0 ==> NativeProof.MovedToParent(old(io.directoryTopology()),old(io.directoryPosition()),
-                                                         io.directoryPosition(),parent)
-    ensures |failure| == 0 ==> handle in io.directoryCapabilities() &&
-                               !io.directoryCapabilities()[handle].includeDots &&
-                               C.DirectoryCapabilityReadCurrentFields(io.directoryTopology(),io.directoryCapabilities()[handle])
+    ensures Shows(io, machine)
+    ensures |stopped| <= 1
+    ensures |stopped| == 1 ==> ParentStops(machine, old(io.directoryPosition()), stopped[0])
+    ensures |stopped| == 0 ==>
+              io.directoryPosition() == machine.tree.nodes[old(io.directoryPosition())].parent &&
+              parent.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey &&
+              Native.Listing(machine.tree, io.directoryCapabilities(), handle, io.directoryPosition(),
+                             machine.tree.nodes[io.directoryPosition()].entries.Keys)
   {
     hide *;
-    reveal Spec.ValidRecoveryFailure();
-    reveal C.DirectoryHandleResultFields(), C.DirectoryDescriptorResultFields();
-    reveal C.DirectoryUnitResultFields(), C.DirectoryStatusResultFields();
-    parent := child;
-    handle := 0;
-    failure := [];
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
-    ghost var calls: seq<Spec.RuntimeObservation> := [];
-    Trace.InputsMatchModel(io);
-    ghost var openParentBefore := Model.State(io);
-    ghost var openParentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryOpenParent,
-                                                               openParentBefore.ordinal,openParentBefore.fs,inputs.topology,openParentBefore.position,
-                                                               openParentBefore.capabilities,0,0,"",openParentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
+    reveal Shows(), NextRequest(), CwdNamed();
+    parent, handle, stopped := W.DEFAULT_FILE_STATUS, 0, [];
+    ghost var below := io.directoryPosition();
+    Native.ViewsOfModel(io);
+    NextFits(io, machine, W.DirectoryOpenParent, 0, 0, "");
+    ghost var open := NextRequest(io, W.DirectoryOpenParent, 0, 0, "");
     var openResult := io.OpenParentDirectory();
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var openParentAfter := Model.State(io);
-    ghost var openParentResponse := inputs.observations(openParentRequest);
-    assert C.DirectoryResponseFields(openParentRequest,openParentResponse) by {
-      hide *;
+    Native.ViewsOfModel(io);
+    ghost var response := machine.answers(open);
+    assert C.DirectoryResponseFields(open, response) by {
       reveal C.DirectoryOperationSpec();
     }
-    NativeProof.ResponseErrnos(openParentRequest,openParentResponse);
-    NativeProof.OperationCapabilities(openParentRequest,inputs.observations,openParentResponse,
-                                      openParentAfter.position,openParentAfter.capabilities,openParentAfter.ordinal,
-                                      openParentAfter.statusOrdinal);
-    NativeProof.OperationPosition(openParentRequest,inputs.observations,openParentResponse,
-                                  openParentAfter.position,openParentAfter.capabilities,openParentAfter.ordinal,
-                                  openParentAfter.statusOrdinal);
-    ghost var openParentCall := Spec.RuntimeObservation(openParentBefore,openParentAfter,
-                                                        Spec.DirectoryAction(openParentRequest,openParentResponse));
-    assert Spec.RuntimeObservationFields(inputs,openParentCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,openParentCall);
-    calls := calls+[openParentCall];
-    assert openParentBefore == before;
-    assert calls == [openParentCall];
-    assert Spec.RuntimeTraceFields(inputs,before,openParentAfter,calls);
+    Native.ResponseErrnos(open, response);
+    Native.OperationPosition(open, machine.answers, response, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Proof.Called(machine, open, response);
     if openResult.Err? {
-      failure := [Spec.ParentOpenFailed(height,C.ResultErrno(openResult))];
-      evidence := ParentSpec.AccessEvidence(openResult,[],[],[],calls);
-      assert C.ResultErrno(openResult) > 0;
-      assert ParentSpec.AccessCallBindings(evidence) by {
-        reveal ParentSpec.AccessCallBindings(), ParentSpec.HandleCallFields();
-        reveal Spec.DirectoryActionFields();
-      }
-      assert ParentSpec.AccessOutcomeFields(inputs,before,Model.State(io),height,
-                                            parent,handle,failure,evidence) by {
-        reveal ParentSpec.AccessOutcomeFields(), ParentSpec.AccessCallBindings();
-        reveal ParentSpec.HandleCallFields(), ParentSpec.DescriptorCallFields();
-        reveal ParentSpec.UnitCallFields(), ParentSpec.StatusCallFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      stopped := [OpenFailed(C.ResultErrno(openResult))];
+      assert ParentStops(machine, below, stopped[0]) by {
+        reveal ParentStops();
       }
       return;
     }
+    Native.OpenedListing(open, machine.answers, response, io.directoryPosition(), io.directoryCapabilities(),
+                         io.directoryOrdinal(), io.statusCursor());
     handle := openResult.v;
-    ghost var descriptorBefore := Model.State(io);
-    ghost var descriptorRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryGetDescriptor,
-                                                               descriptorBefore.ordinal,descriptorBefore.fs,inputs.topology,descriptorBefore.position,
-                                                               descriptorBefore.capabilities,handle,0,"",descriptorBefore.statusOrdinal,inputs.occupiedLegacyHandles);
+    assert handle == response.handle by {
+      reveal C.DirectoryHandleResultFields();
+    }
+    ghost var above := machine.tree.nodes[below].parent;
+    ghost var names := machine.tree.nodes[above].entries.Keys;
+    Native.ViewsOfModel(io);
+    ghost var describe := NextRequest(io, W.DirectoryGetDescriptor, handle, 0, "");
     var descriptor := io.GetDirectoryDescriptor(handle);
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var descriptorAfter := Model.State(io);
-    ghost var descriptorResponse := inputs.observations(descriptorRequest);
-    assert C.DirectoryResponseFields(descriptorRequest,descriptorResponse) by {
-      hide *;
+    Native.ViewsOfModel(io);
+    ghost var described := machine.answers(describe);
+    assert C.DirectoryResponseFields(describe, described) by {
       reveal C.DirectoryOperationSpec();
     }
-    NativeProof.ResponseErrnos(descriptorRequest,descriptorResponse);
-    NativeProof.OperationCapabilities(descriptorRequest,inputs.observations,descriptorResponse,
-                                      descriptorAfter.position,descriptorAfter.capabilities,descriptorAfter.ordinal,
-                                      descriptorAfter.statusOrdinal);
-    NativeProof.OperationPosition(descriptorRequest,inputs.observations,descriptorResponse,
-                                  descriptorAfter.position,descriptorAfter.capabilities,descriptorAfter.ordinal,
-                                  descriptorAfter.statusOrdinal);
-    ghost var descriptorCall := Spec.RuntimeObservation(descriptorBefore,descriptorAfter,
-                                                        Spec.DirectoryAction(descriptorRequest,descriptorResponse));
-    assert Spec.RuntimeObservationFields(inputs,descriptorCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,descriptorCall);
-    Trace.ConcatTraces(inputs,before,descriptorBefore,descriptorAfter,calls,[descriptorCall]);
-    calls := calls+[descriptorCall];
-    ghost var movementBefore := Model.State(io);
-    ghost var movementRequest := BenchWorld.DirectoryRequest(if descriptor.Ok? then BenchWorld.DirectoryFchdir else BenchWorld.DirectoryChdirParent,
-                                                             movementBefore.ordinal,movementBefore.fs,inputs.topology,movementBefore.position,
-                                                             movementBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",movementBefore.statusOrdinal,inputs.occupiedLegacyHandles);
-    var moved: BenchWorld.IOResult<BenchWorld.Unit>;
+    Native.ResponseErrnos(describe, described);
+    Native.OperationPosition(describe, machine.answers, described, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Native.OperationCapabilities(describe, machine.answers, described, io.directoryPosition(),
+                                 io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Native.ListingIsCurrent(machine.tree, describe.capabilities, handle, above, names);
+    Native.DescribedListing(describe, machine.answers, described, io.directoryPosition(), io.directoryCapabilities(),
+                            io.directoryOrdinal(), io.statusCursor(), above, names);
+    ghost var move: W.DirectoryRequest;
+    var moved: W.IOResult<W.Unit>;
     if descriptor.Ok? {
+      assert descriptor.v == described.fd by {
+        reveal C.DirectoryDescriptorResultFields();
+      }
+      assert exists item | item in io.directoryCapabilities() ::
+          io.directoryCapabilities()[item].descriptor == [descriptor.v] by {
+        reveal Native.Listing();
+        assert handle in io.directoryCapabilities();
+      }
+      Native.ViewsOfModel(io);
+      NextFits(io, machine, W.DirectoryFchdir, 0, descriptor.v, "");
+      move := NextRequest(io, W.DirectoryFchdir, 0, descriptor.v, "");
       moved := io.FchdirDirectory(descriptor.v);
+      Native.ViewsOfModel(io);
     } else {
+      Native.ViewsOfModel(io);
+      NextFits(io, machine, W.DirectoryChdirParent, 0, 0, "");
+      move := NextRequest(io, W.DirectoryChdirParent, 0, 0, "");
       moved := io.ChdirParent();
+      Native.ViewsOfModel(io);
     }
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var movementAfter := Model.State(io);
-    ghost var movementResponse := inputs.observations(movementRequest);
-    assert C.DirectoryResponseFields(movementRequest,movementResponse) by {
-      hide *;
-      reveal C.DirectoryOperationSpec();
+    ghost var movement := machine.answers(move);
+    assert C.DirectoryResponseFields(move, movement) &&
+           io.fs().namespace == machine.fs.namespace && io.fs().inodes == machine.fs.inodes by {
+      reveal C.DirectoryOperationSpec(), C.DirectoryNextFileSystemFields();
     }
-    NativeProof.ResponseErrnos(movementRequest,movementResponse);
-    NativeProof.OperationCapabilities(movementRequest,inputs.observations,movementResponse,
-                                      movementAfter.position,movementAfter.capabilities,movementAfter.ordinal,
-                                      movementAfter.statusOrdinal);
-    NativeProof.OperationPosition(movementRequest,inputs.observations,movementResponse,
-                                  movementAfter.position,movementAfter.capabilities,movementAfter.ordinal,
-                                  movementAfter.statusOrdinal);
-    ghost var movementCall := Spec.RuntimeObservation(movementBefore,movementAfter,
-                                                      Spec.DirectoryAction(movementRequest,movementResponse));
-    assert Spec.RuntimeObservationFields(inputs,movementCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,movementCall);
-    Trace.ConcatTraces(inputs,before,movementBefore,movementAfter,calls,[movementCall]);
-    calls := calls+[movementCall];
+    Native.ResponseErrnos(move, movement);
+    Native.OperationPosition(move, machine.answers, movement, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Native.OperationCapabilities(move, machine.answers, movement, io.directoryPosition(),
+                                 io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Native.MovedCwd(move, machine.answers, movement, io.directoryPosition(), io.directoryCapabilities(),
+                    io.directoryOrdinal(), io.statusCursor(), io.fs());
+    Proof.Called(machine, move, movement);
     if moved.Err? {
-      failure := [Spec.ParentChdirFailed(height,C.ResultErrno(moved))];
-      evidence := ParentSpec.AccessEvidence(openResult,[descriptor],[moved],[],calls);
-      assert ParentSpec.AccessOutcomeFields(inputs,before,Model.State(io),height,
-                                            parent,handle,failure,evidence) by {
-        reveal ParentSpec.AccessOutcomeFields(), ParentSpec.AccessCallBindings();
-        reveal ParentSpec.HandleCallFields(), ParentSpec.DescriptorCallFields();
-        reveal ParentSpec.UnitCallFields(), ParentSpec.StatusCallFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      stopped := [ChdirFailed(C.ResultErrno(moved))];
+      assert ParentStops(machine, below, stopped[0]) by {
+        reveal ParentStops();
       }
       return;
     }
-    ghost var parentStatusBefore := Model.State(io);
-    ghost var parentStatusRequest := BenchWorld.DirectoryRequest(if descriptor.Ok? then BenchWorld.DirectoryFstat else BenchWorld.DirectoryCurrentStatus,
-                                                                 parentStatusBefore.ordinal,parentStatusBefore.fs,inputs.topology,parentStatusBefore.position,
-                                                                 parentStatusBefore.capabilities,0,if descriptor.Ok? then descriptor.v else 0,"",parentStatusBefore.statusOrdinal,inputs.occupiedLegacyHandles);
-    var observed: BenchWorld.IOResult<BenchWorld.FileStatus>;
-    if descriptor.Ok? {
-      observed := io.FstatDirectory(descriptor.v);
-    } else {
-      observed := io.GetCwdDirectoryIdentity();
+    assert io.directoryPosition() == above by {
+      reveal Native.Listing();
     }
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var parentStatusAfter := Model.State(io);
-    ghost var parentStatusResponse := inputs.observations(parentStatusRequest);
-    assert C.DirectoryResponseFields(parentStatusRequest,parentStatusResponse) by {
-      hide *;
+    ghost var examine: W.DirectoryRequest;
+    var status: W.IOResult<W.FileStatus>;
+    if descriptor.Ok? {
+      assert exists item | item in io.directoryCapabilities() ::
+          io.directoryCapabilities()[item].descriptor == [descriptor.v] by {
+        reveal Native.Listing();
+        assert handle in io.directoryCapabilities();
+      }
+      Native.ViewsOfModel(io);
+      NextFits(io, machine, W.DirectoryFstat, 0, descriptor.v, "");
+      examine := NextRequest(io, W.DirectoryFstat, 0, descriptor.v, "");
+      status := io.FstatDirectory(descriptor.v);
+      Native.ViewsOfModel(io);
+    } else {
+      Native.ViewsOfModel(io);
+      NextFits(io, machine, W.DirectoryCurrentStatus, 0, 0, "");
+      examine := NextRequest(io, W.DirectoryCurrentStatus, 0, 0, "");
+      status := io.GetCwdDirectoryIdentity();
+      Native.ViewsOfModel(io);
+    }
+    ghost var examined := machine.answers(examine);
+    assert C.DirectoryResponseFields(examine, examined) by {
       reveal C.DirectoryOperationSpec();
     }
-    NativeProof.ResponseErrnos(parentStatusRequest,parentStatusResponse);
-    NativeProof.OperationCapabilities(parentStatusRequest,inputs.observations,parentStatusResponse,
-                                      parentStatusAfter.position,parentStatusAfter.capabilities,parentStatusAfter.ordinal,
-                                      parentStatusAfter.statusOrdinal);
-    NativeProof.OperationPosition(parentStatusRequest,inputs.observations,parentStatusResponse,
-                                  parentStatusAfter.position,parentStatusAfter.capabilities,parentStatusAfter.ordinal,
-                                  parentStatusAfter.statusOrdinal);
-    ghost var parentStatusCall := Spec.RuntimeObservation(parentStatusBefore,parentStatusAfter,
-                                                          Spec.DirectoryAction(parentStatusRequest,parentStatusResponse));
-    assert Spec.RuntimeObservationFields(inputs,parentStatusCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,parentStatusCall);
-    Trace.ConcatTraces(inputs,before,parentStatusBefore,parentStatusAfter,calls,[parentStatusCall]);
-    calls := calls+[parentStatusCall];
-    NativeProof.StatusKind(parentStatusRequest,parentStatusResponse);
-    if observed.Err? {
-      failure := [Spec.ParentStatusFailed(height,C.ResultErrno(observed))];
-    } else {
-      parent := observed.v;
-      NativeProof.StatusKey(parentStatusRequest,parentStatusResponse);
-      assert NativeProof.MovedToParent(inputs.topology,before.position,parentStatusAfter.position,parent) by {
-        reveal NativeProof.MovedToParent();
+    Native.ResponseErrnos(examine, examined);
+    Native.OperationPosition(examine, machine.answers, examined, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Native.OperationCapabilities(examine, machine.answers, examined, io.directoryPosition(),
+                                 io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Proof.Called(machine, examine, examined);
+    if status.Err? {
+      stopped := [StatusFailed(C.ResultErrno(status))];
+      assert ParentStops(machine, below, stopped[0]) by {
+        reveal ParentStops();
       }
+      return;
     }
-    evidence := ParentSpec.AccessEvidence(openResult,[descriptor],[moved],[observed],calls);
-    assert ParentSpec.AccessOutcomeFields(inputs,before,Model.State(io),height,
-                                          parent,handle,failure,evidence) by {
-      reveal ParentSpec.AccessOutcomeFields(), ParentSpec.AccessCallBindings();
-      reveal ParentSpec.HandleCallFields(), ParentSpec.DescriptorCallFields();
-      reveal ParentSpec.UnitCallFields(), ParentSpec.StatusCallFields();
-      reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+    parent := status.v;
+    assert parent.hostKey == machine.tree.nodes[above].status.hostKey by {
+      assert status.v == examined.status by {
+        reveal C.DirectoryStatusResultFields();
+      }
+      Native.StatusKey(examine, examined);
+      reveal Native.Listing();
     }
   }
 
-  method AscendAndFind(child: BenchWorld.FileStatus, height: nat, io: BenchIO.IO)
-    returns (parent: BenchWorld.FileStatus, name: string, failure: seq<Spec.RecoveryFailure>,
-             ghost evidence: ParentSpec.ParentEvidence)
-    requires height >= 1
+  // One step of the search: enters the parent and takes from it the name of `child`.
+  method AscendAndFind(child: W.FileStatus, height: Height, ghost machine: Machine, io: BenchIO.IO)
+    returns (parent: W.FileStatus, name: string, stopped: seq<ParentCause>)
+    requires Shows(io, machine)
+    requires child.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey
     modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures ParentSpec.ParentAttemptFields(old(Model.Inputs(io)),old(Model.State(io)),
-                                           Model.State(io),child,height,parent,name,failure,evidence)
-    ensures |failure| <= 1
-    ensures |failure| == 1 ==> Spec.ValidRecoveryFailure(failure[0])
-    ensures |failure| == 0 ==> BenchWorld.InodeChildNameValid(name)
-    ensures |failure| == 0 ==> parent.kind == BenchWorld.DirectoryKind
-    ensures |failure| == 0 ==> NativeProof.MovedToParent(old(io.directoryTopology()),old(io.directoryPosition()),
-                                                         io.directoryPosition(),parent)
+    ensures Shows(io, machine)
+    ensures |stopped| <= 1
+    ensures |stopped| == 1 ==> ParentStops(machine, old(io.directoryPosition()), stopped[0])
+    ensures |stopped| == 0 ==>
+              var below := old(io.directoryPosition());
+              var above := io.directoryPosition();
+              above == machine.tree.nodes[below].parent && name != "" &&
+              name in machine.tree.nodes[above].entries &&
+              EntryMatches(machine.tree.nodes[above].status, machine.tree.nodes[above].entries[name],
+                           machine.tree.nodes[below].status) &&
+              parent.hostKey == machine.tree.nodes[above].status.hostKey
   {
     hide *;
-    reveal C.DirectoryUnitResultFields();
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
+    reveal Shows(), CwdNamed(), NextRequest();
+    ghost var below := io.directoryPosition();
     name := "";
     var handle: int;
-    ghost var access: ParentSpec.AccessEvidence;
-    parent,handle,failure,access := AccessParent(child,height,io);
-    if |failure| != 0 {
-      evidence := ParentSpec.ParentEvidence(access,[],[],access.calls);
-      assert ParentSpec.ParentAttemptFields(inputs,before,Model.State(io),child,height,
-                                            parent,name,failure,evidence) by {
-        reveal ParentSpec.ParentAttemptFields(), ParentSpec.AccessOutcomeFields();
-        reveal ParentSpec.AccessCallBindings();
+    parent, handle, stopped := AccessParent(height, machine, io);
+    if |stopped| != 0 {
+      return;
+    }
+    ghost var above := io.directoryPosition();
+    var readErr: int;
+    name, readErr := FindParentName(child, parent, handle, machine, io);
+    Native.ViewsOfModel(io);
+    NextFits(io, machine, W.DirectoryClose, handle, 0, "");
+    ghost var close := NextRequest(io, W.DirectoryClose, handle, 0, "");
+    var closed := io.CloseDirectoryCapability(handle);
+    Native.ViewsOfModel(io);
+    ghost var response := machine.answers(close);
+    assert C.DirectoryResponseFields(close, response) by {
+      reveal C.DirectoryOperationSpec();
+    }
+    Native.ResponseErrnos(close, response);
+    Native.OperationPosition(close, machine.answers, response, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Proof.Called(machine, close, response);
+    if readErr != 0 {
+      stopped := [ReadFailed(readErr)];
+    } else if closed.Err? {
+      stopped := [ReadFailed(C.ResultErrno(closed))];
+    } else if name == "" {
+      stopped := [EntryMissing];
+      assert NoEntryMatches(machine, above, machine.tree.nodes[below].status) by {
+        reveal NoEntryMatches(), EntryMatches(), NeedsLstat();
+      }
+    } else {
+      assert EntryMatches(machine.tree.nodes[above].status, machine.tree.nodes[above].entries[name],
+                          machine.tree.nodes[below].status) by {
+        reveal EntryMatches(), NeedsLstat();
       }
       return;
     }
-    ghost var searchBefore := Model.State(io);
-    var readErr: int;
-    ghost var search: Spec.SearchWitness;
-    name,readErr,search := FindParentName(child,parent,handle,io);
-    ghost var calls := access.calls+search.calls;
-    assert Spec.RuntimeTraceFields(inputs,searchBefore,Model.State(io),search.calls) by {
-      reveal Spec.SearchWitnessFields(), Spec.EntryWitnessFields();
-    }
-    assert Spec.RuntimeTraceFields(inputs,before,searchBefore,access.calls) by {
-      reveal ParentSpec.AccessOutcomeFields();
-    }
-    Trace.ConcatTraces(inputs,before,searchBefore,Model.State(io),access.calls,search.calls);
-    Trace.InputsMatchModel(io);
-    ghost var closeParentBefore := Model.State(io);
-    ghost var closeParentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryClose,
-                                                                closeParentBefore.ordinal,closeParentBefore.fs,inputs.topology,closeParentBefore.position,
-                                                                closeParentBefore.capabilities,handle,0,"",closeParentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
-    var closed := io.CloseDirectoryCapability(handle);
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var closeParentAfter := Model.State(io);
-    ghost var closeParentResponse := inputs.observations(closeParentRequest);
-    assert C.DirectoryResponseFields(closeParentRequest,closeParentResponse) by {
-      hide *;
-      reveal C.DirectoryOperationSpec();
-    }
-    NativeProof.ResponseErrnos(closeParentRequest,closeParentResponse);
-    NativeProof.OperationCapabilities(closeParentRequest,inputs.observations,closeParentResponse,
-                                      closeParentAfter.position,closeParentAfter.capabilities,closeParentAfter.ordinal,
-                                      closeParentAfter.statusOrdinal);
-    NativeProof.OperationPosition(closeParentRequest,inputs.observations,closeParentResponse,
-                                  closeParentAfter.position,closeParentAfter.capabilities,closeParentAfter.ordinal,
-                                  closeParentAfter.statusOrdinal);
-    ghost var closeParentCall := Spec.RuntimeObservation(closeParentBefore,closeParentAfter,
-                                                         Spec.DirectoryAction(closeParentRequest,closeParentResponse));
-    assert Spec.RuntimeObservationFields(inputs,closeParentCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,closeParentCall);
-    Trace.ConcatTraces(inputs,before,closeParentBefore,closeParentAfter,calls,[closeParentCall]);
-    calls := calls+[closeParentCall];
-    failure := ChooseParentCompletion(height,readErr,C.ResultErrno(closed),name != "");
-    evidence := ParentSpec.ParentEvidence(access,[search],[closed],calls);
-    assert ParentSpec.ParentAttemptFields(inputs,before,Model.State(io),child,height,
-                                          parent,name,failure,evidence) by {
-      reveal ParentSpec.ParentAttemptFields(), ParentSpec.UnitCallFields();
-      reveal ParentSpec.AccessOutcomeFields(), ParentSpec.AccessCallBindings();
-      reveal Spec.RuntimeTraceFields(), Spec.DirectoryActionFields();
-      assert access.calls[|access.calls|-1].after == searchBefore;
+    assert ParentStops(machine, below, stopped[0]) by {
+      reveal ParentStops();
     }
   }
 
-  method PhysicalDirectory(io: BenchIO.IO) returns (outcome: Spec.DirectoryOutcome)
+  method PhysicalDirectory(io: BenchIO.IO) returns (outcome: DirectoryOutcome)
     modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures Spec.DirectoryOutcomeFields(outcome)
-    ensures exists evidence: PhysicalSpec.PhysicalEvidence ::
-              PhysicalSpec.PhysicalSelectionFields(old(Model.Inputs(io)),old(Model.State(io)),Model.State(io),outcome,evidence)
+    ensures PhysicalOutcome(old(PwdSpec.MachineOf(io)), outcome)
+    ensures io.fs().namespace == old(io.fs()).namespace && io.fs().inodes == old(io.fs()).inodes
   {
     hide *;
-    reveal C.DirectoryPathResultFields(), C.DirectoryStatusResultFields();
-    reveal Spec.ValidRecoveryFailure(), Spec.DirectoryOutcomeFields(), BenchWorld.IsAbsolutePath();
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
-    ghost var calls: seq<Spec.RuntimeObservation> := [];
-    Trace.InputsMatchModel(io);
-    ghost var directBefore := Model.State(io);
-    ghost var directRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryGetCwd,
-                                                           directBefore.ordinal,directBefore.fs,inputs.topology,directBefore.position,
-                                                           directBefore.capabilities,0,0,"",directBefore.statusOrdinal,inputs.occupiedLegacyHandles);
+    reveal PwdSpec.MachineOf(), CwdNamed(), NextRequest();
+    ghost var machine := PwdSpec.MachineOf(io);
+    Native.ViewsOfModel(io);
+    NextFits(io, machine, W.DirectoryGetCwd, 0, 0, "");
+    ghost var request := NextRequest(io, W.DirectoryGetCwd, 0, 0, "");
     var direct := io.GetCwd();
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var directAfter := Model.State(io);
-    ghost var directResponse := inputs.observations(directRequest);
-    assert C.DirectoryResponseFields(directRequest,directResponse) by {
-      hide *;
+    Native.ViewsOfModel(io);
+    ghost var response := machine.answers(request);
+    assert C.DirectoryResponseFields(request, response) by {
       reveal C.DirectoryOperationSpec();
     }
-    NativeProof.ResponseErrnos(directRequest,directResponse);
-    ghost var directCall := Spec.RuntimeObservation(directBefore,directAfter,
-                                                    Spec.DirectoryAction(directRequest,directResponse));
-    assert Spec.RuntimeObservationFields(inputs,directCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
+    Native.ResponseErrnos(request, response);
+    Native.OperationPosition(request, machine.answers, response, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Proof.Called(machine, request, response);
+    assert Shows(io, machine) by {
+      reveal Shows();
     }
-    Trace.SingleObservation(inputs,directCall);
-    calls := calls+[directCall];
-    assert directBefore == before;
-    assert calls == [directCall];
-    assert Spec.RuntimeTraceFields(inputs,before,directAfter,calls);
-    NativeProof.PathIsAbsolute(directRequest,directResponse);
     if direct.Ok? {
-      outcome := Spec.DirectoryRecovered(direct.v);
-      ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[],[],[],calls,[0],[0]);
-      assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-        reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      outcome := DirectoryRecovered(direct.v);
+      assert PhysicalOutcome(machine, outcome) by {
+        reveal PhysicalOutcome(), C.DirectoryPathResultFields(), C.DirectoryResponseFields();
+        reveal C.WorkingDirectoryAgreesFields();
       }
-      PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
       return;
     }
     if C.ResultErrno(direct) == Errno.ENOMEM {
-      outcome := Spec.DirectoryFailed(Spec.MemoryExhausted);
-      ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[],[],[],calls,[0],[0]);
-      assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-        reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      outcome := DirectoryFailed(MemoryExhausted);
+      assert PhysicalOutcome(machine, outcome) by {
+        reveal PhysicalOutcome();
       }
-      PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
       return;
     }
-    ghost var rootBefore := Model.State(io);
-    var root := io.GetFileStatus("/",false);
-    ghost var rootAfter := Model.State(io);
-    NativeProof.RootStatusKind(inputs.times,inputs.failures,rootBefore.statusOrdinal,
-                               rootAfter.statusOrdinal,rootBefore.fs,root);
-    ghost var rootCall := Spec.RuntimeObservation(rootBefore,rootAfter,
-                                                  Spec.AbsoluteStatusAction("/",false,root));
-    assert Spec.RuntimeObservationFields(inputs,rootCall) by {
-      reveal Spec.RuntimeObservationFields(), BenchWorld.IsAbsolutePath();
+    outcome := SearchDirectory(machine, request, response, io);
+    assert PhysicalOutcome(machine, outcome) by {
+      reveal PhysicalOutcome();
     }
-    Trace.SingleObservation(inputs,rootCall);
-    Trace.ConcatTraces(inputs,before,rootBefore,rootAfter,calls,[rootCall]);
-    calls := calls+[rootCall];
+  }
+
+  // The search after a failed getcwd. `request` and `response` are those of that call.
+  method SearchDirectory(ghost machine: Machine, ghost request: W.DirectoryRequest,
+                         ghost response: W.DirectoryResponse, io: BenchIO.IO)
+    returns (outcome: DirectoryOutcome)
+    requires Shows(io, machine) && machine.fs == io.fs() && machine.here == io.directoryPosition()
+    requires C.DirectoryResponseFields(request, response)
+    requires request.topology == machine.tree && request.fs == machine.fs
+    modifies io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion
+    ensures Searched(machine, outcome)
+    ensures io.fs().namespace == old(io.fs()).namespace && io.fs().inodes == old(io.fs()).inodes
+  {
+    hide *;
+    reveal Shows(), CwdNamed(), NextRequest();
+    ghost var rootCursor := io.statusCursor();
+    var root := io.GetFileStatus("/", false);
+    Proof.StatusCalled(machine, rootCursor, io.statusCursor(), "/", false, root);
     if root.Err? {
-      outcome := Spec.DirectoryFailed(Spec.RootAttributesFailed(C.ResultErrno(root)));
-      ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[root],[],[],calls,[0],[0]);
-      assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-        reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      outcome := DirectoryFailed(RootAttributesFailed(C.ResultErrno(root)));
+      assert Searched(machine, outcome) by {
+        reveal Searched();
       }
-      PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
       return;
     }
-    ghost var currentBefore := Model.State(io);
-    ghost var currentRequest := BenchWorld.DirectoryRequest(BenchWorld.DirectoryCurrentStatus,
-                                                            currentBefore.ordinal,currentBefore.fs,inputs.topology,currentBefore.position,
-                                                            currentBefore.capabilities,0,0,"",currentBefore.statusOrdinal,inputs.occupiedLegacyHandles);
+    Native.RootStatusKey(request, response, machine.times, machine.failures, rootCursor, io.statusCursor(), root);
+    Native.ViewsOfModel(io);
+    NextFits(io, machine, W.DirectoryCurrentStatus, 0, 0, "");
+    ghost var here := NextRequest(io, W.DirectoryCurrentStatus, 0, 0, "");
     var current := io.GetCwdDirectoryIdentity();
-    Trace.InputsMatchModel(io);
-    assert Model.Inputs(io) == inputs;
-    ghost var currentAfter := Model.State(io);
-    ghost var currentResponse := inputs.observations(currentRequest);
-    assert C.DirectoryResponseFields(currentRequest,currentResponse) by {
-      hide *;
+    Native.ViewsOfModel(io);
+    ghost var examined := machine.answers(here);
+    assert C.DirectoryResponseFields(here, examined) by {
       reveal C.DirectoryOperationSpec();
     }
-    NativeProof.ResponseErrnos(currentRequest,currentResponse);
-    ghost var currentCall := Spec.RuntimeObservation(currentBefore,currentAfter,
-                                                     Spec.DirectoryAction(currentRequest,currentResponse));
-    assert Spec.RuntimeObservationFields(inputs,currentCall) by {
-      reveal Spec.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
-    }
-    Trace.SingleObservation(inputs,currentCall);
-    Trace.ConcatTraces(inputs,before,currentBefore,currentAfter,calls,[currentCall]);
-    calls := calls+[currentCall];
-    NativeProof.StatusKind(currentRequest,currentResponse);
+    Native.ResponseErrnos(here, examined);
+    Native.OperationPosition(here, machine.answers, examined, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor());
+    Proof.Called(machine, here, examined);
     if current.Err? {
-      outcome := Spec.DirectoryFailed(Spec.CurrentDirectoryStatusFailed(C.ResultErrno(current)));
-      ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[root],[current],[],calls,[0],[0]);
-      assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-        reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-        reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      outcome := DirectoryFailed(CurrentDirectoryStatusFailed(C.ResultErrno(current)));
+      assert Searched(machine, outcome) by {
+        reveal Searched();
       }
-      PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
       return;
     }
-    NativeProof.OperationPosition(currentRequest,inputs.observations,currentResponse,
-                                  currentAfter.position,currentAfter.capabilities,currentAfter.ordinal,
-                                  currentAfter.statusOrdinal);
-    NativeProof.StatusKey(currentRequest,currentResponse);
-    NativeProof.RootStatusKey(currentRequest,currentResponse,inputs.times,inputs.failures,
-                              rootBefore.statusOrdinal,rootAfter.statusOrdinal,root);
-    ghost var tree := inputs.topology;
-    ghost var initialCalls := calls;
-    assert initialCalls == [directCall,rootCall,currentCall];
-    ghost var stepsBefore := Model.State(io);
-    ghost var steps: seq<PhysicalSpec.ParentStep> := [];
-    ghost var stepCalls: seq<Spec.RuntimeObservation> := [];
-    ghost var boundaries: seq<nat> := [0];
-    ghost var names: seq<string> := [];
-    ghost var textBoundaries: seq<nat> := [0];
-    PhysicalProof.EmptySteps(inputs,stepsBefore,root.v,current.v);
-    var child := current.v;
-    var directory := "";
-    var height: nat := 1;
-    assert PhysicalSpec.PathPartitionFields(names,directory,textBoundaries) by {
-      reveal PhysicalSpec.PathPartitionFields();
+    ghost var rootKey := root.v.hostKey;
+    assert SearchStarted(machine, rootKey) by {
+      reveal SearchStarted();
     }
-    assert initialCalls+stepCalls == calls;
-    assert Spec.RuntimeTraceFields(inputs,before,Model.State(io),calls);
-    assert Spec.RuntimeTraceFields(inputs,before,Model.State(io),initialCalls+stepCalls);
-    while child.hostKey != root.v.hostKey
-      invariant Model.Inputs(io) == inputs
-      invariant height == |steps|+1
-      invariant child == (if |steps| == 0 then current.v else steps[|steps|-1].parent)
-      invariant forall i: nat | i < |steps| :: |steps[i].failure| == 0
-      invariant names == seq(|steps|,i=>if 0 <= i < |steps| then steps[i].name else "")
-      invariant (|steps| == 0 <==> directory == "")
-      invariant directory == "" || BenchWorld.IsAbsolutePath(directory)
-      invariant PhysicalSpec.PathPartitionFields(names,directory,textBoundaries)
-      invariant PhysicalSpec.StepsWitnessFields(inputs,stepsBefore,Model.State(io),
-                                                root.v,current.v,steps,stepCalls,boundaries)
-      invariant Spec.RuntimeTraceFields(inputs,before,Model.State(io),initialCalls+stepCalls)
-      invariant io.directoryPosition() in tree.nodes
-      invariant child.hostKey == tree.nodes[io.directoryPosition()].status.hostKey
-      decreases tree.nodes[io.directoryPosition()].depth
-    {
-      NativeProof.ParentIsNearerRoot(currentRequest,currentResponse,io.directoryPosition());
-      ghost var middle := Model.State(io);
-      var parent,name,failure,parentEvidence := AscendAndFind(child,height,io);
-      ghost var after := Model.State(io);
-      ghost var step := PhysicalSpec.ParentStep(parent,name,failure,parentEvidence);
-      PhysicalProof.AppendStep(inputs,stepsBefore,middle,after,root.v,current.v,
-                               steps,stepCalls,boundaries,step);
-      assert Spec.RuntimeTraceFields(inputs,middle,after,parentEvidence.calls) by {
-        reveal ParentSpec.ParentAttemptFields();
+    var child := current.v;
+    assert child.hostKey == machine.tree.nodes[machine.here].status.hostKey by {
+      assert current.v == examined.status by {
+        reveal C.DirectoryStatusResultFields();
       }
-      Trace.ConcatTraces(inputs,before,middle,after,initialCalls+stepCalls,parentEvidence.calls);
-      ghost var combinedCalls := (initialCalls+stepCalls)+parentEvidence.calls;
-      steps := steps+[step];
-      stepCalls := stepCalls+parentEvidence.calls;
-      assert initialCalls+stepCalls == combinedCalls;
-      assert Spec.RuntimeTraceFields(inputs,before,Model.State(io),initialCalls+stepCalls);
-      boundaries := boundaries+[|stepCalls|];
-      if |failure| != 0 {
-        outcome := Spec.DirectoryFailed(failure[0]);
-        ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[root],[current],steps,initialCalls+stepCalls,boundaries,textBoundaries);
-        assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-          reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-          reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+      Native.StatusKey(here, examined);
+    }
+    var path := "";
+    var height: Height := 1;
+    ghost var places := [machine.here];
+    ghost var names: seq<string> := [];
+    Proof.AscentStart(machine, rootKey);
+    while child.hostKey != root.v.hostKey
+      invariant Shows(io, machine)
+      invariant SearchStarted(machine, rootKey) && rootKey == root.v.hostKey
+      invariant machine.tree.root in machine.tree.nodes
+      invariant rootKey == machine.tree.nodes[machine.tree.root].status.hostKey
+      invariant Ascent(machine, rootKey, places, names)
+      invariant |places| > 0 && io.directoryPosition() == places[0]
+      invariant child.hostKey == machine.tree.nodes[io.directoryPosition()].status.hostKey
+      invariant height == |names| + 1
+      invariant path == (if names == [] then "" else "/" + W.JoinSegments(names))
+      invariant names != [] ==> names[0] != ""
+      decreases machine.tree.nodes[io.directoryPosition()].depth
+    {
+      ghost var below := io.directoryPosition();
+      Native.ParentIsNearerRoot(request, response, below);
+      var parent, name, stopped := AscendAndFind(child, height, machine, io);
+      if |stopped| != 0 {
+        outcome := DirectoryFailed(ParentFailed(height, stopped[0]));
+        assert Searched(machine, outcome) by {
+          reveal Searched();
         }
-        PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
         return;
       }
-      assert io.directoryPosition() == tree.nodes[middle.position].parent &&
-             parent.hostKey == tree.nodes[io.directoryPosition()].status.hostKey by {
-        reveal NativeProof.MovedToParent();
+      ghost var above := io.directoryPosition();
+      assert NamedChild(machine.tree, rootKey, above, name, below) by {
+        reveal NamedChild();
       }
-      PhysicalProof.PathPartitionSnoc(names,directory,textBoundaries,name);
-      ghost var prefixLength := |"/"+name|;
-      textBoundaries := [0]+seq(|textBoundaries|,
-      i=>if 0 <= i < |textBoundaries| then prefixLength+textBoundaries[i] else 0);
-      names := names+[name];
-      directory := "/"+name+directory;
-      PhysicalProof.PartitionIsAbsolute(names,directory,textBoundaries);
+      Proof.AscentPrepend(machine, rootKey, places, names, above, name);
+      Proof.JoinedPrepend(names, name);
+      places := [above] + places;
+      names := [name] + names;
+      path := "/" + name + path;
       child := parent;
-      height := height+1;
+      height := height + 1;
     }
-    outcome := Spec.DirectoryRecovered(if directory == "" then "/" else directory);
-    ghost var selectedEvidence := PhysicalSpec.PhysicalEvidence(direct,[root],[current],steps,initialCalls+stepCalls,boundaries,textBoundaries);
-    assert PhysicalSpec.PhysicalSelectionFields(inputs,before,Model.State(io),outcome,selectedEvidence) by {
-      reveal PhysicalSpec.PhysicalSelectionFields(), Spec.DirectoryOutcomeFields();
-      reveal Spec.DirectoryActionFields(), Spec.ValidRecoveryFailure();
+    Proof.PathOfNames(names, path);
+    outcome := DirectoryRecovered(if path == "" then "/" else path);
+    assert Searched(machine, outcome) by {
+      reveal Searched(), Ascent();
     }
-    PhysicalProof.SelectionWitness(inputs,before,Model.State(io),outcome,selectedEvidence);
   }
 }

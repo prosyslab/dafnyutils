@@ -3,8 +3,18 @@ include "../../../core/IO.dfy"
 
 module PwdRecoveryIOProof {
   import DirectoryModelProof = PwdDirectoryModelProof
+  import BenchIO
   import opened BenchWorld
   import C = IOContract
+
+  // The view and the answers of `io` are those of its directory model for the current file machine.
+  lemma ViewsOfModel(io: BenchIO.IO)
+    ensures io.directoryTopology() == io.directoryModel().views(io.fs())
+    ensures io.directoryObservations() == io.directoryModel().observations
+  {
+    hide *;
+    var state := io.directoryState();
+  }
 
   lemma ResponseErrnos(request: DirectoryRequest, response: DirectoryResponse)
     requires C.DirectoryResponseFields(request,response)
@@ -40,23 +50,6 @@ module PwdRecoveryIOProof {
       var capability := request.capabilities[request.handle];
       assert response.read.name in capability.remaining;
       assert response.read.name in request.topology.nodes[capability.position].entries;
-    }
-  }
-
-  lemma StatusKind(request: DirectoryRequest, response: DirectoryResponse)
-    requires C.DirectoryResponseFields(request,response)
-    requires request.operation == DirectoryCurrentStatus || request.operation == DirectoryFstat
-    ensures response.err == 0 ==> response.status.kind == DirectoryKind
-  {
-    hide *;
-    reveal C.DirectoryResponseFields(), C.DirectoryRequestFields();
-    reveal C.LiveDirectoryCapabilitiesFields(), C.LiveDirectoryTopologyFields();
-    reveal C.DirectoryStatusSameStructure(), C.SampledStatusFields(), C.StatusSampleFields();
-    if response.err == 0 && request.operation == DirectoryFstat {
-      var handle :| handle in request.capabilities &&
-                    request.capabilities[handle].descriptor == [request.fd] &&
-                    C.DirectoryStatusSameStructure(
-                      request.topology.nodes[request.capabilities[handle].position].status,response.status);
     }
   }
 
@@ -103,15 +96,6 @@ module PwdRecoveryIOProof {
     }
   }
 
-  // The process moved one step up and `parent` describes the directory it reached.
-  ghost predicate MovedToParent(topology: LiveDirectoryTopology, before: DirectoryPosition,
-                                after: DirectoryPosition, parent: FileStatus)
-  {
-    before in topology.nodes && after in topology.nodes &&
-    after == topology.nodes[before].parent &&
-    parent.hostKey == topology.nodes[after].status.hostKey
-  }
-
   lemma OperationPosition(request: DirectoryRequest, observations: DirectoryObservations,
                           response: DirectoryResponse, position: DirectoryPosition,
                           capabilities: map<int,DirectoryCapabilityState>, ordinal: nat,
@@ -122,6 +106,7 @@ module PwdRecoveryIOProof {
     ensures request.topology.nodes[request.position].parent in request.topology.nodes
     ensures request.operation != DirectoryFchdir && request.operation != DirectoryChdirParent ==>
               position == request.position
+    ensures response.err != 0 ==> position == request.position
     ensures request.operation == DirectoryChdirParent && response.err == 0 ==>
               position == request.topology.nodes[request.position].parent
     ensures request.operation == DirectoryFchdir && response.err == 0 ==>
@@ -145,6 +130,46 @@ module PwdRecoveryIOProof {
     reveal C.LiveDirectoryCapabilitiesFields();
     assert request.topology.nodes[request.position].parent in request.topology.nodes by {
       reveal C.LiveDirectoryTopologyFields();
+    }
+  }
+
+  // After a move the working directory has the name of its new place; a failed move changes nothing.
+  lemma MovedCwd(request: DirectoryRequest, observations: DirectoryObservations,
+                 response: DirectoryResponse, position: DirectoryPosition,
+                 capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat,
+                 after: FileSystem)
+    requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
+    requires request.operation == DirectoryFchdir || request.operation == DirectoryChdirParent
+    requires after == C.DirectoryNextFileSystemFields(request,response)
+    ensures response.err != 0 ==> after == request.fs && position == request.position
+    ensures response.err == 0 ==>
+              position in request.topology.nodes &&
+              request.topology.nodes[position].pathname == (if after.cwd == "" then [] else [after.cwd])
+  {
+    OperationPosition(request,observations,response,position,capabilities,ordinal,statusOrdinal);
+    hide *;
+    reveal C.DirectoryOperationSpec(), C.DirectoryNextFileSystemFields();
+    if response.err == 0 {
+      assert C.DirectoryResponseFields(request,response) && position == C.DirectoryNextPositionFields(request,response) by {
+        reveal C.DirectoryOperationSpec();
+      }
+      assert C.LiveDirectoryTopologyFields(request.fs,request.topology) && position in request.topology.nodes by {
+        reveal C.DirectoryResponseFields(), C.DirectoryRequestFields(), C.LiveDirectoryCapabilitiesFields();
+        reveal C.DirectoryNextPositionFields(), C.LiveDirectoryTopologyFields();
+      }
+      var pathname := request.topology.nodes[position].pathname;
+      assert |pathname| <= 1 && (|pathname| == 1 ==> IsAbsolutePath(pathname[0])) by {
+        reveal C.LiveDirectoryTopologyFields();
+      }
+      assert after.cwd == C.DirectoryPositionPathFields(request.topology,position) by {
+        reveal C.DirectoryNextFileSystemFields();
+      }
+      assert after.cwd == (if |pathname| == 1 then pathname[0] else "") by {
+        reveal C.DirectoryPositionPathFields();
+      }
+      assert pathname == (if after.cwd == "" then [] else [after.cwd]) by {
+        reveal IsAbsolutePath();
+      }
     }
   }
 
@@ -198,31 +223,94 @@ module PwdRecoveryIOProof {
     DirectoryModelProof.RootDirectorySnapshotFields(request.fs);
   }
 
-  lemma PathIsAbsolute(request: DirectoryRequest, response: DirectoryResponse)
+  // A listing of `position` that has `remaining` names still to be read.
+  ghost predicate Listing(topology: LiveDirectoryTopology, capabilities: map<int,DirectoryCapabilityState>,
+                          handle: int, position: DirectoryPosition, remaining: set<string>)
+  {
+    handle in capabilities && position in topology.nodes &&
+    var capability := capabilities[handle];
+    capability.position == position && !capability.includeDots && capability.anchorTopology == topology &&
+    capability.remaining == remaining && remaining <= topology.nodes[position].entries.Keys
+  }
+
+  lemma ListingIsCurrent(topology: LiveDirectoryTopology, capabilities: map<int,DirectoryCapabilityState>,
+                         handle: int, position: DirectoryPosition, remaining: set<string>)
+    requires Listing(topology,capabilities,handle,position,remaining)
+    ensures C.DirectoryCapabilityReadCurrentFields(topology,capabilities[handle])
+    ensures C.DirectoryOperationCapabilitiesCurrentFields(topology,capabilities,DirectoryReadNext,handle,0)
+  {
+    hide *;
+    reveal Listing(), C.DirectoryCapabilityReadCurrentFields(), C.DirectoryCapabilityAnchorCurrentFields();
+    reveal C.DirectoryCapabilityNamesFields(), C.DirectoryOperationCapabilitiesCurrentFields();
+  }
+
+  lemma OpenedListing(request: DirectoryRequest, observations: DirectoryObservations,
+                      response: DirectoryResponse, position: DirectoryPosition,
+                      capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat)
+    requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
+    requires request.operation == DirectoryOpenParent && response.err == 0
+    ensures request.position in request.topology.nodes
+    ensures var above := request.topology.nodes[request.position].parent;
+            above in request.topology.nodes &&
+            Listing(request.topology,capabilities,response.handle,above,request.topology.nodes[above].entries.Keys)
+  {
+    OperationPosition(request,observations,response,position,capabilities,ordinal,statusOrdinal);
+    hide *;
+    reveal Listing(), C.DirectoryOperationSpec(), C.DirectoryNextCapabilitiesFields();
+  }
+
+  lemma DescribedListing(request: DirectoryRequest, observations: DirectoryObservations,
+                         response: DirectoryResponse, position: DirectoryPosition,
+                         capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat,
+                         at: DirectoryPosition, remaining: set<string>)
+    requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
+    requires request.operation == DirectoryGetDescriptor
+    requires Listing(request.topology,request.capabilities,request.handle,at,remaining)
+    ensures Listing(request.topology,capabilities,request.handle,at,remaining)
+    ensures response.err == 0 ==> capabilities[request.handle].descriptor == [response.fd]
+  {
+    hide *;
+    reveal Listing(), C.DirectoryOperationSpec(), C.DirectoryNextCapabilitiesFields();
+    reveal C.DirectoryResponseFields();
+  }
+
+  lemma ReadListing(request: DirectoryRequest, observations: DirectoryObservations,
+                    response: DirectoryResponse, position: DirectoryPosition,
+                    capabilities: map<int,DirectoryCapabilityState>, ordinal: nat, statusOrdinal: nat,
+                    at: DirectoryPosition, remaining: set<string>)
+    requires C.DirectoryOperationSpec(request,observations,response,position,capabilities,ordinal,statusOrdinal)
+    requires request.operation == DirectoryReadNext
+    requires Listing(request.topology,request.capabilities,request.handle,at,remaining)
+    requires response.err == 0
+    ensures response.read.DirectoryEnd? ==> remaining == {}
+    ensures response.read.DirectoryItem? ==>
+              response.read.name in remaining && InodeChildNameValid(response.read.name) &&
+              response.read.name in request.topology.nodes[at].entries &&
+              response.read.inode == request.topology.nodes[at].entries[response.read.name].rawInode &&
+              Listing(request.topology,capabilities,request.handle,at,remaining - {response.read.name})
+  {
+    assert response == observations(request) && C.DirectoryResponseFields(request,response) by {
+      hide *;
+      reveal C.DirectoryOperationSpec();
+    }
+    assert request.handle in request.capabilities && !request.capabilities[request.handle].includeDots by {
+      reveal Listing();
+    }
+    ReadName(request,response);
+    hide *;
+    reveal Listing(), C.DirectoryOperationSpec(), C.DirectoryNextCapabilitiesFields();
+    reveal C.DirectoryResponseFields();
+  }
+
+  lemma LstatEntry(request: DirectoryRequest, response: DirectoryResponse)
     requires C.DirectoryResponseFields(request,response)
-    requires request.operation == DirectoryGetCwd
-    ensures response.err == 0 ==> IsAbsolutePath(response.path)
+    requires request.operation == DirectoryEntryLstat && response.err == 0
+    ensures request.position in request.topology.nodes
+    ensures request.name in request.topology.nodes[request.position].entries
+    ensures response.status.hostKey == request.topology.nodes[request.position].entries[request.name].status.hostKey
   {
     hide *;
     reveal C.DirectoryResponseFields(), C.DirectoryRequestFields();
-    reveal C.LiveDirectoryTopologyFields(), C.WorkingDirectoryAgreesFields();
-    if response.err == 0 {
-      assert request.topology.nodes[request.position].pathname == [response.path];
-    }
-  }
-
-  lemma RootStatusKind(observations: StatusTimeObservations,
-                       failures: (NativeFailureRequest)->int, beforeCursor: nat, afterCursor: nat,
-                       fs: FileSystem, result: IOResult<FileStatus>)
-    requires C.GetFileStatusSpec(observations,failures,beforeCursor,afterCursor,fs,"/",false,
-                                 result.Ok?,C.ResultValue(result,DEFAULT_FILE_STATUS),C.ResultErrno(result))
-    ensures C.ResultErrno(result) >= 0
-    ensures result.Err? ==> C.ResultErrno(result) > 0
-    ensures result.Ok? ==> result.v.kind == DirectoryKind
-  {
-    hide *;
-    reveal C.GetFileStatusSpec(), C.FileStatusStructureContractFields(), C.ResultValue();
     reveal C.DirectoryStatusSameStructure(), C.SampledStatusFields(), C.StatusSampleFields();
-    DirectoryModelProof.RootDirectorySnapshotFields(fs);
   }
 }

@@ -1,72 +1,62 @@
-include "../Spec/PwdLogicalSpec.dfy"
-include "../Spec/PwdRuntimeModel.dfy"
+include "../../../core/IO.dfy"
+include "../Spec/PwdSpec.dfy"
 include "PwdRecoveryCore.dfy"
-include "../Proof/PwdRecoveryTraceProof.dfy"
+include "../Proof/PwdProof.dfy"
+include "../Proof/PwdRecoveryIOProof.dfy"
 
 module PwdLogicalCore {
   import BenchIO
   import W = BenchWorld
   import C = IOContract
-  import Recovery = PwdRecoverySpec
+  import opened PwdDirectorySpec
+  import PwdSpec
   import RecoveryCore = PwdRecoveryCore
-  import Model = PwdRuntimeModel
-  import Trace = PwdRecoveryTraceProof
-  import Spec = PwdLogicalSpec
+  import Proof = PwdProof
+  import Native = PwdRecoveryIOProof
 
-  method {:isolate_assertions} SelectLogical(pwd: string, io: BenchIO.IO)
-    returns (selected: bool, ghost evidence: Spec.SelectionEvidence)
-    modifies io.directoryStateRegion,io.statusObservationsRegion
-    ensures Model.Inputs(io) == old(Model.Inputs(io))
-    ensures Spec.NativeSelectionFields(old(Model.Inputs(io)),old(Model.State(io)),
-                                       Model.State(io),pwd,selected,evidence)
+  method SelectLogical(pwd: string, io: BenchIO.IO) returns (accepted: bool)
+    modifies io.directoryStateRegion, io.statusObservationsRegion
+    ensures PwdExamined(old(PwdSpec.MachineOf(io)), pwd, accepted)
+    ensures PwdSpec.MachineOf(io) == old(PwdSpec.MachineOf(io))
   {
     hide *;
-    ghost var inputs := Model.Inputs(io);
-    ghost var before := Model.State(io);
-    Trace.InputsMatchModel(io);
-    var valid := Recovery.LogicalTextFields(pwd);
-    if !valid {
-      selected := false;
-      evidence := Spec.SelectionEvidence([],[]);
-      assert Spec.NativeSelectionFields(inputs,before,Model.State(io),pwd,selected,evidence) by {
-        reveal Spec.NativeSelectionFields(),Recovery.LogicalSelectionFields(),Recovery.RuntimeTraceFields();
+    reveal PwdSpec.MachineOf(), RecoveryCore.NextRequest();
+    ghost var machine := PwdSpec.MachineOf(io);
+    if !LogicalTextFields(pwd) {
+      assert PwdExamined(machine, pwd, false) by {
+        reveal PwdExamined();
       }
-      return;
+      return false;
     }
-    var absolute := io.GetFileStatus(pwd,true);
-    ghost var middle := Model.State(io);
-    ghost var first := Recovery.RuntimeObservation(before,middle,
-                                                   Recovery.AbsoluteStatusAction(pwd,true,absolute));
-    assert Recovery.RuntimeObservationFields(inputs,first) by {
-      reveal Recovery.RuntimeObservationFields(),Recovery.LogicalTextFields();
-    }
-    Trace.SingleObservation(inputs,first);
-    var statuses := [absolute];
-    ghost var calls := [first];
-    if absolute.Ok? {
-      ghost var request := W.DirectoryRequest(W.DirectoryCurrentStatus,middle.ordinal,
-                                              middle.fs,inputs.topology,middle.position,middle.capabilities,0,0,"",
-                                              middle.statusOrdinal,inputs.occupiedLegacyHandles);
-      var current := io.GetCwdDirectoryIdentity();
-      Trace.InputsMatchModel(io);
-      assert Model.Inputs(io) == inputs;
-      ghost var after := Model.State(io);
-      ghost var response := inputs.observations(request);
-      ghost var second := Recovery.RuntimeObservation(middle,after,
-                                                      Recovery.DirectoryAction(request,response));
-      assert Recovery.RuntimeObservationFields(inputs,second) by {
-        reveal Recovery.RuntimeObservationFields(), C.DirectoryNextFileSystemFields();
+    ghost var cursor := io.statusCursor();
+    var named := io.GetFileStatus(pwd, true);
+    Proof.StatusCalled(machine, cursor, io.statusCursor(), pwd, true, named);
+    if named.Err? {
+      assert PwdExamined(machine, pwd, false) by {
+        reveal PwdExamined();
       }
-      assert current == C.DirectoryStatusResultFields(response);
-      Trace.SingleObservation(inputs,second);
-      Trace.ConcatTraces(inputs,before,middle,after,calls,[second]);
-      statuses := [absolute,current];
-      calls := calls+[second];
+      return false;
     }
-    selected := RecoveryCore.ChooseLogicalFromStatuses(pwd,statuses);
-    evidence := Spec.SelectionEvidence(statuses,calls);
-    assert Spec.NativeSelectionFields(inputs,before,Model.State(io),pwd,selected,evidence) by {
-      reveal Spec.NativeSelectionFields(),Recovery.DirectoryActionFields();
+    Native.ViewsOfModel(io);
+    assert RecoveryCore.CwdNamed(io, machine) by {
+      reveal RecoveryCore.CwdNamed();
+    }
+    RecoveryCore.NextFits(io, machine, W.DirectoryCurrentStatus, 0, 0, "");
+    ghost var request := RecoveryCore.NextRequest(io, W.DirectoryCurrentStatus, 0, 0, "");
+    var dot := io.GetCwdDirectoryIdentity();
+    Native.ViewsOfModel(io);
+    ghost var response := machine.answers(request);
+    assert C.DirectoryResponseFields(request, response) by {
+      reveal C.DirectoryOperationSpec();
+    }
+    Native.OperationPosition(request, machine.answers, response, io.directoryPosition(),
+                             io.directoryCapabilities(), io.directoryOrdinal(), io.statusCursor()) by {
+      reveal C.DirectoryOperationSpec();
+    }
+    Proof.Called(machine, request, response);
+    accepted := dot.Ok? && dot.v.hostKey == named.v.hostKey;
+    assert PwdExamined(machine, pwd, accepted) by {
+      reveal PwdExamined(), C.DirectoryStatusResultFields();
     }
   }
 }

@@ -1,108 +1,76 @@
-include "../Spec/PwdPhysicalSpec.dfy"
-include "PwdRecoveryTraceProof.dfy"
+include "../Spec/PwdDirectorySpec.dfy"
 
+// The answers of the system calls, and the path that grows by one name at each step upwards.
 module PwdProof {
   import W = BenchWorld
-  import Recovery = PwdRecoverySpec
-  import Parent = PwdRecoveryParentSpec
-  import Spec = PwdPhysicalSpec
-  import Trace = PwdRecoveryTraceProof
+  import C = IOContract
+  import opened PwdDirectorySpec
 
-  lemma EmptySteps(inputs: Recovery.RuntimeInputs, before: Recovery.RuntimeState,
-                   root: W.FileStatus, initial: W.FileStatus)
-    requires root.kind == initial.kind == W.DirectoryKind
-    ensures Spec.StepsWitnessFields(inputs,before,before,root,initial,[],[],[0])
+  lemma Called(machine: Machine, request: W.DirectoryRequest, response: W.DirectoryResponse)
+    requires request.topology == machine.tree && machine.answers(request) == response
+    requires Fits(machine, request) && C.DirectoryResponseFields(request, response)
+    ensures Answered(machine, request.operation, request.position, request.name, response)
+    ensures response.err != 0 ==>
+              Refused(machine, request.operation, request.position, request.name, response.err)
   {
     hide *;
-    reveal Spec.StepsWitnessFields(), Recovery.RuntimeTraceFields();
+    reveal Answered(), Answers(), Refused();
+    assert Answers(machine, request, request.operation, request.position, request.name, response);
   }
 
-  lemma AppendStep(inputs: Recovery.RuntimeInputs, before: Recovery.RuntimeState,
-                   middle: Recovery.RuntimeState, after: Recovery.RuntimeState,
-                   root: W.FileStatus, initial: W.FileStatus, steps: seq<Spec.ParentStep>,
-                   calls: seq<Recovery.RuntimeObservation>, boundaries: seq<nat>, step: Spec.ParentStep)
-    requires Spec.StepsWitnessFields(inputs,before,middle,root,initial,steps,calls,boundaries)
-    requires forall i: nat | i < |steps| :: |steps[i].failure| == 0
-    requires var child := if |steps| == 0 then initial else steps[|steps|-1].parent;
-             child.hostKey != root.hostKey &&
-             Parent.ParentAttemptFields(inputs,middle,after,child,|steps|+1,
-                                        step.parent,step.name,step.failure,step.evidence)
-    ensures Spec.StepsWitnessFields(inputs,before,after,root,initial,steps+[step],
-                                    calls+step.evidence.calls,boundaries+[|calls+step.evidence.calls|])
+  lemma StatusCalled(machine: Machine, before: nat, after: nat, path: W.Path, follow: bool,
+                     result: W.IOResult<W.FileStatus>)
+    requires C.GetFileStatusSpec(machine.times, machine.failures, before, after, machine.fs, path, follow,
+                                 result.Ok?, C.ResultValue(result, W.DEFAULT_FILE_STATUS), C.ResultErrno(result))
+    ensures StatusAnswered(machine, path, follow, result)
   {
     hide *;
-    reveal Spec.StepsWitnessFields(), Spec.StepPartitionAt();
-    reveal Parent.ParentAttemptFields();
-    Trace.ConcatTraces(inputs,before,middle,after,calls,step.evidence.calls);
-    var allSteps := steps+[step];
-    var allCalls := calls+step.evidence.calls;
-    var cuts := boundaries+[|allCalls|];
-    assert |step.evidence.calls| > 0;
-    reveal Recovery.RuntimeTraceFields();
-    forall i: nat | i < |allSteps|
-      ensures Spec.StepPartitionAt(inputs,root,initial,allSteps,allCalls,cuts,i)
-    {
-      if i < |steps| {
-        assert Spec.StepPartitionAt(inputs,root,initial,steps,calls,boundaries,i);
-        assert cuts[i+1] <= |calls|;
-        assert allCalls[cuts[i]..cuts[i+1]] == calls[boundaries[i]..boundaries[i+1]];
-      } else {
-        assert i == |steps| && cuts[i] == |calls| && cuts[i+1] == |allCalls|;
-        assert allCalls[cuts[i]..cuts[i+1]] == step.evidence.calls;
-        assert allCalls[cuts[i]].before == middle;
-        assert allCalls[cuts[i+1]-1].after == after;
-      }
-      assert Spec.StepPartitionAt(inputs,root,initial,allSteps,allCalls,cuts,i);
-    }
+    reveal StatusAnswered();
   }
 
-  lemma PathPartitionSnoc(names: seq<string>, directory: string,
-                          boundaries: seq<nat>, name: string)
-    requires Spec.PathPartitionFields(names,directory,boundaries)
-    requires W.InodeChildNameValid(name)
-    ensures Spec.PathPartitionFields(names+[name],"/"+name+directory,
-                                     [0]+seq(|boundaries|,i=>if 0 <= i < |boundaries| then |"/"+name|+boundaries[i] else 0))
+  lemma AscentStart(machine: Machine, root: W.HostInodeKey)
+    requires machine.here in machine.tree.nodes
+    ensures Ascent(machine, root, [machine.here], [])
   {
     hide *;
-    reveal Spec.PathPartitionFields(), Spec.PathPartitionAt();
-    var prefix := "/"+name;
-    var allNames := names+[name];
-    var allText := prefix+directory;
-    var cuts := [0]+seq(|boundaries|,i=>if 0 <= i < |boundaries| then |prefix|+boundaries[i] else 0);
-    forall i: nat | i < |allNames|
-      ensures Spec.PathPartitionAt(allNames,allText,cuts,i)
+    reveal Ascent();
+  }
+
+  lemma AscentPrepend(machine: Machine, root: W.HostInodeKey, places: seq<W.DirectoryPosition>,
+                      names: seq<string>, above: W.DirectoryPosition, name: string)
+    requires Ascent(machine, root, places, names)
+    requires NamedChild(machine.tree, root, above, name, places[0])
+    ensures Ascent(machine, root, [above] + places, [name] + names)
+  {
+    hide *;
+    reveal Ascent();
+    var longer := [above] + places;
+    var extended := [name] + names;
+    forall i: nat | i < |extended|
+      ensures NamedChild(machine.tree, root, longer[i], extended[i], longer[i + 1])
     {
-      if i == 0 {
-        assert cuts[i] == 0 && cuts[i+1] == |prefix|;
-      } else {
-        assert i-1 < |names|;
-        assert Spec.PathPartitionAt(names,directory,boundaries,i-1);
-        assert cuts[i] == |prefix|+boundaries[i-1];
-        assert cuts[i+1] == |prefix|+boundaries[i];
-        assert allText[cuts[i]..cuts[i+1]] == directory[boundaries[i-1]..boundaries[i]];
+      if i > 0 {
+        assert longer[i] == places[i - 1] && longer[i + 1] == places[i] && extended[i] == names[i - 1];
       }
     }
+    assert above in machine.tree.nodes by { reveal NamedChild(); }
   }
 
-  lemma PartitionIsAbsolute(names: seq<string>, directory: string, boundaries: seq<nat>)
-    requires |names| > 0
-    requires Spec.PathPartitionFields(names,directory,boundaries)
-    ensures W.IsAbsolutePath(directory)
+  // The text of the path below the root, one name longer at the front.
+  lemma JoinedPrepend(names: seq<string>, name: string)
+    ensures "/" + W.JoinSegments([name] + names) ==
+            "/" + name + (if names == [] then "" else "/" + W.JoinSegments(names))
   {
-    hide *;
-    reveal Spec.PathPartitionFields(), Spec.PathPartitionAt(), W.IsAbsolutePath();
-    assert Spec.PathPartitionAt(names,directory,boundaries,0);
-    assert directory[boundaries[0]..boundaries[1]] == "/"+names[|names|-1];
-    assert boundaries[0] == 0 && boundaries[1] > 0;
-    assert directory[0] == '/';
+    assert ([name] + names)[1..] == names;
   }
 
-  lemma SelectionWitness(inputs: Recovery.RuntimeInputs, before: Recovery.RuntimeState,
-                         after: Recovery.RuntimeState, outcome: Recovery.DirectoryOutcome,
-                         evidence: Spec.PhysicalEvidence)
-    requires Spec.PhysicalSelectionFields(inputs,before,after,outcome,evidence)
-    ensures exists observed: Spec.PhysicalEvidence ::
-              Spec.PhysicalSelectionFields(inputs,before,after,outcome,observed)
+  lemma PathOfNames(names: seq<string>, path: string)
+    requires path == (if names == [] then "" else "/" + W.JoinSegments(names))
+    requires names != [] ==> names[0] != ""
+    ensures W.BuildPath(true, names) == (if path == "" then "/" else path)
   {
+    if |names| > 1 {
+      assert names == [names[0]] + names[1..];
+    }
   }
 }

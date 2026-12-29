@@ -1,16 +1,11 @@
 include "PwdSchema.dfy"
-include "PwdRuntimeModel.dfy"
-include "PwdLogicalSpec.dfy"
-include "PwdPhysicalSpec.dfy"
+include "PwdDirectorySpec.dfy"
 include "../../../core/Emission.dfy"
 
 module PwdSpec {
   import BenchIO
   import Utf8 = Utf8Semantics
-  import Model = PwdRuntimeModel
-  import Recovery = PwdRecoverySpec
-  import Logical = PwdLogicalSpec
-  import Physical = PwdPhysicalSpec
+  import Directory = PwdDirectorySpec
   import opened BenchWorld
   import opened Emission
   import opened PwdSchema
@@ -64,58 +59,40 @@ module PwdSpec {
     paths.ChoseLogical? || (paths.NoChoice? && "POSIXLY_CORRECT" in env)
   }
 
-  datatype DirectoryEvidence = DirectoryEvidence(
-    ghost logicalSelected: bool, ghost logicalAfter: Recovery.RuntimeState,
-    ghost logical: Logical.SelectionEvidence, ghost physical: seq<Physical.PhysicalEvidence>)
-
-  // With -L the value of PWD is printed if it is an absolute name of the working directory without "." and
-  // "..". Otherwise, and with -P, the directory is the physical one.
-  ghost predicate DirectorySelectionFields(
-    paths: PathChoice, env: map<string, string>, inputs: Recovery.RuntimeInputs, before: Recovery.RuntimeState,
-    after: Recovery.RuntimeState, outcome: Recovery.DirectoryOutcome, evidence: DirectoryEvidence)
-  {
-    Recovery.DirectoryOutcomeFields(outcome) &&
-    (if UsesLogical(paths, env) && "PWD" in env then
-       Logical.NativeSelectionFields(inputs, before, evidence.logicalAfter, env["PWD"],
-                                     evidence.logicalSelected, evidence.logical)
-     else !evidence.logicalSelected && evidence.logicalAfter == before &&
-          evidence.logical.statuses == [] && evidence.logical.calls == []) &&
-    if evidence.logicalSelected then
-      "PWD" in env && outcome == Recovery.DirectoryRecovered(env["PWD"]) &&
-      after == evidence.logicalAfter && evidence.physical == []
-    else
-      |evidence.physical| == 1 &&
-      Physical.PhysicalSelectionFields(inputs, evidence.logicalAfter, after, outcome, evidence.physical[0])
-  }
-
-  ghost function RunReport(operands: seq<string>, outcome: Recovery.DirectoryOutcome): Report
-    requires Recovery.DirectoryOutcomeFields(outcome)
+  ghost function RunReport(operands: seq<string>, outcome: Directory.DirectoryOutcome): Report
   {
     var warning := if operands == [] then [] else [Diag(IgnoringText)];
     match outcome
     case DirectoryRecovered(directory) => Report(warning + [Out(Utf8.Encode(directory) + "\n")], 0)
-    case DirectoryFailed(failure) => Report(warning + [Diag(Recovery.RecoveryDiagnosticSpec(failure))], 1)
+    case DirectoryFailed(failure) => Report(warning + [Diag(Directory.DiagnosticText(failure))], 1)
+  }
+
+  ghost function MachineOf(io: BenchIO.IO): Directory.Machine
+    reads io.fsRegion, io.directoryStateRegion, io.trustedNativeFailuresRegion
+  {
+    Directory.Machine(io.fs(), io.directoryTopology(), io.directoryPosition(), io.directoryObservations(),
+                      io.statusObservations(), io.trustedNativeFailures())
   }
 
   twostate predicate PreparedSpec(raw: PwdCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.fsRegion, io.directoryStateRegion, io.dirHandlesRegion, io.statusObservationsRegion,
-          io.envRegion, io.trustedNativeFailuresRegion
+    reads io.fsRegion, io.directoryStateRegion, io.envRegion, io.trustedNativeFailuresRegion
   {
     match raw.mode
-    case ModeHelp => Model.State(io) == old(Model.State(io)) && report == Printed(HelpText(), 0)
-    case ModeVersion => Model.State(io) == old(Model.State(io)) && report == Printed(VersionText(), 0)
+    case ModeHelp => io.fs() == old(io.fs()) && report == Printed(HelpText(), 0)
+    case ModeVersion => io.fs() == old(io.fs()) && report == Printed(VersionText(), 0)
     case ModeRun =>
-      exists outcome: Recovery.DirectoryOutcome, evidence: DirectoryEvidence ::
-        DirectorySelectionFields(raw.paths, old(io.env()), old(Model.Inputs(io)), old(Model.State(io)),
-                                 Model.State(io), outcome, evidence) &&
+      // The search changes at most the working directory of pwd itself.
+      io.fs().namespace == old(io.fs()).namespace && io.fs().inodes == old(io.fs()).inodes &&
+      var env := old(io.env());
+      exists outcome: Directory.DirectoryOutcome ::
+        Directory.DirectorySelected(old(MachineOf(io)), UsesLogical(raw.paths, env), env, outcome) &&
         report == RunReport(raw.operands, outcome)
   }
 
   twostate predicate Spec(raw: PwdCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.directoryStateRegion, io.dirHandlesRegion, io.statusObservationsRegion,
-          io.envRegion, io.trustedNativeFailuresRegion, io.stdoutRegion, io.stderrRegion
+    reads io.fsRegion, io.directoryStateRegion, io.envRegion, io.trustedNativeFailuresRegion,
+          io.stdoutRegion, io.stderrRegion
   {
-    Model.Inputs(io) == old(Model.Inputs(io)) &&
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
