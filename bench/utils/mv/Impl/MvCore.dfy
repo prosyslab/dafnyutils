@@ -263,32 +263,39 @@ module MvCore {
     var parent, name, rest := Split(destination);
     var k: nat := 0;
     var temporary := parent + "CuTmp" + Decimal.NatText(0);
-    assert Temporary(destination, 0, temporary) by {
-      reveal Temporary;
-    }
-    ghost var tries: seq<FileSystem> := [direct];
+    Proof.TemporaryBeside(destination, parent, name, 0);
+    Proof.UnchangedSame(direct);
+    ghost var start := direct;
+    ghost var taken: set<string> := {};
     var second := Link(earlier, temporary, io, context);
     while second == Errno.EEXIST && k < Attempts - 1
       invariant Current(context, io)
-      invariant k < Attempts && |tries| == k + 1 && tries[0] == direct
-      invariant forall j: nat {:trigger tries[j]} | j < k ::
-                  Taken(context, tries[j], earlier, destination, j, tries[j + 1])
-      invariant Temporary(destination, k, temporary)
-      invariant LinkedTo(context, tries[k], earlier, temporary, io.fs(), second)
+      invariant k < Attempts && |taken| == k
+      invariant forall path | path in taken :: Proof.TemporaryBelow(parent, k, path)
+      invariant forall path | path in taken :: Beside(destination, path) && Taken(context, direct, earlier, path)
+      invariant temporary == parent + "CuTmp" + Decimal.NatText(k) && Beside(destination, temporary)
+      invariant C.FailedFilesystemEffectFields(direct, start)
+      invariant LinkedTo(context, start, earlier, temporary, io.fs(), second)
       decreases Attempts - k
     {
-      assert Taken(context, tries[k], earlier, destination, k, io.fs()) by {
-        reveal Taken;
-      }
-      tries := tries + [io.fs()];
+      Proof.FailedLink(context, start, earlier, temporary, io.fs(), second);
+      Proof.UnchangedTwice(direct, start, io.fs());
+      Proof.TakenName(context, direct, start, earlier, temporary, io.fs());
+      Proof.TemporaryNew(parent, k, taken);
+      taken := taken + {temporary};
+      start := io.fs();
       k := k + 1;
       temporary := parent + "CuTmp" + Decimal.NatText(k);
-      assert Temporary(destination, k, temporary) by {
-        reveal Temporary;
-      }
+      Proof.TemporaryBeside(destination, parent, name, k);
       second := Link(earlier, temporary, io, context);
     }
     ghost var linked := io.fs();
+    if second == Errno.EEXIST {
+      Proof.TakenName(context, direct, start, earlier, temporary, linked);
+      Proof.TemporaryNew(parent, k, taken);
+      taken := taken + {temporary};
+      assert |taken| == Attempts;
+    }
     replaced := false;
     if second != 0 {
       err := second;

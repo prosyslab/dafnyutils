@@ -105,8 +105,8 @@ module MvSpec {
   // Linux's errno for a busy text file.
   const ETXTBSY: int := 26
 
-  // How many temporary names HardLinked tries.
-  const Attempts: nat := 100
+  // gnulib gives up after this many temporary names that are taken.
+  const Attempts: nat := 238328
 
   function Quoted(path: string): Bytes
   {
@@ -346,24 +346,23 @@ module MvSpec {
     exists ok: bool :: C.UnlinkPathSpec(before, context.now, context.trusted, after, path, ok, err)
   }
 
-  // The temporary name number `k` beside `destination`.
-  ghost predicate Temporary(destination: string, k: nat, temporary: string)
+  // `path` is another name in the directory of `destination`.
+  ghost predicate Beside(destination: string, path: string)
   {
-    exists before: string, name: string ::
-      SplitName(destination, before, name) && temporary == before + "CuTmp" + Decimal.NatText(k)
+    exists before: string, name: string, leaf: string ::
+      SplitName(destination, before, name) && leaf != "" && '/' !in leaf && path == before + leaf
   }
 
-  // An attempt to link at the temporary name number `k`, which exists.
-  ghost predicate Taken(
-    context: Context, before: FileSystem, earlier: string, destination: string, k: nat, after: FileSystem)
+  // A link at `path` fails because something is there, after calls that changed nothing but access times.
+  ghost predicate Taken(context: Context, before: FileSystem, earlier: string, path: string)
   {
-    exists temporary: string ::
-      Temporary(destination, k, temporary) &&
-      LinkedTo(context, before, earlier, temporary, after, Errno.EEXIST)
+    exists start: FileSystem, after: FileSystem ::
+      C.FailedFilesystemEffectFields(before, start) &&
+      LinkedTo(context, start, earlier, path, after, Errno.EEXIST)
   }
 
-  // gnulib force_linkat: link `earlier` at `destination`. An existing name is replaced by renaming a
-  // temporary link onto it, so it is not lost if the link fails. `replaced` says that the name existed.
+  // gnulib force_linkat: link `earlier` at `destination`. An existing name is replaced by renaming a link that
+  // was made at a free name beside it, so it is not lost if the link fails. `replaced` says that it existed.
   ghost predicate HardLinked(
     context: Context, before: FileSystem, earlier: string, destination: string, after: FileSystem, err: int,
     replaced: bool)
@@ -373,13 +372,13 @@ module MvSpec {
       if first != Errno.EEXIST then after == direct && err == first && !replaced
       else
         replaced == (err == 0) &&
-        exists k: nat, tries: seq<FileSystem>, temporary: string, linked: FileSystem, second: int ::
-          k < Attempts && |tries| == k + 1 && tries[0] == direct &&
-          (forall j: nat {:trigger tries[j]} | j < k ::
-             Taken(context, tries[j], earlier, destination, j, tries[j + 1])) &&
-          Temporary(destination, k, temporary) &&
-          LinkedTo(context, tries[k], earlier, temporary, linked, second) &&
-          (second == Errno.EEXIST ==> k == Attempts - 1) &&
+        exists start: FileSystem, temporary: string, linked: FileSystem, second: int ::
+          C.FailedFilesystemEffectFields(direct, start) && Beside(destination, temporary) &&
+          LinkedTo(context, start, earlier, temporary, linked, second) &&
+          (second == Errno.EEXIST ==>
+             exists taken: set<string> ::
+               |taken| == Attempts &&
+               forall path | path in taken :: Beside(destination, path) && Taken(context, direct, earlier, path)) &&
           if second != 0 then after == linked && err == second
           else
             exists renamed: FileSystem, gone: int ::

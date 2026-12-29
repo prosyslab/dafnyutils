@@ -3,6 +3,7 @@ include "../Spec/MvSpec.dfy"
 module MvProof {
   import BenchIO
   import C = IOContract
+  import Errno = Errnos
   import Decimal
   import PathNames
   import opened BenchWorld
@@ -239,6 +240,87 @@ module MvProof {
     assert "SIMPLE_BACKUP_SUFFIX" in {"VERSION_CONTROL", "SIMPLE_BACKUP_SUFFIX"};
     assert ControlText(part, raw) == ControlText(env, raw);
     assert Control(part, raw) == Control(env, raw);
+  }
+
+  // ----- temporary names -----
+
+  // `path` is a temporary name in `parent` with a number below `k`.
+  ghost predicate TemporaryBelow(parent: string, k: nat, path: string)
+  {
+    exists j: nat | j < k :: path == parent + "CuTmp" + Decimal.NatText(j)
+  }
+
+  lemma TemporaryBeside(destination: string, parent: string, name: string, k: nat)
+    requires SplitName(destination, parent, name)
+    ensures Beside(destination, parent + "CuTmp" + Decimal.NatText(k))
+  {
+    var leaf := "CuTmp" + Decimal.NatText(k);
+    NatTextValue(k);
+    assert '/' !in leaf;
+    assert parent + "CuTmp" + Decimal.NatText(k) == parent + leaf;
+  }
+
+  // The next temporary name is not among the earlier ones.
+  lemma TemporaryNew(parent: string, k: nat, taken: set<string>)
+    requires forall path | path in taken :: TemporaryBelow(parent, k, path)
+    ensures parent + "CuTmp" + Decimal.NatText(k) !in taken
+    ensures forall path | path in taken + {parent + "CuTmp" + Decimal.NatText(k)} ::
+              TemporaryBelow(parent, k + 1, path)
+  {
+    var next := parent + "CuTmp" + Decimal.NatText(k);
+    forall j: nat | j < k
+      ensures next != parent + "CuTmp" + Decimal.NatText(j)
+    {
+      var start := |parent + "CuTmp"|;
+      assert next[start..] == Decimal.NatText(k);
+      assert (parent + "CuTmp" + Decimal.NatText(j))[start..] == Decimal.NatText(j);
+      NatTextValue(j);
+      NatTextValue(k);
+    }
+    forall path | path in taken + {next}
+      ensures TemporaryBelow(parent, k + 1, path)
+    {
+      if path != next {
+        var j: nat :| j < k && path == parent + "CuTmp" + Decimal.NatText(j);
+        assert j < k + 1;
+      }
+    }
+  }
+
+  // ----- calls that failed -----
+
+  lemma UnchangedSame(fs: FileSystem)
+    ensures C.FailedFilesystemEffectFields(fs, fs)
+  {
+    forall id | id in fs.inodes && fs.inodes[id].node.Symlink?
+      ensures fs.inodes[id] == fs.inodes[id].(
+                               node := WithNodeTimes(fs.inodes[id].node, NodeTimes(fs.inodes[id].node)))
+    {
+    }
+  }
+
+  lemma UnchangedTwice(a: FileSystem, b: FileSystem, c: FileSystem)
+    requires C.FailedFilesystemEffectFields(a, b) && C.FailedFilesystemEffectFields(b, c)
+    ensures C.FailedFilesystemEffectFields(a, c)
+  {
+  }
+
+  lemma FailedLink(
+    context: Context, before: FileSystem, earlier: string, path: string, after: FileSystem, err: int)
+    requires LinkedTo(context, before, earlier, path, after, err) && err == Errno.EEXIST
+    ensures C.FailedFilesystemEffectFields(before, after)
+  {
+    var ok :| C.CreateHardLinkSpec(before, context.now, context.trusted, after, earlier, path, ok, err);
+    var request := FilesystemCreateHardLink(before, earlier, path, context.now, false);
+    C.FilesystemObservationStatus(request, context.trusted(request));
+  }
+
+  lemma TakenName(
+    context: Context, direct: FileSystem, start: FileSystem, earlier: string, path: string, after: FileSystem)
+    requires C.FailedFilesystemEffectFields(direct, start)
+    requires LinkedTo(context, start, earlier, path, after, Errno.EEXIST)
+    ensures Taken(context, direct, earlier, path)
+  {
   }
 
   // ----- the run -----

@@ -1636,6 +1636,13 @@ def test_messages_through_a_linked_directory_match_coreutils(
     assert_tree_parity(layout, args)
 
 
+# A temporary name that is taken is passed over, however many there are.
+def test_hard_link_with_taken_temporary_names_matches_coreutils() -> None:
+    # upstream: coreutils/tests/mv/hard-link-1.sh
+    layout = ["a", "a>b", "d/", "d/a=old", "d/b=old", *[f"d/CuTmp{index}" for index in range(101)]]
+    assert_tree_parity(layout, ["-v", "a", "b", "d"])
+
+
 def test_deferred_mv_regressions_placeholder() -> None:
     # Not ported yet: these require cross-device moves, ACL/xattr control,
     # interactive prompts, same-file diagnostics, or descriptor-level
