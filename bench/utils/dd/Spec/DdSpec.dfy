@@ -736,6 +736,13 @@ module DdSpec {
     file.Err? && C.IOErrorErrno(file.e) == Errnos.EBADF
   }
 
+  // GNU keeps a byte count among the flags of its input and sets them before it copies, which a closed standard input
+  // refuses. `reason` is the text of EBADF.
+  function SettingFlagsText(reason: string): Bytes
+  {
+    "dd: setting flags for 'standard input': " + Utf8.Encode(reason) + "\n"
+  }
+
   // At the end of a copy GNU closes its input and then its output, and a stream that was closed already fails.
   // `reason` is the text of EBADF.
   function ClosingText(stdinFile: IOResult<StandardFile>, stdoutFile: IOResult<StandardFile>, reason: string): Bytes
@@ -781,15 +788,21 @@ module DdSpec {
             else
               exists config: Config ::
                 Configured(raw.operands, config) &&
-                Copied(
-                  config, old(io.trustedStreams()),
-                  ClosingText(
-                    C.ObservedStandardFileResultFields(
-                      old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput),
-                    C.ObservedStandardFileResultFields(
-                      old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardOutput),
-                    C.CLocaleErrnoTextResult(Errnos.EBADF)),
-                  warnings, old(io.stdin()), io.stdin(), old(io.stdout()), io.stdout(), old(io.stderr()), io.stderr(),
-                  exit)
+                var stdinFile := C.ObservedStandardFileResultFields(
+                                   old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+                var reason := C.CLocaleErrnoTextResult(Errnos.EBADF);
+                if config.countBytes && Closed(stdinFile) then
+                  io.stdin() == old(io.stdin()) &&
+                  Emitted(io, Rejected(warnings + SettingFlagsText(reason), 1), OnWriteError, exit)
+                else
+                  Copied(
+                    config, old(io.trustedStreams()),
+                    ClosingText(
+                      stdinFile,
+                      C.ObservedStandardFileResultFields(
+                        old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardOutput),
+                      reason),
+                    warnings, old(io.stdin()), io.stdin(), old(io.stdout()), io.stdout(), old(io.stderr()),
+                    io.stderr(), exit)
   }
 }

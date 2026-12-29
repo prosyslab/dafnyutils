@@ -279,7 +279,7 @@ def test_number_spellings(executables: tuple[Path, Path], operands: list[str]) -
     assert_parity(executables, ["status=none", *operands], b"0123456789" * 200)
 
 
-# Say which closed standard stream could not be used or closed.
+# Say which closed standard stream could not be set up, used or closed.
 @pytest.mark.parametrize(
     ("operands", "payload", "closed"),
     [
@@ -291,8 +291,27 @@ def test_number_spellings(executables: tuple[Path, Path], operands: list[str]) -
         (["status=none"], b"abc", (0, 1)),
         (["status=none"], b"abc", (2,)),
         (["status=none", "count=0x1"], b"abc", (2,)),
+        (["status=none", "count=100B"], b"abc", (0,)),
+        (["status=none", "count=0B"], b"abc", (0,)),
+        (["status=none", "iflag=count_bytes"], b"abc", (0,)),
+        (["status=none", "bs=100", "iflag=fullblock", "count=0x1B"], b"abc", (0, 1)),
+        (["status=none", "count=2B"], b"abc", (1,)),
     ],
-    ids=["in", "in-count0", "out", "out-count0", "out-empty", "in-out", "err", "err-warning"],
+    ids=[
+        "in",
+        "in-count0",
+        "out",
+        "out-count0",
+        "out-empty",
+        "in-out",
+        "err",
+        "err-warning",
+        "in-byte-count",
+        "in-byte-count0",
+        "in-count-bytes",
+        "in-out-byte-count",
+        "out-byte-count",
+    ],
 )
 def test_closed_streams(
     executables: tuple[Path, Path], operands: list[str], payload: bytes, closed: tuple[int, ...]

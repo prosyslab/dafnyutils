@@ -946,8 +946,14 @@ module DdCore {
     }
     var config := Configure(raw.operands, counts);
     var stdinFile := io.GetStandardFile(StandardInput);
-    var stdoutFile := io.GetStandardFile(StandardOutput);
     var reason := io.GetCLocaleErrnoText(Errnos.EBADF);
+    if config.countBytes && Spec.Closed(stdinFile) {
+      exit := Print(Rejected(warnings + Spec.SettingFlagsText(reason), 1), io);
+      assert Spec.Scanned(raw.operands, warnings, fault) && Spec.Refusal(raw.operands, refusal);
+      assert Spec.Configured(raw.operands, config);
+      return;
+    }
+    var stdoutFile := io.GetStandardFile(StandardOutput);
     var closing := Spec.ClosingText(stdinFile, stdoutFile, reason);
     exit := Copy(config, warnings, closing, io);
     assert Spec.Scanned(raw.operands, warnings, fault) && Spec.Refusal(raw.operands, refusal);

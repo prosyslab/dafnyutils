@@ -117,7 +117,8 @@ benchmark leaves out, and `Configure` takes each setting from the last operand t
 `Copy` moves standard input to standard output: one bounded read for each input block, or reads
 until the block is full with `iflag=fullblock`; then padding, case conversion and byte swapping,
 and the writes. A failed write ends the input. A closed standard input or output is also
-reported when GNU would fail to close it.
+reported when GNU would fail to close it. With a byte count and a closed standard input the run
+ends before the copy, where GNU fails to set the flags of its input.
 
 ### Proof idea
 
