@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/paste/Impl/Paste.dfy
   symbol: Paste.PasteBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.PasteCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdinRegion, io.stdoutRegion, io.stderrRegion
-          ensures PS.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/paste/Impl/PasteCore.dfy

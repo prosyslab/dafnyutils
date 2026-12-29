@@ -270,38 +270,21 @@ output. The entrypoint passes the Core's ghost trace witnesses into that proof.
 
 ### Implementation
 
-[`RenderParallel` and `RenderSerial`](../bench/utils/paste/Impl/PasteCore.dfy) render a
-table of input records in two ways: parallel mode joins equal-index records from
-all operands, substituting empty fields when an input is shorter; serial mode
-joins each input's records into one output record. Delimiter escapes are decoded
-and the delimiter list cycles between fields. Repeated stdin operands in parallel
-mode receive alternating records from the combined stdin data via
-`SelectStdinLines`. A blocking file-read failure suppresses parallel output;
-serial mode can still render other readable entries. Other read errors can leave
-partial records available and produce a failing status.
+[`Prepare`](../bench/utils/paste/Impl/PasteCore.dfy) splits the delimiter list into tokens, then reads the
+inputs. In parallel mode it reads the FILE operands in order and stops at the first one that cannot be opened,
+so that standard input is not read in that case. It then reads standard input, gives its lines to the `-`
+operands in turn and writes one output line for each line of the longest input. With `-s` it reads one operand
+after another and writes one output line for each operand that could be opened.
 
 ### Proof idea
 
-[`EntriesForOutputRelation`](../bench/utils/paste/Spec/PasteSpec.dfy) specifies how
-records are assigned to operands, including the stdin distribution.
-`Output` is the canonical concatenation of the parallel or serial records:
-fields, cyclic delimiters, missing fields, and record terminators determine the
-exact bytes. `Join` supplies the common cyclic-delimiter rule. `LinesRelation`
-fixes records by reconstructing the original bytes, with the trailing terminator
-determined by the input. Stdin record assignment uses the preceding and total
-`StdinCount`, without a position list. Delimiter decoding uses a partition into
-literal and escape tokens;
-`DelimiterValue` fixes either the decoded list or the trailing-backslash error.
-`VisibleErrors` selects the first blocking diagnostic in parallel mode, or
-concatenates diagnostics in operand order. `InputRelation` describes remaining
-stdin by the number of stdin operands and combines their observed read data.
-[`EntriesForOutputRefines` and `OutputRefines`](../bench/utils/paste/Proof/PasteProof.dfy)
-establish the record assignments and exact output equality. Assembly witnesses
-for delimiters and diagnostics remain in the proof module. `LinesRelationEquivalent`
-proves equivalence with the former line-partition contract. Rendering proofs
-connect Core directly to the canonical concatenations. `InputRefinement` relates
-the implementation's stdin states and data partitions to the input relation,
-preserving partial reads and failures.
+The [specification](../bench/utils/paste/Spec/PasteSpec.dfy) describes the inputs as line lists. `LinesOf`
+fixes the lines of some data by joining them back with their terminators, `Share` says which lines of standard
+input belong to one `-` operand and `Row` is one output line: a line of every input with the delimiters between
+them, which start again after the last one (`Joined`). `MergedReport` puts the read error of an input before
+the output line at which the input ends, because that order decides the last line after a failed write.
+`ParallelRun` and `SerialRun` say which inputs are read and what a closed standard input changes. The
+implementation builds each list with a loop whose invariant is the definition for the elements done so far.
 
 ## tail
 

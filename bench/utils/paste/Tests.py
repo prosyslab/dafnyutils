@@ -1,12 +1,19 @@
 """Check paste parallel/serial line merging parity and verify proof surface."""
 
 import fcntl
+import os
+import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
+    BENCH_COMMAND_TIMEOUT_SEC,
+    StdoutFailure,
+    assert_failing_stdout_matches_reference,
     assert_result_matches_reference,
     bench_dll_path,
     build_bench_utility,
@@ -14,6 +21,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -377,6 +385,174 @@ def test_deferred_paste_regressions_inventory() -> None:
     # the deterministic C-locale byte-oriented slice modeled here.
     # upstream: coreutils/tests/paste/multi-byte.sh
     pytest.skip("requires locale-sensitive multibyte delimiter handling")
+
+
+def paste_files(cwd: Path) -> None:
+    (cwd / "f").write_bytes(b"a\nb\n")
+    (cwd / "g").write_bytes(b"x")
+    (cwd / "e").write_bytes(b"")
+    (cwd / "d").mkdir()
+
+
+def run_with_streams(args: list[str], cwd: Path, **streams) -> list[tuple[bytes, bytes, int]]:
+    """Run GNU paste and the candidate with the same standard streams."""
+    options: dict = {
+        "cwd": cwd,
+        "env": parity_env(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+        **streams,
+    }
+    ref = subprocess.run(["paste", *args], executable=str(COREUTILS_PASTE), **options)
+    bench = run_candidate(BENCH_PASTE_DLL, args, **options)
+    return [(one.stdout, one.stderr, one.returncode) for one in (ref, bench)]
+
+
+# GNU opens all files before it reads, so an open failure leaves standard input unread.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-", "missing"],
+        ["-", "-", "d", "missing"],
+        ["missing", "-"],
+        ["-", "d"],
+        ["-", "f"],
+        ["-s", "-", "missing"],
+        ["-s", "missing", "-"],
+    ],
+)
+def test_stdin_position_after_run_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Compares how much of a shared standard input is read.
+    paste_files(tmp_path)
+    (tmp_path / "in").write_bytes(b"1\n2\n3\n")
+    seen = []
+    for candidate in (False, True):
+        with (tmp_path / "in").open("rb", buffering=0) as handle:
+            options: dict = {
+                "cwd": tmp_path,
+                "env": parity_env(),
+                "stdin": handle,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "check": False,
+                "timeout": BENCH_COMMAND_TIMEOUT_SEC,
+            }
+            if candidate:
+                run = run_candidate(BENCH_PASTE_DLL, args, **options)
+            else:
+                run = subprocess.run(["paste", *args], executable=str(COREUTILS_PASTE), **options)
+            offset = os.lseek(handle.fileno(), 0, os.SEEK_CUR)
+        seen.append((run.stdout, run.stderr, run.returncode, offset))
+    assert seen[0] == seen[1]
+
+
+# A closed standard input gives one error for each "-" and one for closing it.
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["-"],
+        ["-", "-"],
+        ["f"],
+        ["f", "-"],
+        ["-", "f"],
+        ["d", "-"],
+        ["-", "missing"],
+        ["-s", "-"],
+        ["-s", "-", "-"],
+        ["-s", "f", "-"],
+        ["-s", "-", "f"],
+    ],
+)
+def test_closed_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/misc/read-errors.sh
+    paste_files(tmp_path)
+    ref, bench = run_with_streams(args, tmp_path, preexec_fn=partial(os.close, 0))
+    assert bench == ref
+
+
+# A descriptor that is only open for writing fails to read but can be closed.
+@pytest.mark.parametrize("args", [["-"], ["-s", "-"], ["f", "-"]])
+def test_write_only_stdin_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Adds a stdin that can be closed but not read.
+    paste_files(tmp_path)
+    with (tmp_path / "w").open("wb") as handle:
+        ref, bench = run_with_streams(args, tmp_path, stdin=handle)
+    assert bench == ref
+
+
+# A read error is reported when its input ends, which decides the last write-error line.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--help"],
+        ["f"],
+        ["e"],
+        ["d"],
+        ["d", "f"],
+        ["f", "d"],
+        ["f", "e", "d"],
+        ["f", "missing"],
+        ["-s", "d"],
+        ["-s", "d", "f"],
+        ["-s", "f", "d"],
+        ["-s", "f", "missing", "f"],
+    ],
+)
+@pytest.mark.parametrize("failure", [StdoutFailure.FULL, StdoutFailure.CLOSED])
+def test_failed_stdout_matches_coreutils(
+    tmp_path: Path, args: list[str], failure: StdoutFailure
+) -> None:
+    # upstream: coreutils/tests/misc/write-errors.sh
+    paste_files(tmp_path)
+    assert_failing_stdout_matches_reference(
+        COREUTILS_PASTE, BENCH_PASTE_DLL, "paste", args, tmp_path, failure
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-sx"],
+        ["-zd"],
+        ["--serial=1"],
+        ["--zero=1"],
+        ["--help", "--bad"],
+        ["--bad", "--help"],
+        ["-d"],
+        ["--delimiters"],
+        ["--se", "f"],
+        ["-d", "a\\", "--help"],
+        ["-d", ",", "-d", ";", "f", "f"],
+        ["--version", "-x"],
+    ],
+)
+def test_option_reading_matches_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: coreutils/tests/paste/paste.pl
+    paste_files(tmp_path)
+    ref, bench = run_with_streams(args, tmp_path, stdin=subprocess.DEVNULL)
+    assert bench == ref
+
+
+@pytest.mark.parametrize(
+    "delimiters", ["", "\\0", "a\\qb", "\\n\\t\\b\\f\\r\\v\\\\", "é", "\\0,", "::"]
+)
+@pytest.mark.parametrize("mode", [[], ["-s"]], ids=["parallel", "serial"])
+def test_delimiter_lists_match_coreutils(tmp_path: Path, mode: list[str], delimiters: str) -> None:
+    # upstream: coreutils/tests/paste/paste.pl
+    paste_files(tmp_path)
+    args = [*mode, "-d", delimiters, "f", "g", "f", "e", "f", "f"]
+    assert_paste_parity(args, tmp_path)
+
+
+@pytest.mark.parametrize("args", [["-s", "long"], ["long", "long"], ["-", "-"], ["-s", "-"]])
+def test_long_inputs_match_coreutils(tmp_path: Path, args: list[str]) -> None:
+    # upstream: none - Adds inputs with many and with very long lines.
+    data = b"".join(b"%d\n" % number for number in range(100_000)) + b"x" * 100_000
+    (tmp_path / "long").write_bytes(data)
+    assert_paste_parity(args, tmp_path, input_data=data)
 
 
 @pytest.mark.dafny_verify

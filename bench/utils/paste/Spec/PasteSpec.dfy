@@ -1,26 +1,24 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "PasteSchema.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
 include "../../../core/StringEscaping.dfy"
 
 module PasteSpec {
-
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import Errnos
+  import Result = Results
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import PasteSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened PasteSchema
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  datatype Entry = Entry(lines: seq<BenchWorld.Bytes>, readOk: bool)
-  type DelimiterResult = Result.Result<seq<BenchWorld.Bytes>, BenchWorld.Bytes>
-
-  const HelpText: BenchWorld.Bytes :=
+  function HelpText(): Bytes
+  {
     "Usage: paste [OPTION]... [FILE]...\n"
     + "Write lines consisting of the sequentially corresponding lines from\n"
     + "each FILE, separated by TABs, to standard output.\n"
@@ -49,8 +47,10 @@ module PasteSpec {
     + "Report any translation bugs to <https://translationproject.org/team/>\n"
     + "Full documentation <https://www.gnu.org/software/coreutils/paste>\n"
     + "or available locally via: info '(coreutils) paste invocation'\n"
+  }
 
-  const VersionText: BenchWorld.Bytes :=
+  function VersionText(): Bytes
+  {
     "paste (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
     + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
@@ -58,457 +58,330 @@ module PasteSpec {
     + "There is NO WARRANTY, to the extent permitted by law.\n"
     + "\n"
     + "Written by David M. Ihnat and David MacKenzie.\n"
-
-  function ErrnoText(err: BenchWorld.IOError): string
-  {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
   }
 
-  function ErrorMessage(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("paste: write error", 1, AtExit)
+
+  // The delimiter list as GNU reads it. -d "" stands for "\0".
+  function DelimiterList(raw: PasteCmdRaw): Bytes
   {
-    "paste: " + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-    ": " + Utf8.Encode(ErrnoText(err)) + "\n"
+    Utf8.Encode(if raw.delimiters.None? then "\t" else if raw.delimiters.value == "" then "\\0" else raw.delimiters.value)
   }
 
-  function DelimiterBackslashError(text: BenchWorld.Bytes): BenchWorld.Bytes
+  // One delimiter as it is written in the list: a byte, or a backslash and a byte.
+  datatype Token = Plain(byte: RawByte) | Escape(byte: RawByte)
+
+  function Written(token: Token): Bytes
   {
-    var rendered :=
-      if exists i: nat :: i < |text| &&
-                          (text[i] == ':' || text[i] == '"' || !SE.SpecCPrintableByte(text[i]))
-      then SE.SpecDoubleQuote(text)
-      else text;
-    "paste: delimiter list ends with an unescaped backslash: " + rendered + "\n"
+    if token.Plain? then [token.byte] else ['\\', token.byte]
   }
 
-  function RecordDelimiter(zeroTerminated: bool): BenchWorld.RawByte
+  // The bytes that a token puts between two fields. "\0" puts nothing there.
+  function Delimiter(token: Token): Bytes
   {
-    if zeroTerminated then '\0' else '\n'
-  }
-
-  ghost predicate LinesRelation(data: BenchWorld.Bytes, recordDelimiter: BenchWorld.RawByte,
-                                lines: seq<BenchWorld.Bytes>)
-  {
-    if |data| == 0 then lines == []
+    if token.Plain? then [token.byte]
     else
-      |lines| > 0 &&
-      (forall i: nat | i < |lines| :: recordDelimiter !in lines[i]) &&
-      data == Join(lines, [[recordDelimiter]]) +
-      (if data[|data| - 1] == recordDelimiter then [recordDelimiter] else [])
+      match token.byte
+      case '0' => []
+      case 'n' => ['\n']
+      case 't' => ['\t']
+      case 'b' => [8 as char]
+      case 'f' => [12 as char]
+      case 'r' => ['\r']
+      case 'v' => [11 as char]
+      case _ => [token.byte]
   }
 
-  ghost function ReadInput(
-    input: PasteSchema.Input,
-    fs: BenchWorld.FileSystem,
-    streams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    stdin: BenchWorld.Bytes
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
+  function WrittenTokens(tokens: seq<Token>): seq<Bytes>
   {
-    match input
-    case Stdin => IOContract.ObservedReadStdinResultFields(stdin, streams)
-    case File(path) => IOContract.ObservedReadFileResultFields(fs, streams, path)
+    seq(|tokens|, i requires 0 <= i < |tokens| => Written(tokens[i]))
   }
 
-  function BlockingReadFailure(err: BenchWorld.IOError): bool
+  // `tokens` are the list from left to right. An `unfinished` list ends in a backslash that no byte follows.
+  predicate Tokens(list: Bytes, tokens: seq<Token>, unfinished: bool)
   {
-    !IOContract.IOErrorIsDirectory(err) && !err.StreamFailure? &&
-    !(err.ReadFailure? && err.readStage != BenchWorld.OpenFailed)
+    (forall token | token in tokens :: token.Plain? ==> token.byte != '\\') &&
+    list == Concat(WrittenTokens(tokens)) + (if unfinished then ['\\'] else [])
   }
 
-  ghost predicate EntryRelation(
-    result: BenchWorld.IOResult<BenchWorld.Bytes>,
-                                recordDelimiter: BenchWorld.RawByte,
-                                entry: Entry
+  function Delimiters(tokens: seq<Token>): seq<Bytes>
+  {
+    seq(|tokens|, i requires 0 <= i < |tokens| => Delimiter(tokens[i]))
+  }
+
+  // GNU writes the list with C quoting if it holds a ':', a '"' or a byte that is not printable.
+  function QuotedList(list: Bytes): Bytes
+  {
+    if exists i | 0 <= i < |list| :: list[i] == ':' || list[i] == '"' || !StringEscaping.SpecCPrintableByte(list[i])
+    then StringEscaping.SpecDoubleQuote(list)
+    else list
+  }
+
+  function UnfinishedListText(list: Bytes): Bytes
+  {
+    "paste: delimiter list ends with an unescaped backslash: " + QuotedList(list) + "\n"
+  }
+
+  function InputErrorText(input: Input, reason: string): Bytes
+  {
+    "paste: " + StringEscaping.SpecQuoteFBytes(if input.Stdin? then "-" else Utf8.Encode(input.path)) + ": " +
+    Utf8.Encode(reason) + "\n"
+  }
+
+  const ClosedStdinText: Bytes := "paste: standard input is closed\n"
+
+  ghost function Diagnostic(input: Input, result: IOResult<Bytes>): Bytes
+  {
+    if result.Err? then InputErrorText(input, ErrorReason(result.e)) else []
+  }
+
+  // The input could not be opened, so nothing of it was read.
+  predicate OpenError(result: IOResult<Bytes>)
+  {
+    C.ReadResultStage(result) == FileReadStage.OpenFailed
+  }
+
+  // The standard input descriptor was closed when the program started.
+  predicate Closed(stdinFile: IOResult<StandardFile>)
+  {
+    stdinFile.Err? && C.IOErrorErrno(stdinFile.e) == Errnos.EBADF
+  }
+
+  // GNU closes standard input at the end if it was an operand. That fails if the descriptor was never open.
+  ghost function ClosingText(inputs: seq<Input>, stdinFile: IOResult<StandardFile>): Bytes
+  {
+    if Stdin in inputs && Closed(stdinFile)
+    then InputErrorText(Stdin, C.CLocaleErrnoTextResult(Errnos.EBADF))
+    else []
+  }
+
+  function Terminated(lines: seq<Bytes>, end: RawByte): seq<Bytes>
+  {
+    seq<Bytes>(|lines|, i requires 0 <= i < |lines| => lines[i] + [end])
+  }
+
+  // Each line of `data` without its terminator. GNU treats an unterminated last line like the others.
+  predicate LinesOf(data: Bytes, end: RawByte, lines: seq<Bytes>)
+  {
+    (forall line | line in lines :: end !in line) &&
+    Concat(Terminated(lines, end)) == data + (if data == [] || data[|data| - 1] == end then [] else [end])
+  }
+
+  // The "-" operands of a parallel run share standard input line by line. The one that has `first` others
+  // before it, of `count` in all, gets the lines first, first + count, and so on.
+  predicate Share(lines: seq<Bytes>, first: nat, count: nat, share: seq<Bytes>)
+  {
+    (forall k: nat | k < |share| :: first + k * count < |lines| && share[k] == lines[first + k * count]) &&
+    |lines| <= first + |share| * count
+  }
+
+  // Each field after the delimiter that comes before it. The delimiters start again from the first when all
+  // are used.
+  function Spaced(fields: seq<Bytes>, delims: seq<Bytes>): seq<Bytes>
+    requires delims != []
+  {
+    seq<Bytes>(|fields|, i requires 0 <= i < |fields| => (if i == 0 then [] else delims[(i - 1) % |delims|]) + fields[i])
+  }
+
+  // The fields with a delimiter between each two.
+  function Joined(fields: seq<Bytes>, delims: seq<Bytes>): Bytes
+    requires delims != []
+  {
+    Concat(Spaced(fields, delims))
+  }
+
+  // Output line `row` of a parallel run: line `row` of every input, or nothing for an input that has ended.
+  ghost function Row(lines: seq<seq<Bytes>>, delims: seq<Bytes>, end: RawByte, row: nat): Bytes
+    requires delims != []
+  {
+    Joined(seq(|lines|, i requires 0 <= i < |lines| => if row < |lines[i]| then lines[i][row] else []), delims) + [end]
+  }
+
+  // The diagnostic of each input that has `row` lines.
+  ghost function Ending(
+    inputs: seq<Input>, results: seq<IOResult<Bytes>>, lines: seq<seq<Bytes>>, row: nat
+  ): seq<Bytes>
+    requires |inputs| == |results| == |lines|
+  {
+    seq<Bytes>(|inputs|, i requires 0 <= i < |inputs| =>
+      if |lines[i]| == row then Diagnostic(inputs[i], results[i]) else [])
+  }
+
+  // GNU reports a read error when the input ends, so after `row` output lines.
+  ghost function ErrorsAt(
+    inputs: seq<Input>, results: seq<IOResult<Bytes>>, lines: seq<seq<Bytes>>, row: nat
+  ): Bytes
+    requires |inputs| == |results| == |lines|
+  {
+    Concat(Ending(inputs, results, lines, row))
+  }
+
+  function ExitStatus(results: seq<IOResult<Bytes>>, closing: Bytes): int
+  {
+    if closing != [] || exists i | 0 <= i < |results| :: results[i].Err? then 1 else 0
+  }
+
+  // The report of a parallel run whose inputs have the lines `lines`. There is one output line for each line of
+  // the longest input.
+  ghost predicate MergedReport(
+    inputs: seq<Input>, results: seq<IOResult<Bytes>>, lines: seq<seq<Bytes>>, delims: seq<Bytes>, end: RawByte,
+    closing: Bytes, report: Report
   )
+    requires |inputs| == |results| == |lines| && delims != []
   {
-    entry.readOk == (result.Ok? || !BlockingReadFailure(result.e)) &&
-    LinesRelation(IOContract.ReadResultData(result), recordDelimiter, entry.lines)
+    exists rows: nat ::
+      (forall i | 0 <= i < |lines| :: |lines[i]| <= rows) && (exists i | 0 <= i < |lines| :: |lines[i]| == rows) &&
+      |report.parts| == 2 * rows + 1 &&
+      (forall row: nat | row < rows ::
+         report.parts[2 * row] == Diag(ErrorsAt(inputs, results, lines, row)) &&
+         report.parts[2 * row + 1] == Out(Row(lines, delims, end, row))) &&
+      report.parts[2 * rows] == Diag(ErrorsAt(inputs, results, lines, rows) + closing) &&
+      report.exit == ExitStatus(results, closing)
   }
 
-  function InputDiagnostic(
-    input: PasteSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>
-  ): BenchWorld.Bytes
-  {
-    if result.Ok? then []
-    else ErrorMessage(if input.Stdin? then "-" else input.path, result.e)
-  }
-
-  predicate IsBlockingInput(input: PasteSchema.Input, result: BenchWorld.IOResult<BenchWorld.Bytes>)
-  {
-    input.File? && result.Err? && BlockingReadFailure(result.e)
-  }
-
-  ghost predicate SelectedLinesRelation(
-    stdinLines: seq<BenchWorld.Bytes>,
-    stdinIndex: nat,
-    stdinCount: nat,
-    selected: seq<BenchWorld.Bytes>
+  // The report of -s: each input gives one output line, followed by its read error. An input that could not be
+  // opened gives no line.
+  ghost predicate SerialReport(
+    inputs: seq<Input>, results: seq<IOResult<Bytes>>, lines: seq<seq<Bytes>>, delims: seq<Bytes>, end: RawByte,
+    closing: Bytes, report: Report
   )
+    requires |inputs| == |results| == |lines| && delims != []
   {
-    stdinCount > 0 &&
-    (forall k: nat | k < |selected| ::
-       stdinIndex + k * stdinCount < |stdinLines| &&
-       selected[k] == stdinLines[stdinIndex + k * stdinCount]) &&
-    (|selected| == 0 ==> stdinIndex >= |stdinLines|) &&
-    (|selected| > 0 ==>
-       stdinIndex + (|selected| - 1) * stdinCount < |stdinLines| &&
-       stdinIndex + |selected| * stdinCount >= |stdinLines|)
+    |report.parts| == 2 * |inputs| + 1 &&
+    (forall i: nat | i < |inputs| ::
+       report.parts[2 * i] == Out(if OpenError(results[i]) then [] else Joined(lines[i], delims) + [end]) &&
+       report.parts[2 * i + 1] == Diag(Diagnostic(inputs[i], results[i]))) &&
+    report.parts[2 * |inputs|] == Diag(closing) &&
+    report.exit == ExitStatus(results, closing)
   }
 
-  predicate HasStdinInput(inputs: seq<PasteSchema.Input>)
+  // The FILE operands, in order.
+  function FileInputs(inputs: seq<Input>): (files: seq<Input>)
   {
-    PasteSchema.Stdin in inputs
-  }
-
-  ghost predicate EntriesForOutputRelation(
-    cmd: PasteSchema.PasteCmd,
-    preStdin: BenchWorld.Bytes,
-    rawEntries: seq<Entry>,
-    entries: seq<Entry>
-  )
-  {
-    if cmd.serial then entries == rawEntries
-    else
-      |rawEntries| == |cmd.inputs| && |entries| == |cmd.inputs| &&
-      exists stdinLines: seq<BenchWorld.Bytes>
-        {:trigger LinesRelation(if HasStdinInput(cmd.inputs) then preStdin else [],
-                                RecordDelimiter(cmd.zeroTerminated), stdinLines)} ::
-        LinesRelation(if HasStdinInput(cmd.inputs) then preStdin else [],
-                      RecordDelimiter(cmd.zeroTerminated), stdinLines) &&
-        forall i: nat | i < |cmd.inputs| ::
-          if cmd.inputs[i].Stdin? then
-            entries[i].readOk && SelectedLinesRelation(stdinLines,
-                                                       StdinCount(cmd.inputs[..i]), StdinCount(cmd.inputs), entries[i].lines)
-          else entries[i] == rawEntries[i]
-  }
-
-  lemma FirstBlockingExists(
-    inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  )
-    requires |inputs| == |results|
-    requires exists i: nat :: i < |inputs| && IsBlockingInput(inputs[i], results[i])
-    ensures exists i: nat ::
-              i < |inputs| && IsBlockingInput(inputs[i], results[i]) &&
-              (forall j: nat | j < i :: !IsBlockingInput(inputs[j], results[j]))
-    decreases |inputs|
-  {
-    var n := |inputs| - 1;
-    if exists i: nat :: i < n && IsBlockingInput(inputs[i], results[i]) {
-      var i: nat :| i < n && IsBlockingInput(inputs[i], results[i]);
-      assert IsBlockingInput(inputs[..n][i], results[..n][i]);
-      FirstBlockingExists(inputs[..n], results[..n]);
+    if inputs == [] then []
+    else FileInputs(inputs[..|inputs| - 1]) + (if inputs[|inputs| - 1].File? then [inputs[|inputs| - 1]] else [])
+  } by method {
+    files := [];
+    for i := 0 to |inputs|
+      invariant files == FileInputs(inputs[..i])
+    {
+      assert inputs[..i + 1][..i] == inputs[..i];
+      if inputs[i].File? {
+        files := files + [inputs[i]];
+      }
     }
+    assert inputs[..|inputs|] == inputs;
   }
 
-  ghost function FirstBlocking(
-    inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  ): (i: nat)
-    requires |inputs| == |results|
-    requires exists i: nat :: i < |inputs| && IsBlockingInput(inputs[i], results[i])
-    ensures i < |inputs| && IsBlockingInput(inputs[i], results[i])
-    ensures forall j: nat | j < i :: !IsBlockingInput(inputs[j], results[j])
+  // The number of "-" operands before operand `i`.
+  function StdinBefore(inputs: seq<Input>, i: nat): nat
+    requires i <= |inputs|
   {
-    FirstBlockingExists(inputs, results);
-    var i: nat :| i < |inputs| && IsBlockingInput(inputs[i], results[i]) &&
-                  (forall j: nat | j < i :: !IsBlockingInput(inputs[j], results[j]));
-    i
+    multiset(inputs[..i])[Stdin]
   }
 
-  ghost function VisibleErrors(
-    serial: bool, inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  ): BenchWorld.Bytes
-    requires |inputs| == |results|
-  {
-    if !serial && (exists i: nat :: i < |inputs| && IsBlockingInput(inputs[i], results[i])) then
-      var i := FirstBlocking(inputs, results);
-      InputDiagnostic(inputs[i], results[i])
-    else
-      Concat<BenchWorld.RawByte>(InputDiagnostics(inputs, results))
-  }
-
-  ghost function InputDiagnostics(
-    inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  ): (pieces: seq<BenchWorld.Bytes>)
-    requires |inputs| == |results|
-    ensures |pieces| == |inputs|
-  {
-    seq(|inputs|, i requires 0 <= i < |inputs| => InputDiagnostic(inputs[i], results[i]))
-  }
-
-  twostate predicate InputRelation(
-    cmd: PasteSchema.PasteCmd,
-    io: BenchIO.IO,
-    entries: seq<Entry>,
-    errorOutput: BenchWorld.Bytes,
-    hadError: bool,
-    hadBlockingError: bool
+  // The results in operand order, from the results of the FILE operands and of the "-" operands.
+  ghost predicate InOperandOrder(
+    inputs: seq<Input>, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>, results: seq<IOResult<Bytes>>
   )
-    reads io.stdinRegion
   {
-    var inputs := cmd.inputs;
-    var streams := old(io.trustedStreams());
-    var stdin := old(io.stdin());
-    var results := ReadResults(inputs, old(io.fs()), streams, stdin);
-    io.stdin() == StdinAfterReads(stdin, streams, StdinCount(inputs)) &&
-    errorOutput == VisibleErrors(cmd.serial, inputs, results) &&
-    hadError == (exists i: nat :: i < |inputs| && results[i].Err?) &&
-    hadBlockingError == (exists i: nat :: i < |inputs| && IsBlockingInput(inputs[i], results[i])) &&
-    exists rawEntries: seq<Entry> ::
-      |rawEntries| == |inputs| &&
+    |results| == |inputs| &&
+    forall i: nat | i < |inputs| ::
+      var earlier := StdinBefore(inputs, i);
+      if inputs[i].Stdin? then earlier < |stdins| && results[i] == stdins[earlier]
+      else earlier <= i && i - earlier < |files| && results[i] == files[i - earlier]
+  }
+
+  // A parallel run whose FILE operands were all opened with the results `files`, and whose "-" operands gave
+  // `stdins`.
+  ghost predicate Merged(
+    raw: PasteCmdRaw, files: seq<IOResult<Bytes>>, stdins: seq<IOResult<Bytes>>, delims: seq<Bytes>,
+    closing: Bytes, report: Report
+  )
+    requires delims != []
+  {
+    var inputs := InputsOf(raw.operands);
+    var end: RawByte := if raw.zeroTerminated then '\0' else '\n';
+    exists results: seq<IOResult<Bytes>>, shared: seq<Bytes>, lines: seq<seq<Bytes>> ::
+      InOperandOrder(inputs, files, stdins, results) &&
+      LinesOf(Concat(Texts(stdins)), end, shared) &&
+      |lines| == |inputs| &&
       (forall i: nat | i < |inputs| ::
-         EntryRelation(results[i], RecordDelimiter(cmd.zeroTerminated), rawEntries[i])) &&
-      EntriesForOutputRelation(cmd, StdinData(inputs, results), rawEntries, entries)
+         if inputs[i].Stdin? then Share(shared, StdinBefore(inputs, i), |stdins|, lines[i])
+         else LinesOf(C.ReadResultData(results[i]), end, lines[i])) &&
+      MergedReport(inputs, results, lines, delims, end, closing, report)
   }
 
-  function StdinCount(inputs: seq<PasteSchema.Input>): nat
-  {
-    multiset(inputs)[PasteSchema.Stdin]
-  }
-
-  // Repeated consumption is observable when '-' occurs more than once. The
-  // count is semantic input; no per-operand execution trace is required.
-  ghost function StdinAfterReads(before: BenchWorld.Bytes,
-                                 observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-                                 count: nat): BenchWorld.Bytes
-    decreases count
-  {
-    if count == 0 then before
-    else IOContract.ObservedReadStdinRemainingFields(
-           StdinAfterReads(before, observations, count - 1), observations)
-  }
-
-  ghost function ReadResults(
-    inputs: seq<PasteSchema.Input>, fs: BenchWorld.FileSystem,
-    streams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    stdin: BenchWorld.Bytes
-  ): (results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>)
-    ensures |results| == |inputs|
-  {
-    seq(|inputs|, i requires 0 <= i < |inputs| =>
-      ReadInput(inputs[i], fs, streams, StdinAfterReads(stdin, streams, StdinCount(inputs[..i]))))
-  }
-
-  ghost function StdinData(
-    inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  ): BenchWorld.Bytes
-    requires |inputs| == |results|
-  {
-    Concat<BenchWorld.RawByte>(StdinPieces(inputs, results))
-  }
-
-  ghost function StdinPieces(
-    inputs: seq<PasteSchema.Input>, results: seq<BenchWorld.IOResult<BenchWorld.Bytes>>
-  ): (pieces: seq<BenchWorld.Bytes>)
-    requires |inputs| == |results|
-    ensures |pieces| == |inputs|
-  {
-    seq(|inputs|, i requires 0 <= i < |inputs| =>
-      if inputs[i].Stdin? then IOContract.ReadResultData(results[i]) else [])
-  }
-
-  function EscapedDelimiter(ch: BenchWorld.RawByte): BenchWorld.Bytes
-  {
-    if ch == '0' then []
-    else if ch == 'n' then ['\n']
-    else if ch == 't' then ['\t']
-    else if ch == '\\' then ['\\']
-    else if ch == 'b' then [(8 as char)]
-    else if ch == 'f' then [(12 as char)]
-    else if ch == 'r' then ['\r']
-    else if ch == 'v' then [(11 as char)]
-    else [ch]
-  }
-
-  ghost predicate DelimiterCuts(text: BenchWorld.Bytes, start: nat, cuts: seq<nat>)
-  {
-    start <= |text| && |cuts| > 0 && cuts[0] == start &&
-    cuts[|cuts| - 1] == |text| &&
-    forall k {:trigger cuts[k]} | 0 <= k < |cuts| - 1 ::
-      cuts[k] < cuts[k + 1] <= |text| &&
-      cuts[k + 1] == cuts[k] +
-      (if text[cuts[k]] == '\\' && cuts[k] + 1 < |text| then 2 else 1)
-  }
-
-  ghost function DelimiterValue(text: BenchWorld.Bytes, cuts: seq<nat>): DelimiterResult
-    requires |cuts| > 0 && DelimiterCuts(text, cuts[0], cuts)
-  {
-    if exists k | 0 <= k < |cuts| - 1 ::
-         text[cuts[k]] == '\\' && cuts[k] + 1 == |text| then
-      Result.Err(DelimiterBackslashError(text))
-    else
-      var delimiters: seq<BenchWorld.Bytes> := seq(|cuts| - 1, k requires 0 <= k < |cuts| - 1 =>
-                                                 if text[cuts[k]] == '\\' then EscapedDelimiter(text[cuts[k] + 1])
-                                                 else [text[cuts[k]]]);
-      Result.Ok(delimiters)
-  }
-
-  ghost predicate DelimiterResultRelation(
-    text: string,
-    result: DelimiterResult
+  // GNU opens all FILE operands before it reads anything, so it reads nothing if one of them cannot be opened.
+  ghost predicate ParallelRun(
+    raw: PasteCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, before: InputState,
+    after: InputState, stdinFile: IOResult<StandardFile>, delims: seq<Bytes>, report: Report
   )
+    requires delims != []
   {
-    if |text| == 0 then
-      result == Result.Ok([[]])
-    else
-      exists cuts: seq<nat> ::
-        DelimiterCuts(Utf8.Encode(text), 0, cuts) &&
-        result == DelimiterValue(Utf8.Encode(text), cuts)
+    var inputs := InputsOf(raw.operands);
+    var files := FileInputs(inputs);
+    exists opens: seq<IOResult<Bytes>>, atStdin: InputState ::
+      |opens| <= |files| && InputsRead(files[..|opens|], fs, streams, before, atStdin, opens) &&
+      (forall k: nat | k + 1 < |opens| :: !OpenError(opens[k])) &&
+      if |opens| > 0 && OpenError(opens[|opens| - 1]) then
+        after.bytes == before.bytes &&
+        report == Rejected(Diagnostic(files[|opens| - 1], opens[|opens| - 1]), 1)
+      else
+        |opens| == |files| &&
+        if files != [] && Stdin in inputs && Closed(stdinFile) then
+          after.bytes == before.bytes && report == Rejected(ClosedStdinText, 1)
+        else
+          exists stdins: seq<IOResult<Bytes>>, read: InputState ::
+            InputsRead(seq(multiset(inputs)[Stdin], _ => Stdin), fs, streams, atStdin, read, stdins) &&
+            after.bytes == read.bytes &&
+            Merged(raw, opens, stdins, delims, ClosingText(inputs, stdinFile), report)
   }
 
-  function Max(a: nat, b: nat): nat
+  // -s reads one operand after another.
+  ghost predicate SerialRun(
+    raw: PasteCmdRaw, fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, before: InputState,
+    after: InputState, stdinFile: IOResult<StandardFile>, delims: seq<Bytes>, report: Report
+  )
+    requires delims != []
   {
-    if a < b then b else a
+    var inputs := InputsOf(raw.operands);
+    var end: RawByte := if raw.zeroTerminated then '\0' else '\n';
+    exists results: seq<IOResult<Bytes>>, read: InputState, lines: seq<seq<Bytes>> ::
+      InputsRead(inputs, fs, streams, before, read, results) && after.bytes == read.bytes &&
+      |lines| == |inputs| &&
+      (forall i: nat | i < |inputs| :: LinesOf(C.ReadResultData(results[i]), end, lines[i])) &&
+      SerialReport(inputs, results, lines, delims, end, ClosingText(inputs, stdinFile), report)
   }
 
-  function MaxLineCount(entries: seq<Entry>): nat
-    decreases |entries|
-  {
-    if |entries| == 0 then
-      0
-    else
-      Max(|entries[0].lines|, MaxLineCount(entries[1..]))
-  }
-
-  function DelimAt(delims: seq<BenchWorld.Bytes>, i: nat): BenchWorld.Bytes
-    requires |delims| > 0
-  {
-    delims[i % |delims|]
-  }
-
-  // Canonical sequence concatenation, independent of a renderer's traversal.
-  ghost function Concat<T>(parts: seq<seq<T>>): seq<T>
-    decreases |parts|
-  {
-    if |parts| == 0 then [] else parts[0] + Concat(parts[1..])
-  }
-
-  ghost function Join(fields: seq<BenchWorld.Bytes>,
-                      delims: seq<BenchWorld.Bytes>): BenchWorld.Bytes
-    requires |delims| > 0
-  {
-    Concat<BenchWorld.RawByte>(seq(|fields|, i requires 0 <= i < |fields| =>
-                                 fields[i] + (if i + 1 < |fields| then DelimAt(delims, i) else [])))
-  }
-
-  ghost function ParallelRow(entries: seq<Entry>, delims: seq<BenchWorld.Bytes>,
-                             row: nat): BenchWorld.Bytes
-    requires |delims| > 0
-  {
-    Join(seq(|entries|, i requires 0 <= i < |entries| =>
-           if row < |entries[i].lines| then entries[i].lines[row] else []), delims)
-  }
-
-  ghost function ParallelRecords(entries: seq<Entry>, delims: seq<BenchWorld.Bytes>,
-                                 recordDelimiter: BenchWorld.RawByte): seq<BenchWorld.Bytes>
-    requires |delims| > 0
-  {
-    seq(MaxLineCount(entries), row requires 0 <= row < MaxLineCount(entries) =>
-      ParallelRow(entries, delims, row) + [recordDelimiter])
-  }
-
-  ghost function SerialRecords(entries: seq<Entry>, delims: seq<BenchWorld.Bytes>,
-                               recordDelimiter: BenchWorld.RawByte): seq<BenchWorld.Bytes>
-    requires |delims| > 0
-  {
-    seq(|entries|, i requires 0 <= i < |entries| =>
-      if entries[i].readOk then
-        Join(entries[i].lines, delims) + [recordDelimiter]
-      else [])
-  }
-
-  ghost function Output(serial: bool, delims: seq<BenchWorld.Bytes>,
-                        recordDelimiter: BenchWorld.RawByte,
-                        entries: seq<Entry>): BenchWorld.Bytes
-    requires |delims| > 0
-  {
-    Concat<BenchWorld.RawByte>(if serial then SerialRecords(entries, delims, recordDelimiter)
-                               else ParallelRecords(entries, delims, recordDelimiter))
-  }
-
-  twostate predicate SpecCmd(cmd: PasteSchema.PasteCmd, io: BenchIO.IO, exit: int, resultStdout: BenchWorld.Bytes, resultStderr: BenchWorld.Bytes)
+  twostate predicate PreparedSpec(raw: PasteCmdRaw, io: BenchIO.IO, report: Report)
     reads io.stdinRegion
   {
-    if cmd.mode == PasteSchema.ModeHelp then
-      io.stdin() == old(io.stdin()) &&
-      resultStdout == old(io.stdout()) + HelpText &&
-      resultStderr == old(io.stderr()) &&
-      exit == 0
-    else if cmd.mode == PasteSchema.ModeVersion then
-      io.stdin() == old(io.stdin()) &&
-      resultStdout == old(io.stdout()) + VersionText &&
-      resultStderr == old(io.stderr()) &&
-      exit == 0
+    if raw.mode.ModeRun? then
+      var list := DelimiterList(raw);
+      exists tokens: seq<Token>, unfinished: bool ::
+        Tokens(list, tokens, unfinished) &&
+        if unfinished then
+          io.stdin().bytes == old(io.stdin()).bytes && report == Rejected(UnfinishedListText(list), 1)
+        else
+          var delims := Delimiters(tokens);
+          var stdinFile := C.ObservedStandardFileResultFields(
+                             old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput);
+          delims != [] &&
+          if raw.serial then
+            SerialRun(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), stdinFile,
+                      delims, report)
+          else
+            ParallelRun(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()), io.stdin(), stdinFile,
+                        delims, report)
     else
-      exists result: DelimiterResult ::
-        DelimiterResultRelation(cmd.delimiterText, result) &&
-        match result
-        case Err(stderr) =>
-          io.stdin() == old(io.stdin()) &&
-          resultStdout == old(io.stdout()) &&
-          resultStderr == old(io.stderr()) + stderr &&
-          exit == 1
-        case Ok(delims) =>
-          |delims| > 0 &&
-          exists entries: seq<Entry>,
-            errorOutput: BenchWorld.Bytes,
-            hadError: bool,
-            hadBlockingError: bool ::
-            InputRelation(cmd, io, entries, errorOutput, hadError, hadBlockingError) &&
-            resultStdout == old(io.stdout()) +
-            (if hadBlockingError && !cmd.serial then [] else
-             Output(cmd.serial, delims, RecordDelimiter(cmd.zeroTerminated), entries)) &&
-            resultStderr == old(io.stderr()) + errorOutput &&
-            exit == (if hadError then 1 else 0)
+      io.stdin().bytes == old(io.stdin()).bytes &&
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
   }
 
-  twostate predicate PreparedSpec(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO, exit: int, resultStdout: BenchWorld.Bytes, resultStderr: BenchWorld.Bytes)
-    reads io.stdinRegion
-  {
-    SpecCmd(PasteSchema.Command(raw), io, exit, resultStdout, resultStderr)
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode("paste: write error: " + message + "\n")
-  }
-
-  twostate predicate Emission(
-    io: BenchIO.IO,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    var observations := old(io.trustedStreams());
-    var stdoutResult := observations(BenchWorld.StreamWriteStdout(old(io.stdout()), out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := observations(BenchWorld.StreamWriteStderr(old(io.stderr()), errors));
-    stderrResult.StreamWriteResult? &&
-    StreamContract.WriteStdoutSpec(
-      old(io.stdout()), observations, io.stdout(), out, stdoutResult.committed, stdoutResult.err) &&
-    StreamContract.WriteStderrSpec(
-      old(io.stderr()), observations, io.stderr(), errors, stderrResult.committed, stderrResult.err) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  twostate predicate Spec(raw: PasteSchema.PasteCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: PasteCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
