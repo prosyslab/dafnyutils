@@ -34,10 +34,11 @@ the input observation and command relations are composed.
 
 ### Implementation
 
-[`ReadInputs`](../bench/utils/cat/Impl/CatCore.dfy) reads all operands in order. `Render` walks once over the
-concatenated data and keeps the number of numbered lines, so line numbers and squeezed lines continue from one
-operand to the next. `RenderInputs` makes one part of the report for each operand: its data, then the
-diagnostic of a failed read. Without options that change the text, `Render` returns the data itself.
+[`TakeInputs`](../bench/utils/cat/Impl/CatCore.dfy) reads the operands in order, except one that is also
+the output file. `Render` walks once over the concatenated data and keeps the number of numbered lines, so line
+numbers and squeezed lines continue from one operand to the next. `RenderInputs` makes one part of the report
+for each operand: its data, then the diagnostic of a failed read. Without options that change the text,
+`Render` returns the data itself.
 
 ### Proof idea
 
@@ -151,52 +152,49 @@ padding, conversion or block-count policy.
 
 ### Implementation
 
-[`ExpandDataFromMethod`](../bench/utils/expand/Impl/ExpandCore.dfy) walks the bytes while
-tracking the display column and whether it is still in the initial blank region.
-A tab becomes spaces up to the next explicit stop or the configured repeating
-stop; after a nonrepeating list ends it becomes one space. Newline resets the
-column and backspace decreases it without going below zero. Initial-only mode
-copies bytes after the leading blank region until the next newline. `Prepare`
-carries column and leading-region state across operands and accumulates read
-diagnostics alongside any output from partial stdin data.
+[`Prepare`](../bench/utils/expand/Impl/ExpandCore.dfy) reads the tab lists of the options
+first (`ReadTabLists`, `ReadTabList`, one pass over each list) and ends at the first list that
+GNU refuses. Then it handles help and version, and then the checks that GNU makes after the
+options. `ReadInputs` reads the inputs and `Render` converts them in order as one stream:
+`ExpandData` keeps the display column and, for `-i`, whether the open line has had only
+blanks, also across operands. A converted tab becomes spaces up to `NextStop`, a backspace
+goes back one column but not below zero, and a newline starts a new line. A failed read keeps
+the text converted from the bytes that were read and adds a diagnostic.
 
 ### Proof idea
 
-[`TabStopRelation`](../bench/utils/expand/Spec/ExpandSpec.dfy) selects the first future
-stop or constrains the repeating distance arithmetically. `ByteExpansionRelation`
-specifies each byte's output piece and column/leading-state effects;
-`DataExpansionWitnessRelation` quantifies over a full sequence of these pieces and
-states. [`TabStopRelationHolds` and `DataExpansionWitnessSummaryImpliesRelation`](../bench/utils/expand/Proof/ExpandProof.dfy)
-connect the stop search and byte loop to those properties. The input-trace bridge
-composes these witnesses across operands, preserving both state continuity and
-the recorded read failures.
+[`ExpandSpec`](../bench/utils/expand/Spec/ExpandSpec.dfy) states a tab list by the entries
+and messages at its positions (`EntriesBefore`, `Findings`), the tab stops by `StopsOf` and
+`NextStop`, and the output by `Expanded`, in which each byte is written according to the
+column of the open line before it (`Written`, `Column`). The Core loops keep these relations
+as invariants. `Scanned`, `ListEntriesNext` and `ExpandedNext` of
+[`ExpandProof`](../bench/utils/expand/Proof/ExpandProof.dfy) say what one more character,
+list and input byte add.
 
 ## fold
 
 ### Implementation
 
-[`FittingPrefixMethod`](../bench/utils/fold/Impl/FoldCore.dfy) scans a line until the
-next byte would exceed the width, retaining at least one byte and remembering the
-last blank. `BreakPrefixMethod`
-uses that blank when space mode calls for it; `FoldLineMethod` repeats on the
-remaining suffix and inserts newlines between segments. Byte mode counts bytes;
-column mode handles tabs, carriage returns, backspaces, and NUL through
-`StepColumn`. `EffectiveInputMethod` deliberately restricts processing to the
-prefix before the first `0xff` byte, a modeled behavior that matters when reading
-this implementation as a general-purpose fold algorithm. A stream read failure
-can still contribute folded partial data alongside its diagnostic.
+[`Prepare`](../bench/utils/fold/Impl/FoldCore.dfy) reads the widths in order (`ParseWidth`),
+ends at the first that GNU refuses and then handles help and version. `Render` folds each
+input by itself. `TextBefore` takes the bytes before the first `0xff` byte, which GNU takes
+for the end of an input, and `FoldText` cuts them into screen lines with `NextScreen`.
+`NextScreen` goes on until a byte would pass the width, keeps at least one byte and with `-s`
+folds after the last blank that fits; the bytes behind that blank are measured again on the
+next screen line. With `-b` every byte takes one column; otherwise `Step` has the rules for
+tab, carriage return, backspace and NUL, and the width that a backspace goes back carries over
+to the next input. A failed read keeps the folded text of the bytes that were read.
 
 ### Proof idea
 
-[`FittingEndRelation` and `BreakPointRelation`](../bench/utils/fold/Spec/FoldSpec.dfy)
-characterize the width boundary and, when applicable, the last blank within the
-fitting prefix. `LinePartitionRelation` requires nonempty segments whose join is
-the original line and whose ends satisfy those break conditions.
-`DataFoldRelation` adds the effective-prefix restriction and preserves original
-record termination. The Core methods establish these relations directly while
-constructing segments. [`FoldProof`](../bench/utils/fold/Proof/FoldProof.dfy) principally
-connects width parsing and command selection to the specification and carries the
-already established input/output relation into the final contract.
+[`FoldSpec`](../bench/utils/fold/Spec/FoldSpec.dfy) states the result as a cut of the text
+into screen lines (`ScreenLines`). Each `ScreenLine` takes the longest start of the rest of
+its input line that fits (`LongestFit`), or with `-s` the start up to the last blank in it
+(`FirstCount`), with the columns given by `Measure`. `Folded` puts a newline behind every
+screen line that does not end an input line, except behind the last one. `NextScreen` proves
+one screen line and `FoldText` the cut;
+[`FoldProof`](../bench/utils/fold/Proof/FoldProof.dfy) holds the facts about joining screen
+lines.
 
 ## head
 
@@ -333,24 +331,22 @@ trace properties, including failure-dependent output.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/tee/Impl/TeeCore.dfy) reads stdin, then passes the returned
-bytes to each output path in operand order. `WriteOne` chooses overwrite/create
-or append; `WriteOutputs` continues after a failed write and combines diagnostics
-and failure status. The same input bytes are planned for stdout, including bytes
-returned before a stdin read failure. File writes happen before stdout emission,
-so a later stream-write failure does not undo them. Partial file writes and
-earlier successful writes likewise remain observable.
+[`Prepare`](../bench/utils/tee/Impl/TeeCore.dfy) reads standard input once and writes or, with
+`-a`, appends the bytes that it got to each operand in order (`WriteOutputs`). A failed file
+does not stop the others, and a failed read does not stop the writes. `ErrorLines` sorts the
+diagnostics of the failed outputs by the step that failed, opening, writing or closing, which
+decides where GNU prints them. `PrintCopy` writes the bytes to standard output and then the
+diagnostics. The files are written before, so a failed stream does not undo them. `RunCore`
+handles help and version with `PrintText`.
 
 ### Proof idea
 
-[`WriteOneSpecFields`](../bench/utils/tee/Spec/TeeSpec.dfy) uses the file write/append
-contracts to constrain each filesystem result, including failed partial writes.
-`WriteOutputsSpecFields` requires intermediate `WriteState` values: every adjacent
-pair accounts for one output path, cumulative diagnostics, and an accumulated
-failure status. [`WriteOutputsSummaryFieldsImpliesSpec`](../bench/utils/tee/Proof/TeeProof.dfy)
-constructs that state sequence from the recursive writes. `PreparedSpec` combines
-it with the stdin observation and the planned stdout copy; emission then accounts
-for the stream result without claiming transactional file effects.
+[`PreparedSpec`](../bench/utils/tee/Spec/TeeSpec.dfy) connects the file systems before and
+after each write by the write or append contract (`FileWritten`) and states the diagnostics of
+each step (`OutputErrors`). `Copied` states the two streams: the open errors, the line of a
+failed standard output and then the other diagnostics. The Core loops keep these facts as
+invariants, and `OutputErrorsNext` of
+[`TeeProof`](../bench/utils/tee/Proof/TeeProof.dfy) adds one output to the diagnostics.
 
 ## tr
 
@@ -430,23 +426,23 @@ the field loop (`OneMoreField`).
 
 ### Implementation
 
-[`CountDataMethod`](../bench/utils/wc/Impl/WcCore.dfy) scans bytes once, tracking newline
-count, word starts, byte/character count, current display column, and maximum
-column. This model makes character count equal byte count; word whitespace and
-display-width behavior are the explicit rules in `IsWordSpace` and `NextLineLen`.
-`Prepare` collects entries in operand order, then renders selected counts with a
-shared field width and optional total. Totals add counts but take the maximum
-line width. Partial stdin data receives counts despite a read failure; failed
-file reads normally contribute diagnostics without an entry, with a separate
-zero-count directory case.
+[`Prepare`](../bench/utils/wc/Impl/WcCore.dfy) handles help and version. Otherwise
+`ReadInputs` reads every input in order, `WidthOf` takes the number width from the status of
+every input, and `Render` makes the line of counts and the diagnostic of each input, the total
+line for several operands and the diagnostic of closing a standard input that was never open.
+`CountData` goes once over the bytes of an input and counts newlines, word starts, bytes and
+the widest line. A character is a byte, and `Separator` and `NextColumn` say which bytes end a
+word and how they move the column. Without a selected count wc shows lines, words and bytes.
+An input that cannot be opened has only a diagnostic; one whose read or close fails later also
+has a line with the counts of the bytes that were read. wc ends at the first line of counts
+that it cannot write.
 
 ### Proof idea
 
-[`CountRelation`](../bench/utils/wc/Spec/WcSpec.dfy) equates counts to input length and
-the cardinalities of newline and word-start index sets. A column trace and
-`MaximumRelation` characterize the maximum width. The scan maintains those sets
-and column witnesses rather than relying only on matching an executable counter.
-[`CountWitnessImpliesRelation`](../bench/utils/wc/Proof/WcProof.dfy) projects them into
-the specification. `RunOutputRelationForCore` separately supplies total-count,
-field-width, decimal-rendering, and output-fragment witnesses; the ordered input
-trace then ties the rendered entries and diagnostics to actual read outcomes.
+[`PreparedSpec`](../bench/utils/wc/Spec/WcSpec.dfy) ties the report to the reads in order
+(`InputsRead`), to the number width (`NumberWidth` over `StatusOf`) and to `RunReport`.
+`Counted` gives the counts of one input as the sizes of the sets of newline and word-start
+positions and the largest of the columns, `InputWrites` its line and diagnostic, and `Totals`
+the total line. The Core loops keep these relations as invariants; `CountNext` and `SumNext`
+of [`WcProof`](../bench/utils/wc/Proof/WcProof.dfy) add one byte to the sets and one value to
+a sum.
