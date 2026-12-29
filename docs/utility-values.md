@@ -224,16 +224,21 @@ failed warning write.
 
 ### Proof idea
 
-[`DirectorySelectionFields`](../bench/utils/pwd/Spec/PwdSpec.dfy) combines logical
-selection evidence with a physical-selection witness when logical selection
-fails. [`PhysicalSelectionFields`](../bench/utils/pwd/Spec/PwdPhysicalSpec.dfy)
-requires an ordered trace of the direct attempt, statuses and parent attempts,
-plus a partition spelling the recovered path from the discovered names.
-[`AppendStep` and `PathPartitionSnoc`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
-those trace and path witnesses during ascent. Native directory observations
-remain contractual inputs. `RunFields` composes the warning, selection and
-emission outcomes; `PwdCore.RunCore` establishes `Spec` directly, including the
-modeled directory-state changes made during recovery.
+[`DirectorySelected`](../bench/utils/pwd/Spec/PwdDirectorySpec.dfy) states the
+printed name, not the calls that find it. With `-L` it is an accepted `PWD`.
+Otherwise it is what `GetCwd` returns or, after another error than a lack of
+memory, the result of the search upwards: the names of a chain of directories
+from the root to the working directory, or the failure that stops the chain at
+some height with an errno that the system gives for that operation. The answers
+that count are those to requests that fit the state (`Fits`): the files and the
+name of the working directory are the real ones, and a handle or descriptor
+belongs to an open listing. Without this, a request that no state can answer with
+success would prove a failure without any call.
+[`AscentPrepend` and `PathOfNames`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
+the chain and its text during the ascent, and `Called` turns each directory call
+into an answered operation. The specification also states that the file system
+tree is unchanged; only the working directory of the process may move. Native
+directory observations remain contractual inputs.
 
 ## readlink
 

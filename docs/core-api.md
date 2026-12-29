@@ -169,8 +169,11 @@ the four cases:
 A closed standard output (`EBADF`) always gives a reason and never stops a run of kind `AtNextOutput`.
 
 Limits: standard output is one buffer without a size limit. GNU writes early when its buffer of 4096 bytes is
-full, so a run with more output can end earlier than the model says. `EBADF` is taken as a closed descriptor;
-a descriptor that is open only for reading gives the same error.
+full, so a run with more output can end earlier than the model says, and the line about the failed write can then
+lack its reason. `EBADF` is taken as a closed descriptor; a descriptor that is open only for reading gives the
+same error. The model keeps the two streams apart, and a utility that prints a `Report` writes all of standard
+output before standard error. Each stream holds GNU's bytes, but when both are one pipe or file, the lines can
+come in another order, because GNU flushes standard output before each diagnostic.
 
 The model keeps standard output and standard error as two streams and states no order between them. A utility
 that prints a `Report` writes all of its standard output first and then its diagnostics. With both in one file
