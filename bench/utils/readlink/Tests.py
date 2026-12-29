@@ -2,11 +2,13 @@
 
 import fcntl
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
     assert_result_matches_reference,
     bench_dll_path,
@@ -15,6 +17,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -299,17 +302,93 @@ def test_parse_errors_match_coreutils(args: list[str]) -> None:
         assert_same_result(ref, bench, check_error_stderr=True)
 
 
-def test_deferred_readlink_canonicalize_placeholder() -> None:
-    # Not ported yet: the benchmark parses canonicalization flags but marks
-    # them unsupported, and the remaining cases need POSIXLY_CORRECT, root-path
-    # canonicalization, or loop-detection fixtures that are outside this model.
+@pytest.mark.parametrize(
+    "args,option",
+    [
+        (["-f", "link"], "-f"),
+        (["-ne", "link"], "-e"),
+        (["--canonicalize-m", "missing"], "--canonicalize-missing"),
+    ],
+)
+def test_canonicalize_modes_are_reported_as_unsupported(args: list[str], option: str) -> None:
+    # upstream: none - The canonicalize modes are left out of the benchmark.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_link_fixture(cwd)
+        stdout, stderr, status = run_bench_readlink(args, cwd)
+        assert (stdout, status) == (b"", 1)
+        expected = f"readlink: option '{option}' is not supported by this benchmark\n"
+        assert stderr == expected.encode()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["regular.txt"],
+        ["-q", "regular.txt", "link"],
+        ["-s", "missing"],
+        ["link", "-n"],
+        ["-n", "link", "broken"],
+    ],
+)
+def test_posixly_correct_matches_coreutils(args: list[str]) -> None:
     # upstream: coreutils/tests/readlink/readlink-posix.sh
-    # upstream: coreutils/tests/readlink/can-e.sh
-    # upstream: coreutils/tests/readlink/can-f.sh
-    # upstream: coreutils/tests/readlink/can-m.sh
-    # upstream: coreutils/tests/readlink/readlink-root.sh
-    # upstream: coreutils/tests/readlink/readlink-fp-loop.sh
-    pytest.skip("canonicalization and POSIX readlink modes are outside this benchmark")
+    # POSIXLY_CORRECT reports errors despite -q and -s and ends the options at the first name.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_link_fixture(cwd)
+        env = dict(parity_env(), POSIXLY_CORRECT="1")
+        ref = run_coreutils_utility(COREUTILS_READLINK, "readlink", args, cwd, env=env)
+        bench = run_bench_utility(BENCH_READLINK_DLL, args, cwd, env=env)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-vZ", "link"],
+        ["--zero=1", "link"],
+        ["--help", "-Z"],
+        ["-Z", "--help"],
+        ["--=x", "link"],
+    ],
+)
+def test_option_errors_match_coreutils(args: list[str]) -> None:
+    # upstream: none - getopt_long reports the letter that is wrong and stops at --help.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_link_fixture(cwd)
+        ref = run_system_readlink(args, cwd)
+        bench = run_bench_readlink(args, cwd)
+        assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["link"],
+        ["-v", "regular.txt", "link"],
+        ["-v", "link", "regular.txt", "link", "regular.txt"],
+    ],
+)
+def test_stdout_failure_matches_coreutils(args: list[str]) -> None:
+    # upstream: none - GNU stops at the next link after standard output fails.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_link_fixture(cwd)
+        with Path("/dev/full").open("wb") as sink:
+            ref = subprocess.run(
+                ["readlink", *args],
+                executable=str(COREUTILS_READLINK),
+                cwd=cwd,
+                env=parity_env(),
+                stdout=sink,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=60,
+            )
+            bench = run_candidate(BENCH_READLINK_DLL, args, cwd=cwd, env=parity_env(), stdout=sink)
+        assert (bench.returncode, bench.stderr) == (ref.returncode, ref.stderr)
 
 
 @pytest.mark.dafny_verify

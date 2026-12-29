@@ -240,26 +240,20 @@ directory observations remain contractual inputs.
 
 ### Implementation
 
-[`Prepare`](../bench/utils/readlink/Impl/ReadlinkCore.dfy) processes operands in order,
-calling `ReadLinkAtCwd` for each nonempty path. Success appends the link target;
-failure records status 1 and emits a diagnostic only in verbose mode, then
-continues. Empty paths fail without a native read. Output ends in newline or
-NUL; no-newline mode applies to one operand and warns when there are several.
-Canonicalization is explicitly unsupported. Missing operands, unsupported
-canonicalization and stream failures also return 1.
+[`Prepare`](../bench/utils/readlink/Impl/ReadlinkCore.dfy) reads the names in order with
+`ReadLinkAtCwd`, which passes each name to the system unchanged; an empty name fails without a call.
+`RenderName` makes one report part for each name: the text of the link with a newline or NUL, or a
+diagnostic that is empty unless errors are reported. Errors are reported with `-v`, and always if
+`POSIXLY_CORRECT` is set. `--no-newline` applies to one name and warns when there are several. `Print`
+writes the report. The canonicalize modes are reported as unsupported by the shared command-line reader.
 
 ### Proof idea
 
-[`RunFilesWitnessRelation`](../bench/utils/readlink/Spec/ReadlinkSpec.dfy) requires
-one observation and output/diagnostic fragment per operand. Each observation
-uses the proper native-read offset, and `hadError` is exactly the existence
-of a failed observation. Fragment boundaries require complete, ordered
-concatenation. [`RunFilesSummaryImpliesRelation`](../bench/utils/readlink/Proof/ReadlinkProof.dfy)
-constructs this witness from the processed-prefix summary.
-[`OffsetSnoc`](../bench/utils/readlink/Proof/ReadlinkContextProof.dfy) supports the
-context accounting, including empty operands that make no native call.
-The result is tied to the native readlink contract, not merely to an arbitrary
-target string.
+[`PreparedSpec`](../bench/utils/readlink/Spec/ReadlinkSpec.dfy) states one `ReadOne` step for each
+name, which moves the working directory context by one native read, and one `NamePart` for its result.
+The loop of `Prepare` keeps both statements for the names done so far.
+[`ReportImpliesSpec`](../bench/utils/readlink/Proof/ReadlinkProof.dfy) closes `Spec`. The result is
+tied to the native readlink contract, not merely to an arbitrary target text.
 
 ## realpath
 

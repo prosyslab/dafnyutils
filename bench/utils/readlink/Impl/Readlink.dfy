@@ -1,63 +1,43 @@
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/CliTypes.dfy"
-include "CliSupport.dfy"
-include "../Spec/ReadlinkSchema.dfy"
+include "../../../core/CliSupport.dfy"
+include "../Spec/ReadlinkSpec.dfy"
 include "ReadlinkCore.dfy"
 include "../Proof/ReadlinkProof.dfy"
-include "../Spec/ReadlinkSpec.dfy"
 
 module Readlink {
+  export
+    provides BenchIO, BenchItem, CliTypes, S, Core, Spec, Proof, ReadlinkBenchmarkItem._ctor, ReadlinkBenchmarkItem.Name, ReadlinkBenchmarkItem.Schema, ReadlinkBenchmarkItem.Decode, ReadlinkBenchmarkItem.RunCore
+    reveals ReadlinkBenchmarkItem
+
   import BenchIO
-  import RP = ReadlinkProof
-  import BenchWorld
-  import CliTypes
   import BenchItem
-  import ReadlinkSchema
+  import CliTypes
+  import S = ReadlinkSchema
   import Core = ReadlinkCore
-  import RS = ReadlinkSpec
+  import Spec = ReadlinkSpec
+  import Proof = ReadlinkProof
 
-  class {:termination false} ReadlinkBenchmarkItem extends BenchItem.BenchmarkItemTwostate<ReadlinkSchema.ReadlinkCmdRaw> {
-    constructor()
-    {
-    }
+  class ReadlinkBenchmarkItem extends BenchItem.BenchmarkItemTwostate<S.ReadlinkCmdRaw> {
+    constructor() {}
 
-    method Name() returns (name: string)
-    {
+    method Name() returns (name: string) {
       name := "readlink";
     }
 
-    method Schema() returns (schema: CliTypes.CliSchema)
-    {
-      schema := ReadlinkSchema.Schema();
+    method Schema() returns (schema: CliTypes.CliSchema) {
+      schema := S.Schema();
     }
 
-    method ParseConfig() returns (cfg: CliTypes.ParseConfig)
-    {
-      cfg := ReadlinkSchema.ParserConfig();
+    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: S.ReadlinkCmdRaw) {
+      raw := S.Decode(parsed);
     }
 
-    method Decode(parsed: CliTypes.ParsedArgs) returns (raw: ReadlinkSchema.ReadlinkCmdRaw)
+    method RunCore(raw: S.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
+      modifies io.directoryStateRegion, io.stdoutRegion, io.stderrRegion
+      ensures Spec.Spec(raw, io, exit)
     {
-      raw := ReadlinkSchema.Decode(parsed);
-    }
-
-    method FormatParseError(err: CliTypes.ParseError) returns (msg: BenchWorld.Bytes)
-    {
-      msg := ReadlinkSchema.FormatParseError(err);
-    }
-
-    method PlanParseFailure(err: CliTypes.ParseError, argv: seq<string>) returns (plan: CliTypes.CliPlan<ReadlinkSchema.ReadlinkCmdRaw>)
-    {
-      plan := ReadlinkSchema.PlanParseFailure(err, argv);
-    }
-
-    method RunCore(raw: ReadlinkSchema.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.stdoutRegion, io.stderrRegion,io.directoryStateRegion
-      ensures RS.Spec(raw, io, exit)
-    {
-      exit := Core.RunCore(raw, io);
-      RP.CoreSummaryImpliesSpec(raw, io, exit);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      Proof.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }

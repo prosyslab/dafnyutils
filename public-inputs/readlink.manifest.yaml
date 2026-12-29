@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/readlink/Impl/Readlink.dfy
   symbol: Readlink.ReadlinkBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: ReadlinkSchema.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.stdoutRegion, io.stderrRegion,io.directoryStateRegion
-          ensures RS.Spec(raw, io, exit)
+    method RunCore(raw: S.ReadlinkCmdRaw, io: BenchIO.IO) returns (exit: int)
+          modifies io.directoryStateRegion, io.stdoutRegion, io.stderrRegion
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/readlink/Impl/ReadlinkCore.dfy

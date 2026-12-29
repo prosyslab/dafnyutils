@@ -1,40 +1,20 @@
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "ReadlinkSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module ReadlinkSpec {
-  import StreamWorld = BenchWorld
-  import StreamContract = IOContract
-
-  import Errno = Errnos
-  import Result = Results
   import BenchIO
-  import Utf8 = Utf8Semantics
-  import IOContract
-  import BenchWorld
-  import Schema = ReadlinkSchema
+  import C = IOContract
+  import CliText
+  import R = Results
   import SE = StringEscaping
+  import Utf8 = Utf8Semantics
+  import opened BenchWorld
+  import opened Emission
+  import opened ReadlinkSchema
 
-  function ErrnoTextSpec(err: BenchWorld.IOError): string
-  {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Invalid argument"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
-  }
-
-  function HelpTextSpec(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: readlink [OPTION]... FILE...\n"
     + "Print value of a symbolic link or canonical file name\n"
@@ -75,7 +55,7 @@ module ReadlinkSpec {
     + "or available locally via: info '(coreutils) readlink invocation'\n"
   }
 
-  function VersionTextSpec(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "readlink (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -86,292 +66,79 @@ module ReadlinkSpec {
     + "Written by Dmitry V. Levin.\n"
   }
 
-  function MissingOperandMessageSpec(): BenchWorld.Bytes
+
+  function MissingOperandText(): Bytes
   {
-    "readlink: missing operand\nTry 'readlink --help' for more information.\n"
+    "readlink: missing operand\n" + CliText.TryHelpText("readlink")
   }
 
-  function UnsupportedCanonicalizeMessageSpec(): BenchWorld.Bytes
-  {
-    "readlink: canonicalize modes are outside this benchmark\n"
-  }
-
-  function NoNewlineWarningSpec(): BenchWorld.Bytes
+  function NoNewlineWarningText(): Bytes
   {
     "readlink: ignoring --no-newline with multiple arguments\n"
   }
 
-  function ErrorMessageSpecPart1(): StreamWorld.Bytes
+  function PathErrorText(path: string, reason: string): Bytes
   {
-    "readlink: "
+    "readlink: " + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  function ErrorMessageSpecPart2(): StreamWorld.Bytes
+  const OnWriteError := OutputFailure("readlink: write error", 1, AtNextOutput)
+
+  // --no-newline is ignored with a warning if there is more than one name.
+  function Warnings(raw: ReadlinkCmdRaw): seq<Part>
   {
-    ": "
+    if raw.noNewline && |raw.operands| > 1 then [Diag(NoNewlineWarningText())] else []
   }
 
-  function ErrorMessageSpecPart3(): StreamWorld.Bytes
+  function Delimiter(raw: ReadlinkCmdRaw): Bytes
   {
-    "\n"
+    if raw.noNewline && |raw.operands| == 1 then [] else if raw.zero then ['\0'] else "\n"
   }
 
-  function ErrorMessageSpec(path: BenchWorld.Path, err: BenchWorld.IOError): BenchWorld.Bytes
-  {
-    ErrorMessageSpecPart1() + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ErrorMessageSpecPart2() + ErrnoTextSpec(err) + ErrorMessageSpecPart3()
-  }
-
-  function NeedsShellQuoteSpec(path: BenchWorld.Path): bool
-  {
-    |path| == 0 ||
-    exists i :: 0 <= i < |path| && ShellQuoteTriggerSpec(path[i])
-  }
-
-  function ShellQuoteTriggerSpec(ch: char): bool
-  {
-    ch == ' ' || ch == ':' || ch == '='
-  }
-
-  ghost predicate ErrorMessageMatchesSpec(path: BenchWorld.Path, err: BenchWorld.IOError, errOut: BenchWorld.Bytes)
-  {
-    errOut == ErrorMessageSpec(path, err) ||
-    exists prefix: string ::
-      errOut == prefix + "/readlink: " + SE.SpecQuoteFBytes(Utf8.Encode(path)) + ": " + ErrnoTextSpec(err) + "\n"
-  }
-
-  function OutputDelimiterSpec(cmd: Schema.ReadlinkCmd): BenchWorld.Bytes
-  {
-    if cmd.noNewline && |cmd.operands| == 1 then
-      ""
-    else if cmd.zeroTerminated then
-      ['\0']
-    else
-      "\n"
-  }
-
-  function InitialWarningSpec(cmd: Schema.ReadlinkCmd): BenchWorld.Bytes
-  {
-    if cmd.noNewline && |cmd.operands| > 1 then NoNewlineWarningSpec() else ""
-  }
-
-  function MakeAbsoluteSpec(cwd: BenchWorld.Path, path: BenchWorld.Path): BenchWorld.Path
-  {
-    if BenchWorld.IsAbsolutePath(path) then
-      path
-    else
-      BenchWorld.AppendPath(cwd, path)
-  }
-
-  function EndsInSlashSpec(path: BenchWorld.Path): bool
-  {
-    |path| > 0 && path[|path| - 1] == '/'
-  }
-
-  ghost function ReadlinkResultFieldsSpec(
-    cmd: Schema.ReadlinkCmd,
-    fs: BenchWorld.FileSystem, cwd: BenchWorld.Path, path: BenchWorld.Path
-  ): BenchWorld.IOResult<BenchWorld.Path>
-  {
-    if path == "" then Result.Err(BenchWorld.NoSuchFile)
-    else
-      var actualPath := MakeAbsoluteSpec(cwd, path);
-      match cmd.nativeReads
-      case UnboundNativeReads => IOContract.ReadLinkResultFields(fs, actualPath)
-      case BoundNativeReads(failures,context) => IOContract.ObservedReadLinkAtCwdResultFields(fs, context, failures, path)
-  }
-
-  ghost predicate ReadObservationRelation(
-    cmd: Schema.ReadlinkCmd,
-    fs: BenchWorld.FileSystem, cwd: BenchWorld.Path, path: BenchWorld.Path,
-    result: BenchWorld.IOResult<BenchWorld.Path>
-  )
-  {
-    if path == "" then result == Result.Err(BenchWorld.NoSuchFile)
-    else
-      var actualPath := MakeAbsoluteSpec(cwd, path);
-      match cmd.nativeReads
-      case UnboundNativeReads => result == IOContract.ReadLinkResultFields(fs, actualPath)
-      case BoundNativeReads(failures,context) => IOContract.ReadLinkAtCwdSpec(fs, context, failures, path, result)
-  }
-
-  ghost predicate ReadFragmentRelation(
-    cmd: Schema.ReadlinkCmd,
-    path: BenchWorld.Path,
-    result: BenchWorld.IOResult<BenchWorld.Path>,
-                                stdoutFragment: BenchWorld.Bytes,
-                                stderrFragment: BenchWorld.Bytes
-  )
+  // The part that one name prints: the text of the link, or a diagnostic if `verbose`.
+  ghost function NamePart(raw: ReadlinkCmdRaw, verbose: bool, path: string, result: IOResult<Path>): Part
   {
     match result
-    case Ok(target) =>
-      stdoutFragment == Utf8.Encode(target) + OutputDelimiterSpec(cmd) &&
-      stderrFragment == ""
-    case Err(err) =>
-      stdoutFragment == "" &&
-      (if cmd.verbose then ErrorMessageMatchesSpec(path, err, stderrFragment)
-       else stderrFragment == "")
+    case Ok(target) => Out(Utf8.Encode(target) + Delimiter(raw))
+    case Err(error) => Diag(if verbose then PathErrorText(path, ErrorReason(error)) else [])
   }
 
-  ghost predicate OutputFragmentCutsRelation(
-    fragments: seq<BenchWorld.Bytes>,
-    output: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  // Reading one name moves the working directory context from `before` to `after`. An empty name is not read.
+  ghost predicate ReadOne(
+    fs: FileSystem, failures: NativeFailureRequest -> int, path: string,
+    before: CwdContext, after: CwdContext, result: IOResult<Path>)
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|fragments|] == |output| &&
-    forall i: nat {:trigger cuts[i]} | i < |fragments| ::
-      cuts[i] <= cuts[i + 1] <= |output| &&
-      output[cuts[i]..cuts[i + 1]] == fragments[i]
+    if path == "" then result == R.Err(NoSuchFile) && after == before
+    else C.ReadLinkAtCwdSpec(fs, before, failures, path, result) && C.CwdContextReadStepFields(before, after)
   }
 
-  ghost predicate RunFilesWitnessRelation(
-    cmd: Schema.ReadlinkCmd,
-    files: seq<BenchWorld.Path>,
-    fs: BenchWorld.FileSystem,
-    cwd: BenchWorld.Path,
-    observations: seq<BenchWorld.IOResult<BenchWorld.Path>>,
-    stdoutFragments: seq<BenchWorld.Bytes>,
-    stderrFragments: seq<BenchWorld.Bytes>,
-    stdoutCuts: seq<nat>,
-    stderrCuts: seq<nat>,
-    hadError: bool,
-    out: BenchWorld.Bytes,
-    errOut: BenchWorld.Bytes
-  )
+  // Without -q, -s or -v, errors are reported only if POSIXLY_CORRECT is set, which also overrides -q and -s.
+  twostate predicate PreparedSpec(raw: ReadlinkCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.directoryStateRegion, io.fsRegion, io.envRegion, io.trustedNativeFailuresRegion
   {
-    |observations| == |files| &&
-    |stdoutFragments| == |files| &&
-    |stderrFragments| == |files| &&
-    (forall i: nat | i < |files| ::
-       ReadObservationRelation(Schema.WithNativeReadOffset(cmd,files[..i]), fs, cwd, files[i], observations[i]) &&
-       ReadFragmentRelation(
-         Schema.WithNativeReadOffset(cmd,files[..i]),
-         files[i],
-         observations[i],
-         stdoutFragments[i],
-         stderrFragments[i]
-       )) &&
-    hadError == (exists i: nat :: i < |observations| && observations[i].Err?) &&
-    OutputFragmentCutsRelation(stdoutFragments, out, stdoutCuts) &&
-    OutputFragmentCutsRelation(stderrFragments, errOut, stderrCuts)
-  }
-
-  ghost predicate RunFilesRelation(
-    cmd: Schema.ReadlinkCmd,
-    files: seq<BenchWorld.Path>,
-    fs: BenchWorld.FileSystem,
-    cwd: BenchWorld.Path,
-    hadError: bool,
-    out: BenchWorld.Bytes,
-    errOut: BenchWorld.Bytes
-  )
-  {
-    exists observations: seq<BenchWorld.IOResult<BenchWorld.Path>>,
-      stdoutFragments: seq<BenchWorld.Bytes>,
-      stderrFragments: seq<BenchWorld.Bytes>,
-      stdoutCuts: seq<nat>,
-      stderrCuts: seq<nat> ::
-      RunFilesWitnessRelation(
-        cmd,
-        files,
-        fs,
-        cwd,
-        observations,
-        stdoutFragments,
-        stderrFragments,
-        stdoutCuts,
-        stderrCuts,
-        hadError,
-        out,
-        errOut
-      )
-  }
-
-
-  function WriteErrorTextPart1(): StreamWorld.Bytes
-  {
-    "readlink: write error: "
-  }
-
-  function WriteErrorTextPart2(): StreamWorld.Bytes
-  {
-    "\n"
-  }
-
-  function WriteErrorText(reason: string): StreamWorld.Bytes
-  {
-    WriteErrorTextPart1() + Utf8.Encode(reason) + WriteErrorTextPart2()
-  }
-
-  ghost predicate EmissionOutcomeFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int,
-    committed: nat, outErr: int, errCommitted: nat, errErr: int
-  )
-  {
-    (if |output| == 0 then afterOut == beforeOut && committed == 0 && outErr == 0
-     else StreamContract.WriteStdoutSpec(beforeOut, observations, afterOut, output, committed, outErr)) &&
-    var finalDiagnostics := diagnostics +
-                            (if outErr == 0 then [] else WriteErrorText(StreamContract.CLocaleErrnoTextResult(outErr)));
-    (if |finalDiagnostics| == 0 then afterErr == beforeErr && errCommitted == 0 && errErr == 0
-     else StreamContract.WriteStderrSpec(beforeErr, observations, afterErr, finalDiagnostics, errCommitted, errErr)) &&
-    exit == (if outErr != 0 || errErr != 0 then 1 else normalExit)
-  }
-
-  ghost predicate EmissionFields(
-    beforeOut: StreamWorld.Bytes, beforeErr: StreamWorld.Bytes,
-    afterOut: StreamWorld.Bytes, afterErr: StreamWorld.Bytes,
-    observations: (StreamWorld.TrustedStreamRequest) -> StreamWorld.TrustedStreamResult,
-    output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    exists committed: nat, outErr: int, errCommitted: nat, errErr: int ::
-      EmissionOutcomeFields(beforeOut, beforeErr, afterOut, afterErr, observations,
-                            output, diagnostics, normalExit, exit,
-                            committed, outErr, errCommitted, errErr)
-  }
-  twostate predicate PreparedSpec(raw: Schema.ReadlinkCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: StreamWorld.Bytes, plannedStderr: StreamWorld.Bytes)
-    reads io.directoryStateRegion,io.fsRegion,io.cwdRegion
-  {
-    var cmd := Schema.WithNativeFailures(Schema.Command(raw), old(io.trustedNativeFailures()),old(io.cwdContext()));
     io.directoryModel() == old(io.directoryModel()) &&
-    io.cwdContext() == Schema.FinalNativeContext(cmd,old(io.cwdContext())) &&
-    if cmd.mode == Schema.ModeHelp then
-      plannedStdout == [] + HelpTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if cmd.mode == Schema.ModeVersion then
-      plannedStdout == [] + VersionTextSpec() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if |cmd.operands| == 0 then
-      plannedStdout == [] &&
-      plannedStderr == [] + MissingOperandMessageSpec() &&
-      exit == 1
-    else if cmd.mode == Schema.ModeUnsupportedCanonicalize then
-      plannedStdout == [] &&
-      plannedStderr == [] + UnsupportedCanonicalizeMessageSpec() &&
-      exit == 1
+    if !raw.mode.ModeRun? then
+      report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0) &&
+      io.cwdContext() == old(io.cwdContext())
+    else if raw.operands == [] then
+      report == Rejected(MissingOperandText(), 1) && io.cwdContext() == old(io.cwdContext())
     else
-      exists hadError: bool, out: BenchWorld.Bytes, errOut: BenchWorld.Bytes ::
-        RunFilesRelation(cmd, cmd.operands, old(io.fs()), old(io.cwd()), hadError, out, errOut) &&
-        plannedStdout == [] + out &&
-        plannedStderr == [] + InitialWarningSpec(cmd) + errOut &&
-        exit == (if hadError then 1 else 0)
+      var verbose := raw.verbose || "POSIXLY_CORRECT" in old(io.env());
+      exists contexts: seq<CwdContext>, results: seq<IOResult<Path>>, names: seq<Part> ::
+        var count := |raw.operands|;
+        |contexts| == count + 1 && |results| == count && |names| == count &&
+        contexts[0] == old(io.cwdContext()) && contexts[count] == io.cwdContext() &&
+        (forall i: nat | i < count ::
+           ReadOne(old(io.fs()), old(io.trustedNativeFailures()), raw.operands[i], contexts[i], contexts[i + 1],
+                   results[i]) &&
+           names[i] == NamePart(raw, verbose, raw.operands[i], results[i])) &&
+        report == Report(Warnings(raw) + names, if forall i: nat | i < count :: results[i].Ok? then 0 else 1)
   }
 
-  twostate predicate Spec(raw: Schema.ReadlinkCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  twostate predicate Spec(raw: ReadlinkCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion, io.envRegion,
+          io.trustedNativeFailuresRegion
   {
-    exists output: StreamWorld.Bytes, diagnostics: StreamWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit, output, diagnostics) &&
-      EmissionFields(old(io.stdout()), old(io.stderr()), io.stdout(), io.stderr(),
-                     io.trustedStreams(), output, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }
