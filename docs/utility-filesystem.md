@@ -201,28 +201,25 @@ systems and one outcome for each operand, and `OperandPart` says what an outcome
 
 ### Implementation
 
-[MvCore.MoveOne](../bench/utils/mv/Impl/MvCore.dfy#L4050) observes source and destination
-metadata, applies overwrite/update policy, checks same-file identities, and
-selects a backup when required. The final move is rename-based:
-[ExecuteRenameFrame](../bench/utils/mv/Impl/MvCore.dfy#L3471) optionally renames the
-existing target to its backup before renaming the source. A batch carries the
-resulting filesystem forward to each subsequent source. Verbose/debug output and
-errors are collected separately from their final stream writes.
+[`Run`](../bench/utils/mv/Impl/MvCore.dfy) checks the operands in GNU's order. With two operands and no `-t` or
+`-T`, `MoveTwo` first renames to a free name (`RenameNew`, which looks at both names and then renames) and only then
+asks whether the second operand is a directory. `MoveInto` moves the sources into a directory one after another and
+keeps what each one did; a later source is checked against it. `Handle` takes one source after the first rename:
+it looks at both names, and for an existing destination `Replace` decides whether the two are one file (`Judge`),
+whether `-n` or `-u` leaves it, and whether `-b` moves it aside (`BackUp`, `MoveAside`; a numbered backup lists the
+directory). `Place` renames the source, or links the destination to where an earlier hard link of it went
+(`HardLink`, which replaces through a temporary name). Before a backup, `Crosses` asks with a rename that cannot
+succeed whether the source is on another file system, so that nothing changes in that unsupported case.
 
 ### Proof idea
 
-[MvSpec.RenameEffectRelation](../bench/utils/mv/Spec/MvSpec.dfy#L1151) describes the
-allowed direct and backup rename outcomes, including the intermediate backup
-filesystem. A backup rename may succeed before the source rename fails; the
-relation retains that partial effect.
-[BatchMoveWitnessRelation](../bench/utils/mv/Spec/MvSpec.dfy#L1439) connects every source
-to successive filesystem bounds and ordered output fragments.
-The principal [Spec](../bench/utils/mv/Spec/MvSpec.dfy#L2026) requires both the
-mathematical candidate behavior and an observation-sensitive account of status
-calls. [MvProof.CoreSummaryImpliesSpec](../bench/utils/mv/Proof/MvProof.dfy#L2746) uses
-the runtime's separate status evidence to establish the latter as well as the
-candidate relation, then incorporates stream outcomes. This evidence distinguishes
-native metadata failures and skipped moves from successful renames.
+[`PreparedSpec`](../bench/utils/mv/Spec/MvSpec.dfy) states the run as a sequence of `Outcome` values, one for each
+source, over successive file systems. `Step` is one source: `RenamedNew` for the first rename and `Handled` for what
+follows, split into the cases above, each bound to the contract of one rename, link or unlink call. What a later
+source depends on is in the history of outcomes (`JustCreated`, `Remembered`). Core has one method for each of these
+relations and proves it directly; [`MvProof`](../bench/utils/mv/Proof/MvProof.dfy) has the facts about decimal
+numbers, path splitting and the report, and `ReportImpliesSpec` joins the report with the shared
+[`Emitted`](../bench/core/Emission.dfy).
 
 ## rm
 

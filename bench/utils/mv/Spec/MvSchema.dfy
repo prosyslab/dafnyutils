@@ -13,32 +13,20 @@ module MvSchema {
   datatype BackupMode = BackupOff | BackupSimple | BackupNumbered | BackupExisting
   datatype UpdateMode = UpdateAll | UpdateOlder | UpdateNone | UpdateNoneFail
 
-  // `mode` is what the options decide while they are read. The value of --backup is checked later.
+  // `mode` is what the options decide while they are read. The value of --backup is kept as given and
+  // checked after the operands; an empty one counts as none given.
   datatype MvCmdRaw = MvCmdRaw(
     mode: MvMode,
     noTargetDirectory: bool,
     overwriteMode: OverwriteMode,
+    noCopy: bool,
     verbose: bool,
     debug: bool,
     stripTrailingSlashes: bool,
-    targetDirectory: string,
+    targetDirectory: CliTypes.OptionalString,
     makeBackups: bool,
     backupControl: string,
-    backupSuffix: string,
-    updateMode: UpdateMode,
-    operands: seq<string>
-  )
-
-  datatype MvCmd = MvCmd(
-    mode: MvMode,
-    noTargetDirectory: bool,
-    overwriteMode: OverwriteMode,
-    verbose: bool,
-    debug: bool,
-    stripTrailingSlashes: bool,
-    targetDirectory: string,
-    backupMode: BackupMode,
-    backupSuffix: string,
+    backupSuffix: CliTypes.OptionalString,
     updateMode: UpdateMode,
     operands: seq<string>
   )
@@ -56,37 +44,6 @@ module MvSchema {
   function UpdateWords(): seq<(string, UpdateMode)>
   {
     [("all", UpdateAll), ("none", UpdateNone), ("none-fail", UpdateNoneFail), ("older", UpdateOlder)]
-  }
-
-  // GNU reports a wrong number of operands before it looks at the value of --backup.
-  predicate OperandCountAccepted(raw: MvCmdRaw)
-  {
-    if raw.targetDirectory != "" then |raw.operands| >= 1 && !raw.noTargetDirectory
-    else |raw.operands| >= 2 && (raw.noTargetDirectory ==> |raw.operands| == 2)
-  }
-
-  function Command(raw: MvCmdRaw): MvCmd
-  {
-    var control := if raw.backupControl == "" then CliText.WordMatched(BackupExisting)
-                   else CliText.MatchWord(raw.backupControl, BackupWords());
-    var mode :=
-      if raw.mode == ModeRun && raw.makeBackups && !control.WordMatched? && OperandCountAccepted(raw) then
-        ModeRejected(CliText.InvalidWordText("mv", "backup type", raw.backupControl, BackupWords()))
-      else
-        raw.mode;
-    MvCmd(
-      mode,
-      raw.noTargetDirectory,
-      raw.overwriteMode,
-      raw.verbose || raw.debug,
-      raw.debug,
-      raw.stripTrailingSlashes,
-      raw.targetDirectory,
-      if raw.makeBackups && control.WordMatched? then control.meaning else BackupOff,
-      if raw.backupSuffix == "" then "~" else raw.backupSuffix,
-      raw.updateMode,
-      raw.operands
-    )
   }
 
   method Schema() returns (s: CliTypes.CliSchema)
@@ -118,9 +75,9 @@ module MvSchema {
   method Decode(p: CliTypes.ParsedArgs) returns (raw: MvCmdRaw)
   {
     raw := MvCmdRaw(
-      ModeRun, false, OverwriteDefault, false, false, false, "", false, "", "", UpdateAll, p.positionals
+      ModeRun, false, OverwriteDefault, false, false, false, false, CliTypes.None, false, "", CliTypes.None,
+      UpdateAll, p.positionals
     );
-    var hasTarget := false;
     var i := 0;
     while i < |p.options| && raw.mode == ModeRun
     {
@@ -132,15 +89,15 @@ module MvSchema {
         case "mv.debug" => raw := raw.(debug := true);
         case "mv.force" => raw := raw.(overwriteMode := OverwriteDefault);
         case "mv.no_clobber" => raw := raw.(overwriteMode := OverwriteSkip);
+        case "mv.no_copy" => raw := raw.(noCopy := true);
         case "mv.no_target_directory" => raw := raw.(noTargetDirectory := true);
         case "mv.strip_trailing_slashes" => raw := raw.(stripTrailingSlashes := true);
-        case "mv.suffix" => raw := raw.(makeBackups := true, backupSuffix := value);
+        case "mv.suffix" => raw := raw.(makeBackups := true, backupSuffix := CliTypes.Some(value));
         case "mv.target_directory" =>
-          if hasTarget {
+          if raw.targetDirectory.Some? {
             raw := raw.(mode := ModeRejected("mv: multiple target directories specified\n"));
           }
-          hasTarget := true;
-          raw := raw.(targetDirectory := value);
+          raw := raw.(targetDirectory := CliTypes.Some(value));
         case "mv.update" =>
           raw := raw.(updateMode := UpdateOlder);
           if occ.value.Some? {

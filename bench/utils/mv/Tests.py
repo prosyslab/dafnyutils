@@ -3,6 +3,9 @@
 import fcntl
 import os
 import re
+import shutil
+import stat
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -16,6 +19,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -1146,6 +1150,334 @@ def test_symlink_parent_component_reports_same_file_without_mutation() -> None:
         assert (bench_cwd / "q" / "f").read_bytes() == b"payload\n"
         assert (bench_cwd / "q" / "sub").is_dir()
         assert os.readlink(bench_cwd / "p" / "link") == "../q/sub"
+
+
+def snapshot(root: Path) -> list[tuple[str, int, int, bytes, int]]:
+    """Every entry below `root`: name, mode, link count, content or link target, and hard link group."""
+    groups: dict[int, int] = {}
+    entries = []
+    for directory, directories, files in os.walk(root):
+        for name in sorted(directories) + sorted(files):
+            path = Path(directory) / name
+            status = os.lstat(path)
+            content = b""
+            if stat.S_ISLNK(status.st_mode):
+                content = os.fsencode(os.readlink(path))
+            elif stat.S_ISREG(status.st_mode):
+                content = path.read_bytes()
+            entries.append((str(path.relative_to(root)), status, content))
+    result = []
+    for name, status, content in sorted(entries, key=lambda entry: entry[0]):
+        group = 0
+        if not stat.S_ISDIR(status.st_mode) and status.st_nlink > 1:
+            group = groups.setdefault(status.st_ino, len(groups) + 1)
+        result.append((name, status.st_mode, status.st_nlink, content, group))
+    return result
+
+
+def make_tree(root: Path, layout: list[str]) -> None:
+    """Create entries in order: "d/" a directory, "f" a file holding its name, "f=text" a file with that
+    text, "a>b" a hard link b of a, "l->t" a symbolic link, "@2000 f" a modification time."""
+    for item in layout:
+        if item.startswith("@"):
+            seconds, name = item[1:].split(" ", 1)
+            os.utime(root / name, (int(seconds), int(seconds)), follow_symlinks=False)
+        elif "->" in item:
+            name, target = item.split("->", 1)
+            os.symlink(target, root / name)
+        elif ">" in item:
+            source, name = item.split(">", 1)
+            os.link(root / source, root / name)
+        elif item.endswith("/"):
+            (root / item).mkdir()
+        else:
+            name, _, text = item.partition("=")
+            _ = (root / name).write_text(text or name)
+
+
+def assert_tree_parity(
+    layout: list[str], args: list[str], extra_env: dict[str, str] | None = None
+) -> None:
+    """GNU and the build give the same streams, exit status and resulting tree."""
+    env = dict(parity_env(), **(extra_env or {}))
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for cwd in (Path(ref_tmp), Path(bench_tmp)):
+            make_tree(cwd, layout)
+        ref = run_coreutils_utility(COREUTILS_MV, "mv", args, Path(ref_tmp), env=env)
+        bench = run_bench_utility(BENCH_MV_DLL, args, Path(bench_tmp), env=env)
+        assert_same_result(ref, bench, ignore_stderr_when_exit_nonzero=False)
+        assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
+
+
+# A second source must not overwrite the file that the first one just became.
+@pytest.mark.parametrize(
+    "options",
+    [[], ["-b"], ["--backup=numbered"], ["-n"], ["-u"], ["-f"], ["--strip-trailing-slashes"]],
+)
+def test_same_name_sources_match_coreutils(options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/childproof.sh
+    layout = ["x/", "y/", "d/", "x/f=first", "y/f=second", "@100 x/f", "@200 y/f"]
+    assert_tree_parity(layout, [*options, "-v", "x/f", "y/f", "d"])
+
+
+# -S alone asks for backups; -S '' and a suffix with a directory mean "~".
+@pytest.mark.parametrize("options", [["-S", ".bak"], ["-S", ""], ["-S", "x/y"], ["-b", "-S", "x/"]])
+def test_suffix_values_match_coreutils(options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/backup-is-src.sh
+    assert_tree_parity(["a", "b"], [*options, "-v", "a", "b"])
+
+
+# A numbered backup is one more than the highest existing one.
+@pytest.mark.parametrize("options", [["--backup=numbered"], ["-b"], ["--backup=existing"]])
+def test_numbered_backup_index_matches_coreutils(options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/backup-dir.sh
+    layout = ["a", "b", "b.~3~", "b.~09~", "b.~2x~", "b.~"]
+    assert_tree_parity(layout, [*options, "-v", "a", "b"])
+
+
+@pytest.mark.parametrize(
+    ("env", "args"),
+    [
+        ({"VERSION_CONTROL": "numbered"}, ["-b", "-v", "a", "b"]),
+        ({"VERSION_CONTROL": "nu"}, ["--backup=", "-v", "a", "b"]),
+        ({"VERSION_CONTROL": "bad"}, ["-b", "a", "b"]),
+        ({"VERSION_CONTROL": "bad"}, ["--backup=simple", "-v", "a", "b"]),
+        ({"VERSION_CONTROL": "none"}, ["-b", "-v", "a", "b"]),
+        ({"VERSION_CONTROL": ""}, ["-b", "-v", "a", "b"]),
+        ({"SIMPLE_BACKUP_SUFFIX": ".env"}, ["-b", "-v", "a", "b"]),
+        ({"SIMPLE_BACKUP_SUFFIX": "e/nv"}, ["-b", "-v", "a", "b"]),
+        ({"SIMPLE_BACKUP_SUFFIX": ".env"}, ["-S", "", "-v", "a", "b"]),
+        ({"SIMPLE_BACKUP_SUFFIX": ".env"}, ["-v", "a", "b"]),
+    ],
+)
+def test_backup_environment_matches_coreutils(env: dict[str, str], args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/backup-dir.sh
+    assert_tree_parity(["a", "b"], args, env)
+
+
+# Conflicting options; with two operands GNU has already renamed to a free name.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-b", "-n", "a", "b"],
+        ["-b", "--update=none-fail", "a", "b"],
+        ["-b", "-n", "-v", "a", "new"],
+        ["--backup=bad", "-v", "a", "new"],
+        ["--backup=bad", "-T", "a", "new"],
+        ["--backup=bad", "a", "d"],
+        ["--backup=off", "-n", "a", "b"],
+        ["-n", "-f", "-v", "a", "b"],
+        ["-f", "-n", "-v", "a", "b"],
+        ["-n", "--update=all", "-v", "a", "b"],
+        ["-t", "", "a"],
+        ["-t", "missing", "-b", "-n", "a"],
+        ["-t", "d", "-T", "a"],
+        ["-T", "a", "b", "d"],
+        ["a", "b", "nodir"],
+    ],
+)
+def test_option_conflicts_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/diag.sh
+    assert_tree_parity(["a", "b", "d/"], args)
+
+
+# Slashes and lookup errors of the destination.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a", "b/x"],
+        ["a", "b/"],
+        ["a/", "b"],
+        ["-T", "a", "new/"],
+        ["-t", "d", "a/"],
+        ["--strip-trailing-slashes", "-v", "a/", "b/"],
+        ["--strip-trailing-slashes", "-T", "-v", "e/", "new/"],
+        ["-v", "e/", "new/"],
+        ["-T", "-b", "-v", "a", "d/"],
+        ["-T", "-b", "-v", "e", "d/"],
+        ["a", "new/x"],
+        ["missing", "b/x"],
+        ["-v", "a", "link/"],
+        ["-T", "-v", "e", "link"],
+    ],
+)
+def test_destination_paths_match_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/trailing-slash.sh
+    assert_tree_parity(["a", "b", "d/", "d/g", "e/", "link->d"], args)
+
+
+# Hard links among the sources stay hard links, and -u treats them as GNU does.
+@pytest.mark.parametrize(
+    "layout",
+    [
+        ["a", "a>b", "d/", "d/a=old", "d/b=old"],
+        ["a", "a>b", "d/"],
+        ["a", "a>b", "d/", "d/a=newer", "@2000000000 d/a"],
+        ["a", "a>b", "d/", "d/a=newer", "@2000000000 d/a", "d/b=older", "@100 d/b"],
+        ["a", "a>b", "d/", "d/a=newer", "@2000000000 d/a", "d/b=newer", "@2000000000 d/b"],
+        ["a", "a>b", "d/", "d/b=older", "@100 d/b"],
+    ],
+)
+@pytest.mark.parametrize("options", [[], ["-u"], ["-b"], ["-u", "--debug"]])
+def test_hard_linked_sources_match_coreutils(layout: list[str], options: list[str]) -> None:
+    # upstream: coreutils/tests/mv/hard-link-1.sh
+    assert_tree_parity(layout, [*options, "-v", "a", "b", "d"])
+
+
+@pytest.mark.parametrize(
+    "args", [["-u", "-v", "a", "a", "d"], ["-u", "-v", "a", "./a", "d"], ["-v", "a", "a", "d"]]
+)
+def test_repeated_source_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/dup-source.sh
+    assert_tree_parity(["a", "d/", "d/a=newer", "@2000000000 d/a"], args)
+
+
+# A directory moved under itself, and the same directory named again.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-v", "e", "e"],
+        ["-v", "e", "./e", "e"],
+        ["e", "e/.", "e"],
+        ["-v", "d", "d", "t"],
+        ["-v", "d", "d", "u"],
+    ],
+)
+def test_directory_named_twice_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/into-self.sh
+    assert_tree_parity(["e/", "d/", "t/", "t/d/", "t/d/k/", "u/", "u/d/"], args)
+
+
+# A simple backup that would overwrite the source is refused.
+@pytest.mark.parametrize(
+    ("layout", "args"),
+    [
+        (["a~", "a"], ["-b", "-v", "a~", "a"]),
+        (["a", "a>a~"], ["-b", "-v", "a~", "a"]),
+        (["d/", "d/a", "a~", "a~>d/a~"], ["-b", "-v", "a~", "d/a"]),
+        (["a.~1~", "a"], ["--backup=numbered", "-v", "a.~1~", "a"]),
+        (["a.~1~", "a"], ["-b", "-v", "a.~1~", "a"]),
+    ],
+)
+def test_backup_of_source_matches_coreutils(layout: list[str], args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/backup-is-src.sh
+    assert_tree_parity(layout, args)
+
+
+# A directory that cannot be listed or changed.
+@pytest.mark.parametrize("options", [["-b"], ["--backup=numbered"], ["--backup=simple"], []])
+@pytest.mark.parametrize("mode", [0o300, 0o500])
+def test_protected_destination_directory_matches_coreutils(options: list[str], mode: int) -> None:
+    # upstream: coreutils/tests/mv/perm-1.sh
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for cwd in (Path(ref_tmp), Path(bench_tmp)):
+            make_tree(cwd, ["a", "d/", "d/b"])
+            os.chmod(cwd / "d", mode)
+        args = [*options, "-v", "a", "d/b"]
+        try:
+            ref = run_system_mv(args, Path(ref_tmp))
+            bench = run_bench_mv(args, Path(bench_tmp))
+        finally:
+            for cwd in (Path(ref_tmp), Path(bench_tmp)):
+                os.chmod(cwd / "d", 0o700)
+        assert_same_result(ref, bench, ignore_stderr_when_exit_nonzero=False)
+        assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
+
+
+def test_long_backup_name_is_unsupported(tmp_path: Path) -> None:
+    # A bench-only check: GNU shortens this backup name.
+    name = "y" * 254
+    (tmp_path / "a").write_text("A")
+    (tmp_path / name).write_text("B")
+    stdout, stderr, code = run_bench_mv(["-b", "a", name], cwd=tmp_path)
+    assert (stdout, code) == (b"", 1)
+    assert (
+        stderr.decode()
+        == f"mv: shortening the backup name of '{name}' is not supported by this benchmark\n"
+    )
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a", name]
+
+
+@pytest.mark.parametrize("length", [253, 250])
+def test_long_backup_name_matches_coreutils(length: int) -> None:
+    name = "y" * length
+    assert_tree_parity(
+        ["a=A", f"{name}=B"], ["--backup=numbered" if length == 250 else "-b", "a", name], {}
+    )
+
+
+def run_across_devices(command: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run `command` with every rename failing as between two file systems."""
+    strace = shutil.which("strace")
+    if strace is None:
+        pytest.skip("strace is needed to inject EXDEV")
+    completed = subprocess.run(
+        [
+            strace,
+            "-f",
+            "-qq",
+            "-o",
+            os.devnull,
+            "-e",
+            "trace=rename,renameat,renameat2",
+            "-e",
+            "inject=rename,renameat,renameat2:error=EXDEV",
+            *command,
+        ],
+        cwd=cwd,
+        env=parity_env(),
+        capture_output=True,
+        timeout=120,
+    )
+    if b"PTRACE" in completed.stderr:
+        pytest.skip("tracing is not permitted")
+    return completed
+
+
+# Copying to another file system is not supported: nothing may be changed, not even backed up.
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["a", "new"], b"mv: moving 'a' to 'new'"),
+        (["a", "b"], b"mv: moving 'a' to 'b'"),
+        (["-b", "a", "b"], b"mv: moving 'a' to 'b'"),
+        (["--backup=numbered", "a", "b"], b"mv: moving 'a' to 'b'"),
+        (["-T", "-b", "e", "d"], b"mv: moving 'e' to 'd'"),
+        (["-b", "a", "c", "d"], b"mv: moving 'a' to 'd/a'"),
+    ],
+)
+def test_move_between_file_systems_is_unsupported(args: list[str], message: bytes) -> None:
+    # upstream: none - the benchmark does not copy between file systems
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        make_tree(cwd, ["a", "b", "c", "d/", "d/a", "e/"])
+        before = snapshot(cwd)
+        completed = run_across_devices(["dotnet", str(BENCH_MV_DLL), *args], cwd)
+        assert (
+            completed.stderr
+            == message + b" between file systems is not supported by this benchmark\n"
+        )
+        assert (completed.returncode, completed.stdout) == (1, b"")
+        assert snapshot(cwd) == before
+
+
+@pytest.mark.parametrize("args", [["--no-copy", "a", "new"], ["--no-copy", "-b", "a", "b"]])
+def test_no_copy_between_file_systems_matches_coreutils(args: list[str]) -> None:
+    # upstream: coreutils/tests/mv/no-copy.sh
+    with tempfile.TemporaryDirectory() as ref_tmp, tempfile.TemporaryDirectory() as bench_tmp:
+        for cwd in (Path(ref_tmp), Path(bench_tmp)):
+            make_tree(cwd, ["a", "b"])
+        ref_dir = Path(ref_tmp)
+        # The reference binary is started under the name "mv".
+        with tempfile.TemporaryDirectory() as bin_tmp:
+            program = Path(bin_tmp) / "mv"
+            os.symlink(COREUTILS_MV.resolve(), program)
+            ref = run_across_devices([str(program), *args], ref_dir)
+        bench = run_across_devices(["dotnet", str(BENCH_MV_DLL), *args], Path(bench_tmp))
+        assert bench.returncode == ref.returncode
+        assert bench.stdout == ref.stdout
+        assert bench.stderr.split(b": ", 1)[1] == ref.stderr.split(b": ", 1)[1]
+        assert snapshot(Path(ref_tmp)) == snapshot(Path(bench_tmp))
 
 
 def test_deferred_mv_regressions_placeholder() -> None:

@@ -27,7 +27,7 @@ obligation:
   symbol: Mv.MvBenchmarkItem.RunCore
   signature: |-
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)
-          modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
+          modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
           ensures MS.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:

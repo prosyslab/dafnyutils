@@ -171,8 +171,35 @@ to the system default type for destination files and each created directory.
 
 ## Benchmark scope
 
+Implemented: `-b`/`--backup[=CONTROL]`, `--debug`, `-f`/`--force`, `-n`/`--no-clobber`, `--no-copy`,
+`-S`/`--suffix`, `--strip-trailing-slashes`, `-t`/`--target-directory`, `-T`/`--no-target-directory`,
+`-u`/`--update[=UPDATE]`, `-v`/`--verbose`, `--help`, `--version`, `POSIXLY_CORRECT`, `VERSION_CONTROL` and
+`SIMPLE_BACKUP_SUFFIX`. Hard links among the sources stay hard links.
+
 Not implemented. These options are reported as not supported:
 
 - `-i`/`--interactive`: the answer is read line by line, which the model cannot do.
 - `--exchange`: the model has no atomic exchange of two names.
 - `-Z`/`--context`: the model has no SELinux security contexts.
+
+Other differences from GNU:
+
+- Moves between file systems. GNU copies; `mv` reports `moving 'S' to 'D' between file systems is not supported
+  by this benchmark`, changes nothing for that source, not even a backup, and stops. With `--no-copy` it reports
+  the failed rename as GNU does.
+- A terminal on standard input. `mv` behaves as if standard input were not a terminal; the model has no
+  `isatty`. On a terminal, GNU asks before it replaces a destination that is not writable.
+- A directory with a name that is not valid UTF-8. The model has no string for it, so a numbered or `existing`
+  backup in such a directory can fail with `cannot backup 'D': Invalid or incomplete multibyte or wide
+  character`; nothing is moved then.
+- New numbered or existing backup names longer than 254 bytes: GNU shortens them to what the file system
+  allows. `mv` reports `shortening the backup name of 'D' is not supported by this benchmark` and does not move
+  that source.
+- A numbered backup in a directory that cannot be listed, where `NAME.~1~` exists: GNU keeps trying forever,
+  `mv` reports `cannot backup 'D': File exists`.
+- Standard output closed (`>&-`) with a target directory: GNU opens the directory on descriptor 1 and flushes into
+  it before a diagnostic, so `mv: write error` can lack its reason; `mv` adds `: Bad file descriptor`.
+- `mv` uses whole path strings, while GNU keeps the target directory open. A source that renames a symbolic link
+  on the path of the target directory makes the later moves fail, without loss.
+- Where `renameat2` with `RENAME_NOREPLACE` decides in one step, `mv` first looks at both names with `lstat`.
+  Under concurrent changes it can replace a file that appeared in between.

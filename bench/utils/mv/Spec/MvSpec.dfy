@@ -1,73 +1,25 @@
-include "../../../core/CliText.dfy"
-include "../../../core/StringEscaping.dfy"
-include "MvPathSpec.dfy"
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/Utf8.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
 include "MvSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/PathNames.dfy"
+include "../../../core/StringEscaping.dfy"
+
 module MvSpec {
-  import Errno = Errnos
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import Errno = Errnos
   import CliText
-  import IOContract
-  import BenchWorld
-  import Basename = MvPathSpec
-  import Quote = StringEscaping
-  import Dirname = MvPathSpec
-  import Schema = MvSchema
+  import CliTypes
   import Utf8 = Utf8Semantics
+  import Quote = StringEscaping
+  import Decimal
+  import PathNames
+  import opened BenchWorld
+  import opened Emission
+  import opened MvSchema
 
-  /** Returns the diagnostic text for a supported filesystem errno. */
-  function ErrnoTextSpec(err: int): string
-  {
-    if err == Errno.ENOENT then
-      "No such file or directory"
-    else if err == Errno.EACCES then
-      "Permission denied"
-    else if err == Errno.EBUSY then
-      "Device or resource busy"
-    else if err == Errno.EEXIST then
-      "File exists"
-    else if err == Errno.ENOTDIR then
-      "Not a directory"
-    else if err == Errno.EISDIR then
-      "Is a directory"
-    else if err == Errno.EINVAL then
-      "Invalid argument"
-    else if err == Errno.ENOTEMPTY then
-      "Directory not empty"
-    else if err == Errno.ELOOP then
-      "Too many levels of symbolic links"
-    else if err == Errno.EPERM then
-      "Operation not permitted"
-    else if err == Errno.EIO then
-      "Input/output error"
-    else if err == Errno.ENOMEM then
-      "Cannot allocate memory"
-    else if err == Errno.ENAMETOOLONG then
-      "File name too long"
-    else if err == Errno.EOVERFLOW then
-      "Value too large for defined data type"
-    else if err == Errno.EXDEV then
-      "Invalid cross-device link"
-    else if err == Errno.EMLINK then
-      "Too many links"
-    else if err == Errno.ENOSPC then
-      "No space left on device"
-    else if err == Errno.EROFS then
-      "Read-only file system"
-    else if err == Errno.EDQUOT then
-      "Disk quota exceeded"
-    else
-      "unknown error"
-  }
-
-  /** Returns the help text for the supported mv options. */
-  function HelpTextSpec(): BenchWorld.Bytes
-  {
+  const HelpText: string :=
     "Usage: mv [OPTION]... [-T] SOURCE DEST\n"
     + "  or:  mv [OPTION]... SOURCE... DIRECTORY\n"
     + "  or:  mv [OPTION]... -t DIRECTORY SOURCE...\n"
@@ -138,11 +90,8 @@ module MvSpec {
     + "Report any translation bugs to <https://translationproject.org/team/>\n"
     + "Full documentation <https://www.gnu.org/software/coreutils/mv>\n"
     + "or available locally via: info '(coreutils) mv invocation'\n"
-  }
 
-  /** Returns the mv version and copyright text. */
-  function VersionTextSpec(): BenchWorld.Bytes
-  {
+  const VersionText: string :=
     "mv (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
     + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
@@ -150,992 +99,831 @@ module MvSpec {
     + "There is NO WARRANTY, to the extent permitted by law.\n"
     + "\n"
     + "Written by Mike Parker, David MacKenzie, and Jim Meyering.\n"
+
+  const OnWriteError := OutputFailure("mv: write error", 1, AtExit)
+
+  // Linux's errno for a busy text file.
+  const ETXTBSY: int := 26
+
+  // How many temporary names HardLinked tries.
+  const Attempts: nat := 100
+
+  function Quoted(path: string): Bytes
+  {
+    Quote.SpecQuoteAfBytes(Utf8.Encode(path))
   }
 
-  /** Encodes and quotes text for use in mv diagnostics. */
-  function Q(text: string): BenchWorld.Bytes
+  // "mv: ...: " and the C locale text of `err`.
+  ghost function Cannot(what: Bytes, err: int): Bytes
   {
-    Quote.SpecQuoteAfBytes(Utf8.Encode(text))
-  }
-  /** Returns the diagnostic for a command without file operands. */
-  function MissingFileOperandMessageSpec(): BenchWorld.Bytes
-  {
-    "mv: missing file operand\n" + CliText.TryHelpText("mv")
+    "mv: " + what + ": " + Utf8.Encode(C.CLocaleErrnoTextResult(err)) + "\n"
   }
 
-  /** Formats the diagnostic for a source without a destination operand. */
-  function MissingDestinationMessageSpec(source: string): BenchWorld.Bytes
+  function UsageText(message: Bytes): Bytes
   {
-    "mv: missing destination file operand after " + Q(source) + "\n"
-    + CliText.TryHelpText("mv")
+    "mv: " + message + "\n" + CliText.TryHelpText("mv")
   }
 
-  /** Formats the diagnostic for an unexpected extra operand. */
-  function ExtraOperandMessageSpec(operand: string): BenchWorld.Bytes
+  function MissingOperandText(operands: seq<string>): Bytes
   {
-    "mv: extra operand " + Q(operand) + "\n" + CliText.TryHelpText("mv")
+    if operands == [] then UsageText("missing file operand")
+    else UsageText("missing destination file operand after " + Quoted(operands[0]))
   }
 
-  /** Returns the diagnostic for combining target-directory and no-target-directory options. */
-  function TargetDirectoryConflictMessageSpec(): BenchWorld.Bytes
+  // -n is --update=none and overrides --update.
+  function Update(raw: MvCmdRaw): UpdateMode
   {
-    "mv: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"
+    if raw.overwriteMode == OverwriteSkip then UpdateNone else raw.updateMode
   }
 
-  /** Formats a target validation error, distinguishing an explicit target directory. */
-  function TargetFailureMessageSpec(path: string, explicitTargetDirectory: bool, err: int): BenchWorld.Bytes
+  // The value of --backup, or else VERSION_CONTROL.
+  function ControlText(env: map<string, string>, raw: MvCmdRaw): string
   {
-    if explicitTargetDirectory then
-      "mv: target directory " + Q(path) +
-      ": " + ErrnoTextSpec(err) + "\n"
-    else
-      "mv: target " + Q(path) +
-      ": " + ErrnoTextSpec(err) + "\n"
+    if raw.backupControl != "" then raw.backupControl
+    else if "VERSION_CONTROL" in env then env["VERSION_CONTROL"]
+    else ""
   }
 
-  /** Formats the diagnostic for a failed source metadata lookup. */
-  function SourceStatFailureMessageSpec(source: string, err: int): BenchWorld.Bytes
+  // An empty value means "existing"; abbreviations of a word count.
+  function Control(env: map<string, string>, raw: MvCmdRaw): CliText.WordMatch<BackupMode>
   {
-    "mv: cannot stat " + Q(source) +
-    ": " + ErrnoTextSpec(err) + "\n"
+    if ControlText(env, raw) == "" then CliText.WordMatched(BackupExisting)
+    else CliText.MatchWord(ControlText(env, raw), BackupWords())
   }
 
-  /** Formats the diagnostic for a failed parent-directory metadata lookup. */
-  function ParentStatFailureMessageSpec(path: string, err: int): BenchWorld.Bytes
+  // Why GNU refuses the backup options, which it checks after the operands; empty if it does not.
+  function BackupRefusal(env: map<string, string>, raw: MvCmdRaw): Bytes
   {
-    "mv: " + Utf8.Encode(path) + ": " + ErrnoTextSpec(err) + "\n"
+    if !raw.makeBackups then []
+    else if Update(raw) == UpdateNone || Update(raw) == UpdateNoneFail then
+      UsageText("cannot combine --backup with --exchange, -n, or --update=none-fail")
+    else if !Control(env, raw).WordMatched? then
+      CliText.InvalidWordText("mv", if raw.backupControl != "" then "backup type" else "$VERSION_CONTROL",
+                              ControlText(env, raw), BackupWords())
+    else []
   }
 
-  /** Formats a rename error, including destination directory conflicts. */
-  function RenameFailureMessageSpec(source: string, target: string, err: int): BenchWorld.Bytes
+  // What the options and the environment decide for every source.
+  datatype Settings = Settings(
+    verbose: bool, debug: bool, update: UpdateMode, noCopy: bool, backup: BackupMode, suffix: string)
+
+  // The suffix is the value of -S, or else SIMPLE_BACKUP_SUFFIX, if that is a name without a directory,
+  // which may end in slashes. Otherwise it is "~".
+  ghost predicate BackupSuffix(env: map<string, string>, raw: MvCmdRaw, suffix: string)
   {
-    if err == Errno.EISDIR then
-      "mv: cannot overwrite directory " + Q(target) +
-      " with non-directory " + Q(source) + "\n"
-    else if err == Errno.ENOTEMPTY then
-      "mv: cannot overwrite " + Q(target) +
-      ": " + ErrnoTextSpec(err) + "\n"
-    else
-      "mv: cannot move " + Q(source) +
-      " to " + Q(target) +
-      ": " + ErrnoTextSpec(err) + "\n"
+    var given := if raw.backupSuffix.Some? then raw.backupSuffix.value
+                 else if "SIMPLE_BACKUP_SUFFIX" in env then env["SIMPLE_BACKUP_SUFFIX"]
+                 else "";
+    if exists name: string, trailing: string :: PathNames.LastComponentSplit(given, "", name, trailing)
+    then suffix == given
+    else suffix == "~"
   }
 
-  /** Formats a source rename error, including directory and self-subdirectory conflicts. */
-  function SourceRenameFailureMessageSpec(
-    source: string,
-    target: string,
-    err: int,
-    directorySourceWithExistingTarget: bool
-  ): BenchWorld.Bytes
+  ghost predicate Configured(env: map<string, string>, raw: MvCmdRaw, settings: Settings)
   {
-    if directorySourceWithExistingTarget && err == Errno.ENOTDIR then
-      "mv: cannot overwrite non-directory " + Q(target) +
-      " with directory " + Q(source) + "\n"
-    else if err == Errno.EINVAL then
-      "mv: cannot move " + Q(source) +
-      " to a subdirectory of itself, " + Q(target) + "\n"
-    else
-      RenameFailureMessageSpec(source, target, err)
+    settings.verbose == (raw.verbose || raw.debug) && settings.debug == raw.debug &&
+    settings.update == Update(raw) && settings.noCopy == raw.noCopy &&
+    settings.backup == (if raw.makeBackups && Control(env, raw).WordMatched? then Control(env, raw).meaning
+                        else BackupOff) &&
+    BackupSuffix(env, raw, settings.suffix)
   }
 
-  /** Selects the diagnostic errno for a source rename, handling an empty target path. */
-  function SourceRenameDiagnosticErrSpec(
-    target: string,
-    sourceIsDir: bool,
-    renameErr: int
-  ): int
+  // --strip-trailing-slashes takes the slashes from the end of an operand; of a path of slashes one stays.
+  ghost predicate Operand(raw: MvCmdRaw, operand: string, used: string)
   {
-    if target == "" then
-      if sourceIsDir then Errno.EBUSY else Errno.EISDIR
-    else
-      renameErr
+    if !raw.stripTrailingSlashes || operand == "" then used == operand
+    else if PathNames.SlashesOnly(operand) then used == "/"
+    else PathNames.WithoutTrailingSlashes(operand, used)
   }
 
-  /** Formats the diagnostic for source and target naming the same file. */
-  function SameFileMessageSpec(source: string, target: string): BenchWorld.Bytes
+  // `path` as the part before its last component, that component and then slashes. A path of slashes is all
+  // before an empty name.
+  ghost predicate SplitName(path: string, before: string, name: string)
   {
-    "mv: " + Q(source) +
-    " and " + Q(target) +
-    " are the same file\n"
+    if PathNames.SlashesOnly(path) then before == path && name == ""
+    else exists trailing: string :: PathNames.LastComponentSplit(path, before, name, trailing)
   }
 
-  /** Formats the diagnostic for a backup that could overwrite the source. */
-  function BackupWouldDestroySourceMessageSpec(
-    source: string,
-    target: string
-  ): BenchWorld.Bytes
+  // The last component of `path` without slashes; "" for a path of slashes.
+  ghost predicate BaseName(path: string, base: string)
   {
-    "mv: backing up " +
-    Q(target) +
-    " might destroy source;  " +
-    Q(source) +
-    " not moved\n"
+    exists before: string :: SplitName(path, before, base)
   }
 
-  /** Formats the diagnostic for refusing to replace an existing target. */
-  function NotReplacingMessageSpec(target: string): BenchWorld.Bytes
+  // gnulib last_component: the last component and the slashes after it; "" for a path of slashes.
+  ghost predicate LastPart(path: string, last: string)
   {
-    "mv: not replacing " + Q(target) + "\n"
+    exists before: string, name: string :: SplitName(path, before, name) && before + last == path
   }
 
-  /** Returns the skipped-target message when debug output is enabled. */
-  function SkipStdoutSpec(target: string, debug: bool): BenchWorld.Bytes
+  // What GNU puts before a name in `directory`.
+  ghost predicate DirectoryPrefix(directory: string, prefix: string)
   {
-    if debug then
-      "skipped " + Q(target) + "\n"
-    else
-      []
+    if PathNames.SlashesOnly(directory) then prefix == directory
+    else exists trimmed: string :: PathNames.WithoutTrailingSlashes(directory, trimmed) && prefix == trimmed + "/"
   }
 
-  /** Returns the path text with all trailing slashes removed. */
-  function TrimTrailingSlashesSpec(text: string): string
-    decreases |text|
+  // `trimmed` is `path` without the slashes at its end; a path of slashes stays as it is.
+  ghost predicate Trimmed(path: string, trimmed: string)
   {
-    if |text| == 0 then
-      ""
-    else if text[|text| - 1] == '/' then
-      TrimTrailingSlashesSpec(text[..|text| - 1])
-    else
-      text
+    if PathNames.SlashesOnly(path) then trimmed == path else PathNames.WithoutTrailingSlashes(path, trimmed)
   }
 
-  /** Optionally strips trailing source slashes while preserving a root path as a slash. */
-  function NormalizeSourceSpec(source: string, stripTrailingSlashes: bool): string
+  // What holds during the whole run.
+  datatype Context = Context(
+    ghost now: int,
+    ghost trusted: TrustedFilesystemRequest -> TrustedFilesystemResult,
+    ghost statuses: StatusTimeObservations,
+    ghost failures: NativeFailureRequest -> int,
+    ghost handles: map<int, DirHandleState>,
+    ghost env: map<string, string>)
+
+  // lstat of `path`, or stat if `follow`.
+  ghost predicate Looked(
+    context: Context, fs: FileSystem, path: string, follow: bool, status: IOResult<FileTimeStatus>)
   {
-    if !stripTrailingSlashes || source == "" then
-      source
-    else
-      var trimmed := TrimTrailingSlashesSpec(source);
-      if trimmed == "" then "/" else trimmed
+    C.FileTimesResultFields(context.statuses, context.failures, fs, path, follow, status)
   }
 
-  /** Returns the destination path for a source moved into a directory. */
-  function TargetInDirectorySpec(directory: string, source: string): string
+  function Key(status: FileTimeStatus): HostInodeKey
   {
-    var leaf := BenchWorld.LeafName(source);
-    BenchWorld.AppendPath(directory, if leaf == "" then source else leaf)
+    HostInodeKey(status.device, status.inode)
   }
 
-  /** Requires both paths to identify the same inode without following final symlinks. */
-  ghost predicate SameInode(
-    fs: BenchWorld.FileSystem,
-    left: BenchWorld.Path,
-    right: BenchWorld.Path
-  )
+  // GNU opens a directory operand, following links: the errno, or ENOTDIR for another kind of file.
+  ghost predicate Opened(context: Context, fs: FileSystem, path: string, err: int)
   {
-    var leftStat := IOContract.ResolvePathForMetadataFields(fs, left, false);
-    var rightStat := IOContract.ResolvePathForMetadataFields(fs, right, false);
-    leftStat.Ok? && rightStat.Ok? &&
-    BenchWorld.InodeSameObject(fs, leftStat.Extract(), rightStat.Extract())
-  }
-  /** Requires equal leaf names in parent directories identifying the same inode. */
-  ghost predicate SameDirectoryEntry(
-    fs: BenchWorld.FileSystem,
-    left: BenchWorld.Path,
-    right: BenchWorld.Path
-  )
-  {
-    var leftName := EntryNameSpec(left);
-    var rightName := EntryNameSpec(right);
-    leftName.leaf == rightName.leaf &&
-    SameInode(fs, leftName.parent, rightName.parent)
-  }
-  /** Requires the source symlink's referent and target to name the same directory entry. */
-  ghost predicate SourceSymlinkReferentHasTargetName(
-    fs: BenchWorld.FileSystem,
-    preCwd: BenchWorld.Path,
-    source: BenchWorld.Path,
-    target: BenchWorld.Path
-  )
-  {
-    var sourceStat := IOContract.ResolvePathForMetadataFields(fs, source, false);
-    sourceStat.Ok? &&
-    var resolvedSource := sourceStat.Extract();
-    BenchWorld.FsContainsPath(fs, resolvedSource) &&
-    BenchWorld.FsNodeAt(fs, resolvedSource).Symlink? &&
-    exists resolvedReferent: BenchWorld.Path ::
-      IOContract.ResolvePathIdentityContractFields(
-        fs, preCwd, source, true, resolvedReferent, 0
-      ) &&
-      SameDirectoryEntry(fs, resolvedReferent, target)
-  }
-  /** Identifies same-file moves rejected under the selected backup policy. */
-  ghost predicate SameFileMustBeRejected(
-    cmd: Schema.MvCmd,
-    fs: BenchWorld.FileSystem,
-    preCwd: BenchWorld.Path,
-    source: BenchWorld.Path,
-    target: BenchWorld.Path
-  )
-  {
-    SameDirectoryEntry(fs, source, target) ||
-    (cmd.backupMode == Schema.BackupOff &&
-     (SameInode(fs, source, target) ||
-      SourceSymlinkReferentHasTargetName(
-        fs, preCwd, source, target
-      )))
-  }
-  /** Checks whether the source modification timestamp is strictly newer than the target's. */
-  function SourceNewerSpec(srcSec: int, srcNsec: int, dstSec: int, dstNsec: int): bool
-  {
-    srcSec > dstSec || (srcSec == dstSec && srcNsec > dstNsec)
+    exists status: IOResult<FileTimeStatus> ::
+      Looked(context, fs, path, true, status) &&
+      err == if status.Err? then C.ResultErrno(status) else if status.v.isDir then 0 else Errno.ENOTDIR
   }
 
-  /** Returns ENOTDIR for a successful lookup of a non-directory, or the lookup errno. */
-  function TargetDirectoryErrSpec(statOk: bool, isDir: bool, statErr: int): int
+  ghost predicate Renamed(
+    context: Context, before: FileSystem, source: string, target: string, after: FileSystem, err: int)
   {
-    if statOk && !isDir then Errno.ENOTDIR else statErr
+    exists ok: bool ::
+      C.RenamePathSpec(before, context.now, context.failures, after, source, target, ok, err)
   }
 
-  /** Formats enabled verbose or debug output for a successful move and optional backup. */
-  function StepSuccessStdoutSpec(source: string, target: string, backupPath: string, verbose: bool, debug: bool): BenchWorld.Bytes
+  // renameat2 with RENAME_NOREPLACE, which refuses an existing `target`. `file` is the identity of the source.
+  ghost predicate RenamedNew(
+    context: Context, before: FileSystem, source: string, target: string, after: FileSystem, err: int,
+    file: HostInodeKey)
   {
-    if !verbose && !debug then
-      []
-    else
-      "renamed " + Q(source) + " -> " + Q(target) +
-      (if backupPath == "" then "\n" else " (backup: " + Q(backupPath) + ")\n")
-  }
-
-  datatype MoveOutcome = MoveOutcome(
-    stdoutFragment: BenchWorld.Bytes,
-    stderrFragment: BenchWorld.Bytes,
-    failed: bool
-  )
-  datatype StatusCallEvidence = StatusCallEvidence(
-    fs: BenchWorld.FileSystem,
-    path: string,
-    followSymlink: bool,
-    ok: bool,
-    status: BenchWorld.FileStatus,
-    err: int
-  )
-  datatype NativeStatusInputs = NativeStatusInputs(
-    times: BenchWorld.StatusTimeObservations,
-    failures: (BenchWorld.NativeFailureRequest) -> int,
-    now: int
-  )
-  /** Relates a path existence result to the filesystem metadata contract. */
-  ghost predicate StatusExistsOutcomeFields(fs: BenchWorld.FileSystem, path: string,
-                                            followSymlink: bool, found: bool, err: int)
-  {
-    if found then IOContract.PathExistsContractFields(fs, path, followSymlink, true, err)
-    else err > 0 && err in IOContract.NativeStatusFailureErrnosFields(fs, path, followSymlink)
-  }
-  /** Requires the status calls to match consecutive trusted observations. */
-  ghost predicate StatusCallsFor(
-    observations: NativeStatusInputs,
-    first: nat,
-    calls: seq<StatusCallEvidence>
-  )
-  {
-    forall i: nat | i < |calls| ::
-      IOContract.ObservedNativeFileStatusContractFields(
-        observations.times, observations.failures, first + i, calls[i].fs, calls[i].path,
-        calls[i].followSymlink, calls[i].ok, calls[i].status, calls[i].err
-      )
-  }
-  /** Matches a status call to its filesystem, path, and symlink-following policy. */
-  ghost predicate StatusRequest(
-    call: StatusCallEvidence,
-    fs: BenchWorld.FileSystem,
-    path: string,
-    followSymlink: bool
-  )
-  {
-    call.fs == fs && call.path == path && call.followSymlink == followSymlink
-  }
-  /** Specifies the backup-name lookup sequence required by the selected backup mode. */
-  ghost predicate BackupStatusSuffix(
-    backupMode: Schema.BackupMode,
-    fs: BenchWorld.FileSystem,
-    target: string,
-    calls: seq<StatusCallEvidence>
-  )
-  {
-    if backupMode == Schema.BackupOff || backupMode == Schema.BackupSimple then
-      |calls| == 0
-    else if backupMode == Schema.BackupExisting then
-      |calls| >= 1 &&
-      StatusRequest(calls[0], fs, Basename.NumberedBackupPathSpec(target, 1), false) &&
-      (if !calls[0].ok then
-         |calls| == 1
-       else
-         |calls| >= 2 &&
-         (forall i: nat | 1 <= i < |calls| ::
-            StatusRequest(calls[i], fs, Basename.NumberedBackupPathSpec(target, i), false)) &&
-         (forall i: nat | 1 <= i + 1 < |calls| :: calls[i].ok) &&
-         !calls[|calls| - 1].ok)
-    else
-      |calls| >= 1 &&
-      (forall i: nat | i < |calls| ::
-         StatusRequest(calls[i], fs, Basename.NumberedBackupPathSpec(target, i + 1), false)) &&
-      (forall i: nat | i + 1 < |calls| :: calls[i].ok) &&
-      !calls[|calls| - 1].ok
-  }
-  /** Identifies same-file rejection from observed inode identities and resolved names. */
-  ghost predicate ObservedSameFileRejection(
-    cmd: Schema.MvCmd, calls: seq<StatusCallEvidence>, sourceLeaf: string,
-    targetLeaf: string, resolveOk: bool, resolvedSource: string
-  )
-  {
-    |calls| >= 4 &&
-    ((sourceLeaf == targetLeaf && calls[2].ok && calls[3].ok &&
-      calls[2].status.hostKey == calls[3].status.hostKey) ||
-     (cmd.backupMode == Schema.BackupOff &&
-      (calls[0].status.hostKey == calls[1].status.hostKey ||
-       (resolveOk && |calls| >= 6 && calls[3].ok && calls[5].ok &&
-        calls[3].status.hostKey == calls[5].status.hostKey &&
-        Basename.BasenameRelation(resolvedSource, targetLeaf)))))
-  }
-  /** Identifies a relevant parent lookup failure for a resolved source symlink. */
-  ghost predicate ObservedReferentParentFailure(
-    calls: seq<StatusCallEvidence>, targetLeaf: string,
-    resolveOk: bool, resolvedSource: string
-  )
-  {
-    resolveOk && |calls| >= 6 && (!calls[5].ok || !calls[3].ok) &&
-    Basename.BasenameRelation(resolvedSource, targetLeaf)
-  }
-  /** Relates source, target, parent, and symlink observations used to compare file identities. */
-  ghost predicate MoveComparisonObservations(
-    fs: BenchWorld.FileSystem,
-    cwd: BenchWorld.Path,
-    source: string,
-    target: string,
-    calls: seq<StatusCallEvidence>,
-    sourceParent: string,
-    targetParent: string,
-    sourceLeaf: string,
-    targetLeaf: string,
-    resolveOk: bool,
-    resolvedSource: string,
-    resolveErr: int,
-    afterEntries: nat,
-    inputs: NativeStatusInputs
-  )
-  {
-    |calls| >= 4 &&
-    calls[0].ok && calls[1].ok &&
-    StatusRequest(calls[0], fs, source, false) &&
-    StatusRequest(calls[1], fs, target, false) &&
-    Dirname.DirnameRelation(source, sourceParent) &&
-    Dirname.DirnameRelation(target, targetParent) &&
-    Basename.BasenameRelation(source, sourceLeaf) &&
-    Basename.BasenameRelation(target, targetLeaf) &&
-    StatusRequest(calls[2], fs, sourceParent, false) &&
-    StatusRequest(calls[3], fs, targetParent, false) &&
-    (if sourceLeaf == targetLeaf && (!calls[2].ok || !calls[3].ok) then
-       afterEntries == 4 && |calls| == 4 &&
-       !resolveOk && resolvedSource == "" && resolveErr == 0
-     else (if calls[0].status.kind == BenchWorld.SymlinkKind then
-             IOContract.ResolvePathIdentitySpec(
-               fs, cwd, inputs.failures, source, resolveOk, resolvedSource, resolveErr
-             ) &&
-             |calls| >= 5 &&
-             StatusRequest(calls[4], fs, source, true) &&
-             (if resolveOk then
-                var referentName := EntryNameSpec(resolvedSource);
-                afterEntries == 6 && |calls| >= 6 &&
-                StatusRequest(calls[5], fs, referentName.parent, false)
-              else
-                afterEntries == 5)
-           else
-             afterEntries == 4 && !resolveOk && resolvedSource == "" && resolveErr == 0))
-  }
-  /** Returns the byte fragments concatenated in order. */
-  function ConcatenateFragments(fragments: seq<BenchWorld.Bytes>): (combined: BenchWorld.Bytes)
-    ensures |fragments| == 0 ==> combined == []
-    ensures |fragments| == 1 ==> combined == fragments[0]
-    decreases |fragments|
-  {
-    if |fragments| == 0 then
-      []
-    else
-      fragments[0] + ConcatenateFragments(fragments[1..])
-  }
-  /** Relates a target to the first numbered backup path whose lookup fails. */
-  ghost predicate NumberedBackupTargetSpecFields(preFs: BenchWorld.FileSystem, target: string, backupPath: string)
-  {
-    exists index: nat, missErr: int ::
-      index >= 1 &&
-      backupPath == Basename.NumberedBackupPathSpec(target, index) &&
-      StatusExistsOutcomeFields(preFs, backupPath, false, false, missErr) &&
-      forall j: nat | 1 <= j < index ::
-        StatusExistsOutcomeFields(preFs, Basename.NumberedBackupPathSpec(target, j), false, true, 0)
-  }
-  /** Relates a target and backup policy to the selected backup path. */
-  ghost predicate BackupTargetSpecFields(preFs: BenchWorld.FileSystem, target: string, backupMode: Schema.BackupMode, suffix: string, backupPath: string)
-  {
-    if backupMode == Schema.BackupOff then
-      backupPath == ""
-    else if backupMode == Schema.BackupSimple then
-      backupPath == Basename.SimpleBackupPathSpec(target, suffix)
-    else if backupMode == Schema.BackupExisting then
-      ((exists hitErr: int ::
-          StatusExistsOutcomeFields(preFs, Basename.NumberedBackupPathSpec(target, 1), false, true, hitErr) &&
-          NumberedBackupTargetSpecFields(preFs, target, backupPath)) ||
-       (exists missErr: int ::
-          StatusExistsOutcomeFields(preFs, Basename.NumberedBackupPathSpec(target, 1), false, false, missErr) &&
-          backupPath == Basename.SimpleBackupPathSpec(target, suffix)))
-    else
-      NumberedBackupTargetSpecFields(preFs, target, backupPath)
-  }
-  /** Identifies a simple backup path that resolves to the source inode. */
-  ghost predicate BackupWouldDestroySource(
-    cmd: Schema.MvCmd,
-    fs: BenchWorld.FileSystem,
-    source: string,
-    target: string
-  )
-  {
-    var sourceName := EntryNameSpec(source);
-    var targetName := EntryNameSpec(target);
-    (cmd.backupMode == Schema.BackupSimple ||
-     cmd.backupMode == Schema.BackupExisting) &&
-    sourceName.leaf == targetName.leaf + cmd.backupSuffix &&
-    var sourceStat := IOContract.ResolvePathForMetadataFields(fs, source, false);
-    var backupStat := IOContract.ResolvePathForMetadataFields(
-                        fs, Basename.SimpleBackupPathSpec(target, cmd.backupSuffix), true
-                      );
-    sourceStat.Ok? && backupStat.Ok? &&
-    BenchWorld.InodeSameObject(fs, sourceStat.Extract(), backupStat.Extract())
-  }
-  /** Relates backup lookup observations to the selected backup path. */
-  ghost predicate BackupPathFromObservations(
-    cmd: Schema.MvCmd, fs: BenchWorld.FileSystem, target: string,
-    calls: seq<StatusCallEvidence>, path: string
-  )
-  {
-    BackupStatusSuffix(cmd.backupMode, fs, target, calls) &&
-    (if cmd.backupMode == Schema.BackupOff then path == ""
-     else if cmd.backupMode == Schema.BackupSimple then
-       path == Basename.SimpleBackupPathSpec(target, cmd.backupSuffix)
-     else if cmd.backupMode == Schema.BackupExisting && !calls[0].ok then
-       path == Basename.SimpleBackupPathSpec(target, cmd.backupSuffix)
-     else if cmd.backupMode == Schema.BackupExisting then
-       |calls| >= 2 && path == Basename.NumberedBackupPathSpec(target, |calls| - 1)
-     else |calls| >= 1 && path == Basename.NumberedBackupPathSpec(target, |calls|))
-  }
-  /** Identifies observed metadata or identity-resolution failures requiring fault-specific behavior. */
-  ghost predicate ObservedMetadataFault(
-    source: string, fs: BenchWorld.FileSystem, cwd: BenchWorld.Path,
-    calls: seq<StatusCallEvidence>, inputs: NativeStatusInputs
-  )
-  {
-    (exists i: nat :: i < |calls| && !calls[i].ok &&
-                      StatusExistsOutcomeFields(calls[i].fs, calls[i].path, calls[i].followSymlink, true, 0)) ||
-    (|calls| >= 4 && calls[0].ok && calls[1].ok &&
-     (!calls[2].ok || !calls[3].ok) &&
-     EntryNameSpec(source).leaf == EntryNameSpec(calls[1].path).leaf) ||
-    (|calls| >= 6 && calls[0].ok && calls[0].status.kind == BenchWorld.SymlinkKind &&
-     (!calls[3].ok || !calls[5].ok)) ||
-    (|calls| >= 5 && calls[0].ok && calls[0].status.kind == BenchWorld.SymlinkKind &&
-     inputs.failures(BenchWorld.ResolveIdentityRequest(fs, cwd, source)) != 0)
-  }
-  /** Relates target-directory validation to its success flag and diagnostic errno. */
-  ghost predicate TargetDirectoryCheckSpecFields(directory: string, preFs: BenchWorld.FileSystem, ok: bool, err: int)
-  {
-    exists statOk: bool, isDir: bool, statErr: int ::
-      IOContract.IsDirectoryContractFields(
-        preFs, directory, true, statOk, isDir, statErr
-      ) &&
-      ok == (statOk && isDir) &&
-      err == TargetDirectoryErrSpec(statOk, isDir, statErr)
-  }
-  datatype MoveStep = MoveStep(state: BenchWorld.FileSystem, outcome: MoveOutcome)
-  datatype MoveEdge = MoveEdge(start: BenchWorld.FileSystem, result: MoveStep)
-  datatype EntryName = EntryName(parent: string, leaf: string)
-  /** Selects the parent and final component characterized by the path relations. */
-  opaque ghost function EntryNameSpec(path: string): (name: EntryName)
-    ensures Dirname.DirnameRelation(path, name.parent)
-    ensures Basename.BasenameRelation(path, name.leaf)
-  {
-    Basename.EntryNameExists(path);
-    var parent: string, leaf: string :|
-      Dirname.DirnameRelation(path, parent) && Basename.BasenameRelation(path, leaf);
-    EntryName(parent, leaf)
-  }
-  /** Relates a rename and optional backup to its file effects and outcome, including partial failure. */
-  ghost predicate RenameAllowed(edge: MoveEdge,
-                                source: string, target: string, backupPath: string,
-                                verbose: bool, debug: bool)
-  {
-    var fs := edge.start;
-    var result := edge.result;
-    (backupPath == "" &&
-     IOContract.RenamePathContractFields(fs, source, target, true, 0, result.state) &&
-     result.outcome == MoveOutcome(StepSuccessStdoutSpec(source, target, "", verbose, debug), [], false)) ||
-    (backupPath == "" &&
-     exists err: int, sourceIsDir: bool, statErr: int ::
-       IOContract.IsDirectoryStrictContractFields(fs, source, false, true, sourceIsDir, statErr) &&
-       IOContract.RenamePathContractFields(fs, source, target, false, err, result.state) &&
-       result.outcome == MoveOutcome([], SourceRenameFailureMessageSpec(source, target,
-                                                                        SourceRenameDiagnosticErrSpec(target, sourceIsDir, err),
-                                                                        sourceIsDir && StatusExistsOutcomeFields(fs, target, false, true, 0)), true)) ||
-    (backupPath != "" &&
-     exists err: int ::
-       IOContract.RenamePathContractFields(fs, target, backupPath, false, err, result.state) &&
-       result.outcome == MoveOutcome([], RenameFailureMessageSpec(source, target, err), true)) ||
-    (backupPath != "" &&
-     exists backupFs: BenchWorld.FileSystem ::
-       IOContract.RenamePathContractFields(fs, target, backupPath, true, 0, backupFs) &&
-       IOContract.RenamePathContractFields(backupFs, source, target, true, 0, result.state) &&
-       result.outcome == MoveOutcome(StepSuccessStdoutSpec(source, target, backupPath, verbose, debug), [], false)) ||
-    (backupPath != "" &&
-     exists err: int, sourceIsDir: bool, statErr: int ::
-       IOContract.IsDirectoryStrictContractFields(fs, source, false, true, sourceIsDir, statErr) &&
-       IOContract.RenamePathContractFields(fs, target, backupPath, true, 0, result.state) &&
-       IOContract.RenamePathContractFields(result.state, source, target, false, err, result.state) &&
-       result.outcome == MoveOutcome([], SourceRenameFailureMessageSpec(source, target,
-                                                                        SourceRenameDiagnosticErrSpec(target, sourceIsDir, err), false), true))
-  }
-
-  /** Relates a rename and optional backup to the trusted native outcomes. */
-  ghost predicate ObservedRenameAllowed(edge: MoveEdge,
-                                        source: string, target: string, backupPath: string,
-                                        cmd: Schema.MvCmd, sourceIsDir: bool, targetWasFound: bool,
-                                        inputs: NativeStatusInputs)
-  {
-    var fs := edge.start;
-    var result := edge.result;
-    (backupPath == "" &&
-     IOContract.RenamePathSpec(fs, inputs.now, inputs.failures, result.state, source, target, true, 0) &&
-     result.outcome == MoveOutcome(StepSuccessStdoutSpec(source, target, "", cmd.verbose, cmd.debug), [], false)) ||
-    (backupPath == "" && exists err: int ::
-       IOContract.RenamePathSpec(fs, inputs.now, inputs.failures, result.state, source, target, false, err) &&
-       result.outcome == MoveOutcome([], SourceRenameFailureMessageSpec(source, target,
-                                                                        SourceRenameDiagnosticErrSpec(target, sourceIsDir, err), sourceIsDir && targetWasFound), true)) ||
-    (backupPath != "" && exists err: int ::
-       IOContract.RenamePathSpec(fs, inputs.now, inputs.failures, result.state, target, backupPath, false, err) &&
-       result.outcome == MoveOutcome([], RenameFailureMessageSpec(source, target, err), true)) ||
-    (backupPath != "" && exists backupFs: BenchWorld.FileSystem ::
-       IOContract.RenamePathSpec(fs, inputs.now, inputs.failures, backupFs, target, backupPath, true, 0) &&
-       IOContract.RenamePathSpec(backupFs, inputs.now, inputs.failures, result.state, source, target, true, 0) &&
-       result.outcome == MoveOutcome(StepSuccessStdoutSpec(source, target, backupPath, cmd.verbose, cmd.debug), [], false)) ||
-    (backupPath != "" && exists err: int ::
-       IOContract.RenamePathSpec(fs, inputs.now, inputs.failures, result.state, target, backupPath, true, 0) &&
-       IOContract.RenamePathSpec(result.state, inputs.now, inputs.failures, result.state, source, target, false, err) &&
-       result.outcome == MoveOutcome([], SourceRenameFailureMessageSpec(source, target,
-                                                                        SourceRenameDiagnosticErrSpec(target, sourceIsDir, err), false), true))
-  }
-
-  /** Specifies replacement of an existing target under the selected backup policy. */
-  ghost predicate ExistingTargetRenameAllowed(edge: MoveEdge,
-                                              source: string, target: string, cmd: Schema.MvCmd)
-  {
-    var fs := edge.start;
-    var result := edge.result;
-    if BackupWouldDestroySource(cmd, fs, source, target) then
-      result.state == fs && result.outcome == MoveOutcome([], BackupWouldDestroySourceMessageSpec(source, target), true)
-    else if cmd.backupMode == Schema.BackupOff then
-      RenameAllowed(edge, source, target, "", cmd.verbose, cmd.debug)
-    else
-      exists backupPath: string ::
-        BackupTargetSpecFields(fs, target, cmd.backupMode, cmd.backupSuffix, backupPath) &&
-        RenameAllowed(edge, source, target, backupPath, cmd.verbose, cmd.debug)
-  }
-
-  /** Allows a parent lookup error when equal leaf names require directory-entry comparison. */
-  ghost predicate ParentMetadataFailure(edge: MoveEdge,
-                                        source: string, target: string, cmd: Schema.MvCmd)
-  {
-    var fs := edge.start;
-    var result := edge.result;
-    var sourceName := EntryNameSpec(source);
-    var targetName := EntryNameSpec(target);
-    cmd.overwriteMode != Schema.OverwriteSkip &&
-    cmd.updateMode != Schema.UpdateNone && cmd.updateMode != Schema.UpdateNoneFail &&
-    sourceName.leaf == targetName.leaf &&
-    exists failedPath: string, status: BenchWorld.FileStatus, err: int ::
-      failedPath in {sourceName.parent, targetName.parent} &&
-      IOContract.FileStatusStructureContractFields(fs, failedPath, false, false, status, err) &&
-      err > 0 && result.state == fs &&
-      result.outcome == MoveOutcome([], ParentStatFailureMessageSpec(failedPath, err), true)
-  }
-  /** Specifies a move under abstract metadata, overwrite, update, and backup contracts. */
-  ghost predicate OriginalMoveAllowed(edge: MoveEdge,
-                                      source: string, target: string, cmd: Schema.MvCmd, cwd: BenchWorld.Path)
-  {
-    var fs := edge.start;
-    var result := edge.result;
-    exists sourceOk: bool, sourceIsDir: bool, sourceErr: int ::
-      IOContract.IsDirectoryStrictContractFields(fs, source, false, sourceOk, sourceIsDir, sourceErr) &&
-      if !sourceOk then
-        result.state == fs && result.outcome == MoveOutcome([], SourceStatFailureMessageSpec(source, sourceErr), true)
+    exists entry: string, found: IOResult<FileTimeStatus> ::
+      Trimmed(source, entry) && Looked(context, before, entry, false, found) &&
+      if found.Err? then after == before && err == C.ResultErrno(found)
       else
-        exists found: bool, existsErr: int ::
-          StatusExistsOutcomeFields(fs, target, false, found, existsErr) &&
-          if !found then
-            RenameAllowed(edge, source, target, "", cmd.verbose, cmd.debug)
-          else if cmd.overwriteMode == Schema.OverwriteSkip || cmd.updateMode == Schema.UpdateNone then
-            result.state == fs && result.outcome == MoveOutcome(SkipStdoutSpec(target, cmd.debug), [], false)
-          else if cmd.updateMode == Schema.UpdateNoneFail then
-            result.state == fs && result.outcome == MoveOutcome([], NotReplacingMessageSpec(target), true)
-          else if SameFileMustBeRejected(cmd, fs, cwd, source, target) then
-            result.state == fs && result.outcome == MoveOutcome([], SameFileMessageSpec(source, target), true)
-          else if cmd.updateMode == Schema.UpdateOlder then
-            // The abstract relation has no timestamp constraint; observations below
-            // determine whether this command skips or attempts the rename.
-            (result.state == fs && result.outcome == MoveOutcome(SkipStdoutSpec(target, cmd.debug), [], false)) ||
-            ExistingTargetRenameAllowed(edge, source, target, cmd)
-          else ExistingTargetRenameAllowed(edge, source, target, cmd)
+        file == Key(found.v) &&
+        exists name: string, there: IOResult<FileTimeStatus> ::
+          Trimmed(target, name) && Looked(context, before, name, false, there) &&
+          if there.Ok? then after == before && err == Errno.EEXIST
+          else if C.ResultErrno(there) != Errno.ENOENT then after == before && err == C.ResultErrno(there)
+          else Renamed(context, before, source, target, after, err)
   }
 
-  /** Allows an abstract move or a move justified by observed metadata failures. */
-  ghost predicate MoveAllowed(edge: MoveEdge,
-                              source: string, target: string, cmd: Schema.MvCmd, cwd: BenchWorld.Path)
+  ghost predicate LinkedTo(
+    context: Context, before: FileSystem, source: string, target: string, after: FileSystem, err: int)
   {
-    var fs := edge.start;
-    OriginalMoveAllowed(edge, source, target, cmd, cwd) ||
-    ParentMetadataFailure(edge, source, target, cmd) ||
-    (exists inputs: NativeStatusInputs, first: nat, calls: seq<StatusCallEvidence> ::
-       StatusCallsFor(inputs, first, calls) &&
-       ObservedMoveAllowed(edge, source, target, cmd, cwd, calls, inputs) &&
-       ObservedMetadataFault(source, fs, cwd, calls, inputs))
+    exists ok: bool ::
+      C.CreateHardLinkSpec(before, context.now, context.trusted, after, source, target, ok, err)
   }
-  /** Specifies the move outcome after identity, timestamp, and backup-collision checks. */
-  ghost predicate ObservedClassificationAllowed(edge: MoveEdge,
-                                                source: string, target: string, cmd: Schema.MvCmd, cwd: BenchWorld.Path,
-                                                calls: seq<StatusCallEvidence>, inputs: NativeStatusInputs,
-                                                sourceName: EntryName, targetName: EntryName,
-                                                resolveOk: bool, resolvedSource: string, resolveErr: int, afterEntries: nat)
+
+  ghost predicate Unlinked(context: Context, before: FileSystem, path: string, after: FileSystem, err: int)
   {
-    var fs := edge.start;
-    var result := edge.result;
-    |calls| >= 4 &&
-    MoveComparisonObservations(fs, cwd, source, target, calls,
-                               sourceName.parent, targetName.parent, sourceName.leaf, targetName.leaf,
-                               resolveOk, resolvedSource, resolveErr, afterEntries, inputs) &&
-    (if sourceName.leaf == targetName.leaf && (!calls[2].ok || !calls[3].ok) then
-       result.state == fs && result.outcome == MoveOutcome([], ParentStatFailureMessageSpec(
-                                                             if !calls[2].ok then sourceName.parent else targetName.parent,
-                                                             if !calls[2].ok then calls[2].err else calls[3].err), true)
-     else if ObservedReferentParentFailure(calls, targetName.leaf, resolveOk, resolvedSource) then
-       |calls| == afterEntries &&
-       result.state == fs &&
-       var referentName := EntryNameSpec(resolvedSource);
-       result.outcome == MoveOutcome([], ParentStatFailureMessageSpec(
-                                       if !calls[5].ok then referentName.parent else targetName.parent,
-                                       if !calls[5].ok then calls[5].err else calls[3].err), true)
-     else if ObservedSameFileRejection(cmd, calls, sourceName.leaf, targetName.leaf, resolveOk, resolvedSource) then
-       |calls| == afterEntries &&
-       result.state == fs && result.outcome == MoveOutcome([], SameFileMessageSpec(source, target), true)
-     else if cmd.updateMode == Schema.UpdateOlder &&
-             !SourceNewerSpec(calls[0].status.times.mtimeSec, calls[0].status.times.mtimeNsec,
-                              calls[1].status.times.mtimeSec, calls[1].status.times.mtimeNsec) then
-       |calls| == afterEntries &&
-       result.state == fs && result.outcome == MoveOutcome(SkipStdoutSpec(target, cmd.debug), [], false)
-     else
-       var collisionNeeded :=
-         (cmd.backupMode == Schema.BackupSimple || cmd.backupMode == Schema.BackupExisting) &&
-         sourceName.leaf == targetName.leaf + cmd.backupSuffix;
-       var afterCollision := afterEntries + (if collisionNeeded then 1 else 0);
-       afterCollision <= |calls| &&
-       (collisionNeeded ==>
-          StatusRequest(calls[afterEntries], fs,
-                        Basename.SimpleBackupPathSpec(target, cmd.backupSuffix), true)) &&
-       (if collisionNeeded && calls[afterEntries].ok && calls[afterEntries].status.hostKey == calls[0].status.hostKey then
-          |calls| == afterCollision &&
-          result.state == fs && result.outcome == MoveOutcome([], BackupWouldDestroySourceMessageSpec(source, target), true)
+    exists ok: bool :: C.UnlinkPathSpec(before, context.now, context.trusted, after, path, ok, err)
+  }
+
+  // The temporary name number `k` beside `destination`.
+  ghost predicate Temporary(destination: string, k: nat, temporary: string)
+  {
+    exists before: string, name: string ::
+      SplitName(destination, before, name) && temporary == before + "CuTmp" + Decimal.NatText(k)
+  }
+
+  // An attempt to link at the temporary name number `k`, which exists.
+  ghost predicate Taken(
+    context: Context, before: FileSystem, earlier: string, destination: string, k: nat, after: FileSystem)
+  {
+    exists temporary: string ::
+      Temporary(destination, k, temporary) &&
+      LinkedTo(context, before, earlier, temporary, after, Errno.EEXIST)
+  }
+
+  // gnulib force_linkat: link `earlier` at `destination`. An existing name is replaced by renaming a
+  // temporary link onto it, so it is not lost if the link fails. `replaced` says that the name existed.
+  ghost predicate HardLinked(
+    context: Context, before: FileSystem, earlier: string, destination: string, after: FileSystem, err: int,
+    replaced: bool)
+  {
+    exists direct: FileSystem, first: int ::
+      LinkedTo(context, before, earlier, destination, direct, first) &&
+      if first != Errno.EEXIST then after == direct && err == first && !replaced
+      else
+        replaced == (err == 0) &&
+        exists k: nat, tries: seq<FileSystem>, temporary: string, linked: FileSystem, second: int ::
+          k < Attempts && |tries| == k + 1 && tries[0] == direct &&
+          (forall j: nat {:trigger tries[j]} | j < k ::
+             Taken(context, tries[j], earlier, destination, j, tries[j + 1])) &&
+          Temporary(destination, k, temporary) &&
+          LinkedTo(context, tries[k], earlier, temporary, linked, second) &&
+          (second == Errno.EEXIST ==> k == Attempts - 1) &&
+          if second != 0 then after == linked && err == second
+          else
+            exists renamed: FileSystem, gone: int ::
+              Renamed(context, linked, temporary, destination, renamed, err) &&
+              Unlinked(context, renamed, temporary, after, gone)
+  }
+
+  // A file that an earlier source left at the name `name` in the destination directory.
+  datatype Record = Record(file: HostInodeKey, name: string)
+
+  // What one source did. `stops` ends the run. `made` is what a later source must not overwrite and `kept`
+  // is what a later hard link of the same file is linked to.
+  datatype Outcome = Outcome(parts: seq<Part>, failed: bool, stops: bool, made: seq<Record>, kept: seq<Record>)
+
+  function Failed(parts: seq<Part>): Outcome
+  {
+    Outcome(parts, true, false, [], [])
+  }
+
+  predicate JustCreated(history: seq<Outcome>, name: string, file: HostInodeKey)
+  {
+    exists k | 0 <= k < |history| :: Record(file, name) in history[k].made
+  }
+
+  ghost predicate Remembered(history: seq<Outcome>, file: HostInodeKey, name: string)
+  {
+    exists k | 0 <= k < |history| :: Record(file, name) in history[k].kept
+  }
+
+  // GNU looks up and renames onto an empty destination as ".", while it still calls it ''.
+  function Reached(destination: string): string
+  {
+    if destination == "" then "." else destination
+  }
+
+  // The path of `other` in the directory of `destination`, which ends in `name`.
+  function Sibling(destination: string, name: string, other: string): string
+  {
+    if |name| <= |destination| then destination[..|destination| - |name|] + other else other
+  }
+
+  function Unsupported(source: string, destination: string): Bytes
+  {
+    CliText.NotSupportedText(
+      "mv", "moving " + Quoted(source) + " to " + Quoted(destination) + " between file systems")
+  }
+
+  function RemovedText(path: string): Bytes
+  {
+    "removed " + Quoted(path) + "\n"
+  }
+
+  ghost function CannotLinkText(destination: string, earlier: string, err: int): Bytes
+  {
+    Cannot("cannot create hard link " + Quoted(destination) + " to " + Quoted(earlier), err)
+  }
+
+  // The diagnostic of the rename that moves a source.
+  ghost function MoveFailureText(source: string, destination: string, err: int): Bytes
+  {
+    if err == Errno.EINVAL then
+      "mv: cannot move " + Quoted(source) + " to a subdirectory of itself, " + Quoted(destination) + "\n"
+    else if err in {Errno.EDQUOT, Errno.EEXIST, Errno.EISDIR, Errno.EMLINK, Errno.ENOSPC, ETXTBSY,
+                    Errno.ENOTEMPTY} then
+      Cannot("cannot overwrite " + Quoted(destination), err)
+    else Cannot("cannot move " + Quoted(source) + " to " + Quoted(destination), err)
+  }
+
+  // What follows the rename of the source, which gave `err`. `remember` says that the file has other links
+  // or is a directory.
+  ghost function Concluded(
+    settings: Settings, source: string, destination: string, name: string, backup: string, file: HostInodeKey,
+    remember: bool, err: int): Outcome
+  {
+    var record := [Record(file, name)];
+    var kept := if remember then record else [];
+    if err == 0 then
+      Outcome(
+        if settings.verbose then
+          [Out("renamed " + Quoted(source) + " -> " + Quoted(destination) +
+               (if backup == "" then [] else " (backup: " + Quoted(backup) + ")") + "\n")]
+        else [],
+        false, false, record, kept)
+    else if err == Errno.EXDEV && !settings.noCopy then
+      Outcome([Diag(Unsupported(source, destination))], true, true, [], [])
+    else
+      Outcome([Diag(MoveFailureText(source, destination, err))], true, false, [],
+              if err == Errno.EINVAL then kept else [])
+  }
+
+  // The destination that was moved aside to `backup` takes its name again.
+  ghost predicate Restored(
+    context: Context, settings: Settings, before: FileSystem, backup: string, destination: string,
+    after: FileSystem, parts: seq<Part>)
+  {
+    if backup == "" then after == before && parts == []
+    else
+      exists err: int ::
+        Renamed(context, before, backup, Reached(destination), after, err) &&
+        parts == if err != 0 then [Diag(Cannot("cannot un-backup " + Quoted(destination), err))]
+        else if settings.verbose then
+          [Out(Quoted(backup) + " -> " + Quoted(destination) + " (unbackup)\n")]
+        else []
+  }
+
+  // An earlier source was the same file and is at `earlier`: the destination becomes a link to it, and the
+  // source is removed.
+  ghost predicate Preserved(
+    context: Context, settings: Settings, source: string, destination: string, earlier: string,
+    backup: string, before: FileSystem, after: FileSystem, outcome: Outcome)
+  {
+    exists linked: FileSystem, err: int, replaced: bool ::
+      HardLinked(context, before, earlier, destination, linked, err, replaced) &&
+      if err != 0 then
+        exists undone: seq<Part> ::
+          Restored(context, settings, linked, backup, destination, after, undone) &&
+          outcome == Failed([Diag(CannotLinkText(destination, earlier, err))] + undone)
+      else
+        exists gone: int ::
+          Unlinked(context, linked, source, after, gone) &&
+          outcome == Outcome(
+            (if settings.verbose && replaced then [Out(RemovedText(destination))] else []) +
+            (if gone != 0 then [Diag(Cannot("cannot remove " + Quoted(source), gone))]
+             else if settings.verbose then [Out(RemovedText(source))]
+             else []),
+            gone != 0, false, [], [])
+  }
+
+  // The source takes its place: as a hard link if an earlier source was the same file, else by rename.
+  // `tried` is the errno of the first rename; a destination that exists needs a second one.
+  ghost predicate Placed(
+    context: Context, settings: Settings, history: seq<Outcome>, source: string, destination: string,
+    name: string, status: FileTimeStatus, tried: int, backup: string, before: FileSystem, after: FileSystem,
+    outcome: Outcome)
+  {
+    var file := Key(status);
+    if exists earlier: string :: Remembered(history, file, earlier) then
+      exists earlier: string ::
+        Remembered(history, file, earlier) &&
+        var there := Sibling(destination, name, earlier);
+        if !status.isDir then
+          Preserved(context, settings, source, destination, there, backup, before, after, outcome)
+        else if earlier == name then
+          after == before &&
+          outcome == Outcome(
+            [Diag("mv: warning: source directory " + Quoted(source) + " specified more than once\n")],
+            false, false, [], [])
         else
-          BackupStatusSuffix(cmd.backupMode, fs, target, calls[afterCollision..]) &&
-          exists backupPath: string ::
-            BackupPathFromObservations(cmd, fs, target, calls[afterCollision..], backupPath) &&
-            ObservedRenameAllowed(edge, source, target, backupPath, cmd,
-                                  calls[0].status.kind == BenchWorld.DirectoryKind, true, inputs)))
+          exists undone: seq<Part> ::
+            Restored(context, settings, before, backup, destination, after, undone) &&
+            outcome == Failed(
+              [Diag("mv: will not create hard link " + Quoted(destination) + " to directory " + Quoted(there) + "\n")] +
+              undone)
+    else
+      var remember := status.isDir || status.linkCount > 1;
+      if tried == Errno.EEXIST then
+        exists err: int ::
+          Renamed(context, before, source, Reached(destination), after, err) &&
+          outcome == Concluded(settings, source, destination, name, backup, file, remember, err)
+      else
+        after == before &&
+        outcome == Concluded(settings, source, destination, name, backup, file, remember, tried)
   }
 
-  /** Relates observed source and target metadata to a move, skip, or error outcome. */
-  ghost predicate ObservedMoveAllowed(edge: MoveEdge,
-                                      source: string, target: string, cmd: Schema.MvCmd, cwd: BenchWorld.Path,
-                                      calls: seq<StatusCallEvidence>, inputs: NativeStatusInputs)
+  // Whether two files of a move are one for GNU: distinct ones, one file, or a directory that GNU cannot
+  // look at, which ends the run.
+  datatype Verdict = Distinct | OneFile | Stuck(directory: string, err: int)
+
+  // gnulib same_nameat: one entry if the last components are equal and the directories are one.
+  ghost predicate ByName(context: Context, fs: FileSystem, a: string, b: string, verdict: Verdict)
   {
-    var fs := edge.start;
-    var result := edge.result;
-    |calls| >= 1 && StatusRequest(calls[0], fs, source, false) &&
-    (if !calls[0].ok then
-       |calls| == 1 &&
-       result.state == fs && result.outcome == MoveOutcome([], SourceStatFailureMessageSpec(source, calls[0].err), true)
-     else
-       |calls| >= 2 && StatusRequest(calls[1], fs, target, false) &&
-       (if !calls[1].ok then
-          |calls| == 2 &&
-          ObservedRenameAllowed(edge, source, target, "", cmd,
-                                calls[0].status.kind == BenchWorld.DirectoryKind, false, inputs)
-        else if cmd.overwriteMode == Schema.OverwriteSkip || cmd.updateMode == Schema.UpdateNone then
-          |calls| == 2 &&
-          result.state == fs && result.outcome == MoveOutcome(SkipStdoutSpec(target, cmd.debug), [], false)
-        else if cmd.updateMode == Schema.UpdateNoneFail then
-          |calls| == 2 &&
-          result.state == fs && result.outcome == MoveOutcome([], NotReplacingMessageSpec(target), true)
+    exists left: string, right: string ::
+      PathNames.BasenameRelation(a, left) && PathNames.BasenameRelation(b, right) &&
+      if left != right then verdict == Distinct
+      else
+        exists from: string, to: string, first: IOResult<FileTimeStatus> ::
+          PathNames.DirnameRelation(a, from) && PathNames.DirnameRelation(b, to) &&
+          Looked(context, fs, from, false, first) &&
+          if first.Err? then verdict == Stuck(from, C.ResultErrno(first))
+          else
+            exists second: IOResult<FileTimeStatus> ::
+              Looked(context, fs, to, false, second) &&
+              verdict == if second.Err? then Stuck(to, C.ResultErrno(second))
+              else if Key(first.v) == Key(second.v) then OneFile
+              else Distinct
+  }
+
+  // A symbolic link `source` and the file that it leads to.
+  ghost predicate Referent(context: Context, fs: FileSystem, source: string, file: HostInodeKey, verdict: Verdict)
+  {
+    exists followed: IOResult<FileTimeStatus> ::
+      Looked(context, fs, source, true, followed) &&
+      verdict == if followed.Ok? && Key(followed.v) == file then OneFile else Distinct
+  }
+
+  // GNU same_file_ok for a move onto an existing destination.
+  ghost predicate Judged(
+    context: Context, settings: Settings, fs: FileSystem, source: string, destination: string,
+    status: FileTimeStatus, there: FileTimeStatus, verdict: Verdict)
+  {
+    var same := Key(status) == Key(there);
+    var links := status.isSymlink && there.isSymlink;
+    if settings.backup != BackupOff then
+      if !same && !links then verdict == Distinct else ByName(context, fs, source, destination, verdict)
+    else if links then
+      if same then verdict == OneFile else ByName(context, fs, source, destination, verdict)
+    else if there.isSymlink then verdict == Distinct
+    else if !status.isSymlink then verdict == if same then OneFile else Distinct
+    else if there.linkCount <= 1 then Referent(context, fs, source, Key(there), verdict)
+    else
+      // A link moved onto its referent is fine if another name of the file stays.
+      exists ok: bool, resolved: string, err: int ::
+        C.ResolvePathIdentitySpec(fs, context.failures, source, ok, resolved, err) &&
+        if ok then ByName(context, fs, resolved, destination, verdict)
+        else Referent(context, fs, source, Key(there), verdict)
+  }
+
+  predicate NotOlder(there: FileTimeStatus, status: FileTimeStatus)
+  {
+    there.mtimeSec > status.mtimeSec ||
+    (there.mtimeSec == status.mtimeSec && there.mtimeNsec >= status.mtimeNsec)
+  }
+
+  function SkippedParts(settings: Settings, destination: string): seq<Part>
+  {
+    if settings.debug then [Out("skipped " + Quoted(destination) + "\n")] else []
+  }
+
+  // -n, --update=none and none-fail leave an existing destination alone.
+  function Declined(settings: Settings, destination: string): Outcome
+  {
+    if settings.update == UpdateNoneFail then Failed([Diag("mv: not replacing " + Quoted(destination) + "\n")])
+    else Outcome(SkippedParts(settings, destination), false, false, [], [])
+  }
+
+  // --update leaves a destination that is not older than the source. GNU remembers it for the other links of
+  // the file, and links it to the destination of an earlier one.
+  ghost predicate Older(
+    context: Context, settings: Settings, history: seq<Outcome>, destination: string, name: string,
+    file: HostInodeKey, before: FileSystem, after: FileSystem, outcome: Outcome)
+  {
+    if exists earlier: string :: Remembered(history, file, earlier) then
+      exists earlier: string, err: int, replaced: bool ::
+        Remembered(history, file, earlier) &&
+        var there := Sibling(destination, name, earlier);
+        HardLinked(context, before, there, destination, after, err, replaced) &&
+        outcome ==
+        if err != 0 then Failed([Diag(CannotLinkText(destination, there, err))])
+        else Outcome(
+               (if settings.verbose && replaced then [Out(RemovedText(destination))] else []) +
+               SkippedParts(settings, destination), false, false, [], [])
+    else
+      after == before &&
+      outcome == Outcome(SkippedParts(settings, destination), false, false, [], [Record(file, name)])
+  }
+
+  // GNU refuses a simple backup that would overwrite the source: the source is named like the backup of the
+  // destination and is that file.
+  ghost predicate SourceIsBackup(
+    context: Context, settings: Settings, fs: FileSystem, source: string, destination: string, name: string,
+    file: HostInodeKey, doubtful: bool)
+  {
+    if settings.backup == BackupNumbered then !doubtful
+    else
+      exists last: string, target: string ::
+        LastPart(source, last) && LastPart(name, target) &&
+        if last != target + settings.suffix then !doubtful
         else
-          var sourceName := EntryNameSpec(source);
-          var targetName := EntryNameSpec(target);
-          exists resolveOk: bool, resolvedSource: string, resolveErr: int, afterEntries: nat ::
-            ObservedClassificationAllowed(edge, source, target, cmd, cwd, calls, inputs,
-                                          sourceName, targetName, resolveOk, resolvedSource, resolveErr, afterEntries)))
+          exists there: IOResult<FileTimeStatus> ::
+            Looked(context, fs, destination + settings.suffix, true, there) &&
+            doubtful == (there.Ok? && Key(there.v) == file)
   }
 
-  /** Combines observed move behavior with its status interval and fault-free abstract contract. */
-  ghost predicate ObservedStepAllowed(edge: MoveEdge,
-                                      source: string, target: string, cmd: Schema.MvCmd, cwd: BenchWorld.Path, observations: NativeStatusInputs,
-                                      firstStatus: nat, afterStatus: nat, calls: seq<StatusCallEvidence>)
+  // --backup moves the destination aside first. So that nothing changes if the source is on another file
+  // system, mv asks before: a rename to "DIRECTORY/." cannot succeed, and it says EXDEV there.
+  ghost predicate CrossesDevices(
+    context: Context, settings: Settings, fs: FileSystem, source: string, destination: string, crosses: bool)
   {
-    var fs := edge.start;
-    afterStatus == firstStatus + |calls| && StatusCallsFor(observations, firstStatus, calls) &&
-    ObservedMoveAllowed(edge, source, target, cmd, cwd, calls, observations) &&
-    (!ObservedMetadataFault(source, fs, cwd, calls, observations) ==>
-       OriginalMoveAllowed(edge, source, target, cmd, cwd))
-  }
-
-  /** Combines the outputs and failure flags of two consecutive moves or batches. */
-  ghost function JoinOutcomes(first: MoveOutcome, rest: MoveOutcome): MoveOutcome
-  {
-    MoveOutcome(first.stdoutFragment + rest.stdoutFragment,
-                first.stderrFragment + rest.stderrFragment, first.failed || rest.failed)
-  }
-
-  /** Composes the allowed moves of the ordered sources between two filesystems. */
-  ghost opaque predicate BatchMovesAllowed(
-    sources: seq<string>, directory: string, cmd: Schema.MvCmd,
-    beforeFs: BenchWorld.FileSystem, cwd: BenchWorld.Path, afterFs: BenchWorld.FileSystem,
-    outcome: MoveOutcome
-  )
-    decreases |sources|
-  {
-    if sources == [] then
-      beforeFs == afterFs && outcome == MoveOutcome([], [], false)
+    if settings.noCopy then !crosses
     else
-      var source := NormalizeSourceSpec(sources[0], cmd.stripTrailingSlashes);
-      exists step: MoveStep, rest: MoveOutcome ::
-        MoveAllowed(MoveEdge(beforeFs, step), source, TargetInDirectorySpec(directory, source), cmd, cwd) &&
-        BatchMovesAllowed(sources[1..], directory, cmd, step.state, cwd, afterFs, rest) &&
-        outcome == JoinOutcomes(step.outcome, rest)
+      exists directory: string, err: int ::
+        PathNames.DirnameRelation(destination, directory) &&
+        Renamed(context, fs, source, directory + "/.", fs, err) && crosses == (err == Errno.EXDEV)
   }
 
-  /** Composes the observed moves and their consecutive status intervals in source order. */
-  ghost opaque predicate ObservedBatchMovesAllowed(
-    sources: seq<string>, directory: string, cmd: Schema.MvCmd,
-    beforeFs: BenchWorld.FileSystem, cwd: BenchWorld.Path, afterFs: BenchWorld.FileSystem,
-    outcome: MoveOutcome, observations: NativeStatusInputs, firstStatus: nat, calls: seq<StatusCallEvidence>
-  )
-    decreases |sources|
+  // One read of the listing `handle` that gave `name` and left the handles `after`.
+  ghost predicate Gave(
+    context: Context, fs: FileSystem, handle: int, before: map<int, DirHandleState>, name: string,
+    after: map<int, DirHandleState>)
   {
-    if sources == [] then
-      beforeFs == afterFs && outcome == MoveOutcome([], [], false) && calls == []
+    exists kind: DirectoryEntryKind ::
+      C.ReadDirSpec(fs, before, context.failures, after, handle, true, name, kind, 0)
+  }
+
+  // The names that reading the directory `path` gives, in the order of the reads, until it ends or fails.
+  ghost predicate Listing(
+    context: Context, fs: FileSystem, path: string, names: seq<string>, openError: int, readError: int)
+  {
+    if openError != 0 then
+      names == [] && readError == 0 &&
+      exists first: map<int, DirHandleState>, handle: int ::
+        C.OpenDirSpec(fs, context.handles, context.failures, first, path, false, false, handle, openError)
     else
-      var source := NormalizeSourceSpec(sources[0], cmd.stripTrailingSlashes);
-      exists step: MoveStep, rest: MoveOutcome, count: nat ::
-        count <= |calls| &&
-        ObservedStepAllowed(MoveEdge(beforeFs, step), source, TargetInDirectorySpec(directory, source), cmd, cwd,
-                            observations, firstStatus, firstStatus + count, calls[..count]) &&
-        ObservedBatchMovesAllowed(sources[1..], directory, cmd, step.state, cwd, afterFs, rest,
-                                  observations, firstStatus + count, calls[count..]) &&
-        outcome == JoinOutcomes(step.outcome, rest)
+      exists first: map<int, DirHandleState>, handle: int ::
+        C.OpenDirSpec(fs, context.handles, context.failures, first, path, false, true, handle, 0) &&
+        exists states: seq<map<int, DirHandleState>> ::
+          |states| == |names| + 1 && states[0] == first &&
+          (forall k | 0 <= k < |names| :: Gave(context, fs, handle, states[k], names[k], states[k + 1])) &&
+          exists last: map<int, DirHandleState>, kind: DirectoryEntryKind, closed: bool, closeError: int ::
+            C.ReadDirSpec(fs, states[|names|], context.failures, last, handle, false, "", kind, readError) &&
+            C.CloseDirSpec(last, context.failures, context.handles, handle, closed, closeError)
   }
 
-  /** Specifies target selection, file effects, and planned output for a two-operand move. */
-  twostate predicate CandidateRunTwoOperand(io: BenchIO.IO, cmd: Schema.MvCmd,
-                                            plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-    requires |cmd.operands| == 2
+  // One more than the largest N among the entries `base`.~N~, or 1 without such an entry.
+  ghost predicate NextNumber(names: seq<string>, base: string, next: nat)
   {
-    var source := NormalizeSourceSpec(cmd.operands[0], cmd.stripTrailingSlashes);
-    var destination := cmd.operands[1];
-    exists target: string, outcome: MoveOutcome ::
-      (if cmd.noTargetDirectory then target == destination
-       else exists ok: bool, isDirectory: bool, err: int ::
-              IOContract.IsDirectoryContractFields(old(io.fs()), destination, true, ok, isDirectory, err) &&
-              target == (if ok && isDirectory then TargetInDirectorySpec(destination, source) else destination)) &&
-      MoveAllowed(MoveEdge(old(io.fs()), MoveStep(io.fs(), outcome)), source, target, cmd, old(io.cwd())) &&
-      plannedStdout == outcome.stdoutFragment &&
-      plannedStderr == outcome.stderrFragment &&
-      exit == (if outcome.failed then 1 else 0)
+    next >= 1 &&
+    (next > 1 ==> PathNames.NumberedBackupPath(base, next - 1) in names) &&
+    forall n: nat | n >= next :: PathNames.NumberedBackupPath(base, n) !in names
   }
 
-  /** Relates command execution to consumed status observations and planned output. */
-  twostate predicate ObservedStatusSpec(io: BenchIO.IO, raw: Schema.MvCmdRaw,
-                                        plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes, exit: int,
-                                        observations: NativeStatusInputs, calls: seq<StatusCallEvidence>)
-    reads io.statusObservationsRegion, io.fsRegion
+  // The destination is renamed to the backup name `backup`; a numbered backup never replaces a file. `long`
+  // says that the name of a numbered or existing backup is longer than 254 bytes, so nothing is renamed: GNU
+  // shortens such a name, which this benchmark does not do.
+  ghost predicate MovedAside(
+    context: Context, settings: Settings, before: FileSystem, destination: string, backup: string,
+    after: FileSystem, err: int, long: bool)
   {
-    var cmd := Schema.Command(raw);
-    io.statusCursor() == old(io.statusCursor()) + |calls| &&
-    StatusCallsFor(observations, old(io.statusCursor()), calls) &&
-    (if cmd.mode != Schema.ModeRun ||
-        (cmd.targetDirectory != "" && cmd.noTargetDirectory) || |cmd.operands| == 0 ||
-        (cmd.targetDirectory == "" && |cmd.operands| == 1) ||
-        (cmd.targetDirectory == "" && cmd.noTargetDirectory && |cmd.operands| > 2) then
-       |calls| == 0
-     else if cmd.targetDirectory != "" then
-       |calls| >= 1 && StatusRequest(calls[0], old(io.fs()), cmd.targetDirectory, true) &&
-       (if calls[0].ok && calls[0].status.kind == BenchWorld.DirectoryKind then
-          exists failed: bool ::
-            ObservedBatchMovesAllowed(cmd.operands, cmd.targetDirectory, cmd, old(io.fs()), old(io.cwd()), io.fs(),
-                                      MoveOutcome(plannedStdout, plannedStderr, failed),
-                                      observations, old(io.statusCursor()) + 1, calls[1..]) &&
-            exit == (if failed then 1 else 0)
-        else |calls| == 1)
-     else if |cmd.operands| == 2 then
-       var source := NormalizeSourceSpec(cmd.operands[0], cmd.stripTrailingSlashes);
-       var destination := cmd.operands[1];
-       if cmd.noTargetDirectory then
-         exists outcome: MoveOutcome ::
-           ObservedStepAllowed(MoveEdge(old(io.fs()), MoveStep(io.fs(), outcome)),
-                               source, destination, cmd, old(io.cwd()), observations,
-                               old(io.statusCursor()), io.statusCursor(), calls) &&
-           exit == (if outcome.failed then 1 else 0) &&
-           plannedStdout == outcome.stdoutFragment &&
-           plannedStderr == outcome.stderrFragment
-       else
-         |calls| >= 1 && StatusRequest(calls[0], old(io.fs()), destination, true) &&
-         var target := if calls[0].ok && calls[0].status.kind == BenchWorld.DirectoryKind
-                       then TargetInDirectorySpec(destination, source) else destination;
-         exists outcome: MoveOutcome ::
-           ObservedStepAllowed(MoveEdge(old(io.fs()), MoveStep(io.fs(), outcome)),
-                               source, target, cmd, old(io.cwd()), observations,
-                               old(io.statusCursor()) + 1, io.statusCursor(), calls[1..]) &&
-           exit == (if outcome.failed then 1 else 0) &&
-           plannedStdout == outcome.stdoutFragment &&
-           plannedStderr == outcome.stderrFragment
-     else
-       var directory := cmd.operands[|cmd.operands| - 1];
-       var sources := cmd.operands[..|cmd.operands| - 1];
-       |calls| >= 1 && StatusRequest(calls[0], old(io.fs()), directory, true) &&
-       (if calls[0].ok && calls[0].status.kind == BenchWorld.DirectoryKind then
-          exists failed: bool ::
-            ObservedBatchMovesAllowed(sources, directory, cmd, old(io.fs()), old(io.cwd()), io.fs(),
-                                      MoveOutcome(plannedStdout, plannedStderr, failed),
-                                      observations, old(io.statusCursor()) + 1, calls[1..]) &&
-            exit == (if failed then 1 else 0)
-        else |calls| == 1))
+    exists trimmed: string ::
+      Trimmed(destination, trimmed) &&
+      if settings.backup == BackupSimple then
+        !long && backup == trimmed + settings.suffix && Renamed(context, before, destination, backup, after, err)
+      else
+        // The names beside the destination are listed to find the highest backup number.
+        exists parent: string, base: string, names: seq<string>, openError: int, readError: int ::
+          SplitName(destination, parent, base) &&
+          Listing(context, before, parent + ".", names, openError, readError) &&
+          if openError == 0 && readError != 0 then
+            backup == "" && !long && after == before && err == readError
+          else
+            exists next: nat, last: string ::
+              var simple := settings.backup == BackupExisting && next == 1;
+              NextNumber(names, base, next) &&
+              backup == (if simple then trimmed + settings.suffix
+                         else PathNames.NumberedBackupPath(trimmed, next)) &&
+              BaseName(backup, last) &&
+              long == (|Utf8.Encode(last)| > 254) &&
+              if long then after == before && err == 0
+              else if simple then Renamed(context, before, destination, backup, after, err)
+              else exists file: HostInodeKey :: RenamedNew(context, before, destination, backup, after, err, file)
   }
 
-  /** Specifies a batch move into a validated directory or a target validation error. */
-  twostate predicate CandidateRunIntoDirectory(
-    io: BenchIO.IO,
-    sources: seq<string>,
-    directory: string,
-    explicitTargetDirectory: bool,
-    cmd: Schema.MvCmd,
-    plannedStdout: BenchWorld.Bytes,
-    plannedStderr: BenchWorld.Bytes,
-    exit: int
-  )
-    reads io.fsRegion
+  ghost predicate BackedUp(
+    context: Context, settings: Settings, history: seq<Outcome>, source: string, destination: string,
+    name: string, status: FileTimeStatus, before: FileSystem, after: FileSystem, outcome: Outcome)
   {
-    (TargetDirectoryCheckSpecFields(directory, old(io.fs()), true, 0) &&
-     exists failed: bool ::
-       BatchMovesAllowed(sources, directory, cmd, old(io.fs()), old(io.cwd()), io.fs(),
-                         MoveOutcome(plannedStdout, plannedStderr, failed)) &&
-       exit == (if failed then 1 else 0)) ||
-    (exists directoryErr: int ::
-       TargetDirectoryCheckSpecFields(
-         directory, old(io.fs()), false, directoryErr
-       ) &&
-       io.fs() == old(io.fs()) &&
-       exit == 1 &&
-       plannedStdout == [] &&
-       plannedStderr == TargetFailureMessageSpec(
-         directory, explicitTargetDirectory, directoryErr
-       ))
+    exists doubtful: bool ::
+      SourceIsBackup(context, settings, before, source, destination, name, Key(status), doubtful) &&
+      if doubtful then
+        after == before &&
+        outcome == Failed(
+          [Diag("mv: backing up " + Quoted(destination) + " might destroy source;  " + Quoted(source) +
+                " not moved\n")])
+      else
+        exists crosses: bool ::
+          CrossesDevices(context, settings, before, source, destination, crosses) &&
+          if crosses then
+            after == before && outcome == Outcome([Diag(Unsupported(source, destination))], true, true, [], [])
+          else
+            exists aside: FileSystem, backup: string, err: int, long: bool ::
+              MovedAside(context, settings, before, destination, backup, aside, err, long) &&
+              if long then
+                after == aside &&
+                outcome == Failed(
+                  [Diag(CliText.NotSupportedText("mv", "shortening the backup name of " + Quoted(destination)))])
+              else if err != 0 && (err != Errno.ENOENT || backup == "") then
+                after == aside && outcome == Failed([Diag(Cannot("cannot backup " + Quoted(destination), err))])
+              else
+                Placed(context, settings, history, source, destination, name, status, Errno.EEXIST,
+                       if err == 0 then backup else "", aside, after, outcome)
   }
 
-  /** Relates a decoded command to file effects, planned output, diagnostics, and exit status. */
-  twostate predicate CandidateSpec(
-    io: BenchIO.IO,
-    raw: Schema.MvCmdRaw,
-    plannedStdout: BenchWorld.Bytes,
-    plannedStderr: BenchWorld.Bytes,
-    exit: int
-  )
-    reads io.fsRegion
+  // The destination exists.
+  ghost predicate Replaced(
+    context: Context, settings: Settings, history: seq<Outcome>, source: string, destination: string,
+    name: string, status: FileTimeStatus, there: FileTimeStatus, before: FileSystem, after: FileSystem,
+    outcome: Outcome)
   {
-    var cmd := Schema.Command(raw);
-    if cmd.mode.ModeRejected? then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr == cmd.mode.diagnostic
-    else if cmd.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == HelpTextSpec() &&
-      plannedStderr == []
-    else if cmd.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      exit == 0 &&
-      plannedStdout == VersionTextSpec() &&
-      plannedStderr == []
-    else if cmd.targetDirectory != "" && cmd.noTargetDirectory then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr == TargetDirectoryConflictMessageSpec()
-    else if |cmd.operands| == 0 then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr == MissingFileOperandMessageSpec()
-    else if cmd.targetDirectory != "" then
-      CandidateRunIntoDirectory(io, cmd.operands, cmd.targetDirectory, true, cmd, plannedStdout, plannedStderr, exit)
-    else if |cmd.operands| == 1 then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr ==
-      MissingDestinationMessageSpec(cmd.operands[0])
-    else if cmd.noTargetDirectory && |cmd.operands| > 2 then
-      io.fs() == old(io.fs()) &&
-      exit == 1 &&
-      plannedStdout == [] &&
-      plannedStderr == ExtraOperandMessageSpec(cmd.operands[2])
-    else if |cmd.operands| == 2 then
-      CandidateRunTwoOperand(io, cmd, plannedStdout, plannedStderr, exit)
+    if settings.update == UpdateNone || settings.update == UpdateNoneFail then
+      after == before && outcome == Declined(settings, destination)
     else
-      CandidateRunIntoDirectory(io, cmd.operands[..|cmd.operands| - 1], cmd.operands[|cmd.operands| - 1], false, cmd, plannedStdout, plannedStderr, exit)
+      exists verdict: Verdict ::
+        Judged(context, settings, before, source, Reached(destination), status, there, verdict) &&
+        if verdict.Stuck? then
+          after == before &&
+          outcome == Outcome([Diag(Cannot(Utf8.Encode(verdict.directory), verdict.err))], true, true, [], [])
+        else if verdict.OneFile? then
+          after == before &&
+          outcome == Failed(
+            [Diag("mv: " + Quoted(source) + " and " + Quoted(destination) + " are the same file\n")])
+        else if settings.update == UpdateOlder && !status.isDir && NotOlder(there, status) then
+          Older(context, settings, history, destination, name, Key(status), before, after, outcome)
+        else if status.isDir != there.isDir && settings.backup == BackupOff then
+          after == before &&
+          outcome == Failed(
+            [Diag(if status.isDir then
+                    "mv: cannot overwrite non-directory " + Quoted(destination) + " with directory " +
+                    Quoted(source) + "\n"
+                  else
+                    "mv: cannot overwrite directory " + Quoted(destination) + " with non-directory " +
+                    Quoted(source) + "\n")])
+        else if !there.isDir && settings.backup != BackupNumbered && JustCreated(history, name, Key(there)) then
+          after == before &&
+          outcome == Failed(
+            [Diag("mv: will not overwrite just-created " + Quoted(destination) + " with " + Quoted(source) +
+                  "\n")])
+        else if settings.backup != BackupOff && name != "" && !BaseName(source, ".") && !BaseName(source, "..")
+        then BackedUp(context, settings, history, source, destination, name, status, before, after, outcome)
+        else
+          Placed(context, settings, history, source, destination, name, status, Errno.EEXIST, "", before, after,
+                 outcome)
   }
 
-  /** Formats a diagnostic for a standard output write failure. */
-  function WriteErrorText(reason: string): BenchWorld.Bytes
+  // What GNU does with a source after the first rename, which gave `tried` for the file `file`.
+  ghost predicate Handled(
+    context: Context, settings: Settings, history: seq<Outcome>, source: string, destination: string,
+    name: string, tried: int, file: HostInodeKey, before: FileSystem, after: FileSystem, outcome: Outcome)
   {
-    "mv: write error: " + Utf8.Encode(reason) + "\n"
+    if tried == 0 then
+      after == before && outcome == Concluded(settings, source, destination, name, "", file, false, 0)
+    else if tried == Errno.EEXIST && (settings.update == UpdateNone || settings.update == UpdateNoneFail) then
+      after == before && outcome == Declined(settings, destination)
+    else
+      exists found: IOResult<FileTimeStatus> ::
+        Looked(context, before, source, false, found) &&
+        if found.Err? then
+          after == before &&
+          outcome == Failed([Diag(Cannot("cannot stat " + Quoted(source), C.ResultErrno(found)))])
+        else
+          exists there: IOResult<FileTimeStatus> ::
+            Looked(context, before, Reached(destination), false, there) &&
+            if there.Ok? then
+              Replaced(context, settings, history, source, destination, name, found.v, there.v, before, after,
+                       outcome)
+            else if C.ResultErrno(there) != Errno.ENOENT then
+              after == before &&
+              outcome == Failed([Diag(Cannot("cannot stat " + Quoted(destination), C.ResultErrno(there)))])
+            else
+              Placed(context, settings, history, source, destination, name, found.v, tried, "", before, after,
+                     outcome)
   }
 
-  /** Relates planned output to stream writes and the exit status, including write failures. */
-  twostate predicate Emit(
-    io: BenchIO.IO,
-    output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-    reads io.stdoutRegion, io.stderrRegion, io.trustedStreamsRegion
+  ghost predicate Step(
+    context: Context, settings: Settings, history: seq<Outcome>, source: string, destination: string,
+    name: string, before: FileSystem, after: FileSystem, outcome: Outcome)
   {
-    var observations := io.trustedStreams();
-    var stdoutResult := if output == [] then BenchWorld.StreamWriteResult(0, old(io.stdout()), 0)
-                        else observations(BenchWorld.StreamWriteStdout(old(io.stdout()), output));
-    stdoutResult.StreamWriteResult? &&
-    var finalDiagnostics := diagnostics +
-                            (if stdoutResult.err == 0 then [] else WriteErrorText(IOContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if finalDiagnostics == [] then BenchWorld.StreamWriteResult(0, old(io.stderr()), 0)
-                        else observations(BenchWorld.StreamWriteStderr(old(io.stderr()), finalDiagnostics));
-    stderrResult.StreamWriteResult? &&
-    (if output == [] then io.stdout() == old(io.stdout())
-     else IOContract.WriteStdoutSpec(old(io.stdout()), observations, io.stdout(), output, stdoutResult.committed, stdoutResult.err)) &&
-    (if finalDiagnostics == [] then io.stderr() == old(io.stderr())
-     else IOContract.WriteStderrSpec(old(io.stderr()), observations, io.stderr(), finalDiagnostics, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
+    exists tried: int, file: HostInodeKey, renamed: FileSystem ::
+      RenamedNew(context, before, source, Reached(destination), renamed, tried, file) &&
+      Handled(context, settings, history, source, destination, name, tried, file, renamed, after, outcome)
   }
 
-  /** Specifies mv file effects, status observations, output streams, and exit status. */
-  opaque twostate predicate Spec(raw: Schema.MvCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.Footprint()
+  // One operand moved into the directory whose names start with `prefix`.
+  ghost predicate Entered(
+    context: Context, settings: Settings, raw: MvCmdRaw, prefix: string, history: seq<Outcome>,
+    operand: string, before: FileSystem, after: FileSystem, outcome: Outcome)
   {
-    exists output: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      CandidateSpec(io, raw, output, diagnostics, normalExit) &&
-      (exists calls: seq<StatusCallEvidence> ::
-         ObservedStatusSpec(io, raw, output, diagnostics, normalExit, NativeStatusInputs(io.statusObservations(), io.trustedNativeFailures(), io.now()), calls)) &&
-      Emit(io, output, diagnostics, normalExit, exit)
+    exists source: string, name: string ::
+      Operand(raw, operand, source) && BaseName(source, name) &&
+      Step(context, settings, history, source, prefix + name, name, before, after, outcome)
+  }
+
+  ghost function Printouts(outcomes: seq<Outcome>): seq<Part>
+  {
+    if outcomes == [] then []
+    else Printouts(outcomes[..|outcomes| - 1]) + outcomes[|outcomes| - 1].parts
+  }
+
+  predicate AnyFailed(outcomes: seq<Outcome>)
+  {
+    exists k | 0 <= k < |outcomes| :: outcomes[k].failed
+  }
+
+  // The operands go into `directory` one after another, until one of them ends the run.
+  ghost predicate Into(
+    context: Context, raw: MvCmdRaw, directory: string, operands: seq<string>, before: FileSystem,
+    after: FileSystem, report: Report)
+  {
+    var refusal := BackupRefusal(context.env, raw);
+    if refusal != [] then after == before && report == Rejected(refusal, 1)
+    else
+      exists settings: Settings, prefix: string, outcomes: seq<Outcome>, states: seq<FileSystem> ::
+        Configured(context.env, raw, settings) && DirectoryPrefix(directory, prefix) &&
+        |outcomes| <= |operands| && |states| == |outcomes| + 1 && states[0] == before &&
+        states[|outcomes|] == after &&
+        (forall k | 0 <= k < |outcomes| ::
+           Entered(context, settings, raw, prefix, outcomes[..k], operands[k], states[k], states[k + 1],
+                   outcomes[k])) &&
+        (forall k | 0 <= k < |outcomes| - 1 :: !outcomes[k].stops) &&
+        (|outcomes| < |operands| ==> outcomes != [] && outcomes[|outcomes| - 1].stops) &&
+        report == Report(Printouts(outcomes), if AnyFailed(outcomes) then 1 else 0)
+  }
+
+  // The first of two operands is moved to the second one itself, after a first rename that gave `tried`.
+  ghost predicate Onto(
+    context: Context, raw: MvCmdRaw, tried: int, file: HostInodeKey, before: FileSystem, after: FileSystem,
+    report: Report)
+    requires |raw.operands| == 2
+  {
+    var refusal := BackupRefusal(context.env, raw);
+    if refusal != [] then after == before && report == Rejected(refusal, 1)
+    else
+      exists settings: Settings, source: string, destination: string, outcome: Outcome ::
+        Configured(context.env, raw, settings) && Operand(raw, raw.operands[0], source) &&
+        Operand(raw, raw.operands[1], destination) &&
+        Handled(context, settings, [], source, destination, destination, tried, file, before, after, outcome) &&
+        report == Report(outcome.parts, if outcome.failed then 1 else 0)
+  }
+
+  // -T: the two operands are the source and the destination.
+  ghost predicate OntoDestination(
+    context: Context, raw: MvCmdRaw, before: FileSystem, after: FileSystem, report: Report)
+    requires |raw.operands| == 2
+  {
+    var refusal := BackupRefusal(context.env, raw);
+    if refusal != [] then after == before && report == Rejected(refusal, 1)
+    else
+      exists settings: Settings, source: string, destination: string, outcome: Outcome ::
+        Configured(context.env, raw, settings) && Operand(raw, raw.operands[0], source) &&
+        Operand(raw, raw.operands[1], destination) &&
+        Step(context, settings, [], source, destination, destination, before, after, outcome) &&
+        report == Report(outcome.parts, if outcome.failed then 1 else 0)
+  }
+
+  // Two operands without -t and -T: GNU first renames to a free name, before it strips slashes or looks at
+  // the backup options, and only then asks whether the second one is a directory.
+  ghost predicate TwoOperands(
+    context: Context, raw: MvCmdRaw, before: FileSystem, after: FileSystem, report: Report)
+    requires |raw.operands| == 2
+  {
+    exists tried: int, file: HostInodeKey, renamed: FileSystem ::
+      RenamedNew(context, before, raw.operands[0], raw.operands[1], renamed, tried, file) &&
+      if tried == 0 then Onto(context, raw, tried, file, renamed, after, report)
+      else
+        exists err: int ::
+          Opened(context, renamed, raw.operands[1], err) &&
+          if err == 0 then
+            Into(context, raw, raw.operands[1], raw.operands[..1], renamed, after, report)
+          else Onto(context, raw, tried, file, renamed, after, report)
+  }
+
+  // GNU's checks of the operands, in its order, and its three forms.
+  ghost predicate Ran(context: Context, raw: MvCmdRaw, before: FileSystem, after: FileSystem, report: Report)
+  {
+    var count := |raw.operands|;
+    if count == 0 || (count == 1 && raw.targetDirectory.None?) then
+      after == before && report == Rejected(MissingOperandText(raw.operands), 1)
+    else if raw.noTargetDirectory then
+      if raw.targetDirectory.Some? then
+        after == before &&
+        report == Rejected("mv: cannot combine --target-directory (-t) and --no-target-directory (-T)\n", 1)
+      else if count > 2 then
+        after == before && report == Rejected(UsageText("extra operand " + Quoted(raw.operands[2])), 1)
+      else OntoDestination(context, raw, before, after, report)
+    else if raw.targetDirectory.Some? then
+      var directory := raw.targetDirectory.value;
+      exists err: int ::
+        Opened(context, before, directory, err) &&
+        if err != 0 then
+          after == before && report == Rejected(Cannot("target directory " + Quoted(directory), err), 1)
+        else Into(context, raw, directory, raw.operands, before, after, report)
+    else if count == 2 then TwoOperands(context, raw, before, after, report)
+    else
+      var directory := raw.operands[count - 1];
+      exists err: int ::
+        Opened(context, before, directory, err) &&
+        if err != 0 then after == before && report == Rejected(Cannot("target " + Quoted(directory), err), 1)
+        else Into(context, raw, directory, raw.operands[..count - 1], before, after, report)
+  }
+
+  // The file system effect of the run and what it prints.
+  twostate predicate PreparedSpec(raw: MvCmdRaw, io: BenchIO.IO, report: Report)
+    reads io.fsRegion, io.dirHandlesRegion
+  {
+    io.dirHandles() == old(io.dirHandles()) &&
+    var context := Context(old(io.now()), old(io.trustedFilesystem()), io.statusObservations(),
+                           old(io.trustedNativeFailures()), old(io.dirHandles()), old(io.env()));
+    match raw.mode
+    case ModeRun => Ran(context, raw, old(io.fs()), io.fs(), report)
+    case ModeRejected(diagnostic) => io.fs() == old(io.fs()) && report == Rejected(diagnostic, 1)
+    case ModeHelp => io.fs() == old(io.fs()) && report == Printed(Utf8.Encode(HelpText), 0)
+    case ModeVersion => io.fs() == old(io.fs()) && report == Printed(Utf8.Encode(VersionText), 0)
+  }
+
+  twostate predicate Spec(raw: MvCmdRaw, io: BenchIO.IO, exit: int)
+    reads io.fsRegion, io.dirHandlesRegion, io.stdoutRegion, io.stderrRegion
+  {
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

@@ -34,20 +34,19 @@ module Mv {
       raw := MvSchema.Decode(parsed);
     }
 
+    // GNU stops at a second -t and at a wrong value of --update while it reads the options.
     method EndsEarly(raw: MvSchema.MvCmdRaw) returns (ends: bool)
     {
       ends := raw.mode.ModeRejected?;
     }
 
     method RunCore(raw: MvSchema.MvCmdRaw, io: BenchIO.IO) returns (exit: int)
-      modifies io.fsRegion, io.stdoutRegion, io.stderrRegion, io.statusObservationsRegion
+      modifies io.fsRegion, io.dirHandlesRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
       ensures MS.Spec(raw, io, exit)
     {
-      ghost var statusCalls: seq<MS.StatusCallEvidence>;
-      ghost var runEvidence: Core.RunStatusEvidence;
-      ghost var plan: Core.PlannedOutput;
-      exit, statusCalls, runEvidence, plan := Core.RunCore(raw, io);
-      MP.CoreSummaryImpliesSpec(raw, io, exit, statusCalls, runEvidence, plan);
+      ghost var report;
+      exit, report := Core.RunCore(raw, io);
+      MP.ReportImpliesSpec(raw, io, report, exit);
     }
   }
 }
