@@ -70,27 +70,24 @@ rows so far; `AddRow`, `AddWarning1` and `AddWarning2` extend them by one row.
 
 ### Implementation
 
-[`AnalyzeNumbers` and `SplitPlanFor`](../bench/utils/csplit/Impl/CsplitCore.dfy) validate
-numeric line patterns and locate the corresponding byte cuts. The resulting
-pieces are written in order to generated `xx` names, with byte counts on stdout
-for successful writes. `WritePieces` stops on a write failure and attempts cleanup
-while recursion unwinds; an out-of-range split similarly writes its planned
-pieces before issuing the terminal diagnostic and cleaning up. Cleanup is an IO
-operation that can itself fail, so failure does not promise restoration of the
-original filesystem. This slice covers numeric patterns rather than regular
-expressions or repeat syntax.
+[`Prepare`](../bench/utils/csplit/Impl/CsplitCore.dfy) checks the `-n` values, the operand count and
+the line-number patterns, and reads them all before it touches a file. `Run` finds out whether the
+input is one of the outputs, reads the input completely and splits it. `WritePieces` writes the pieces
+in order and stops at the first failure; `RemoveCreated` then removes the files that the run created,
+the newest first. The status of a name against the identity of the input decides two cases that GNU
+reaches because it reads while it writes: if `xx00` is the input, GNU truncates it before it reads, so
+the data is empty; if a larger input is a later output, GNU loses data, so the utility refuses the run.
+This slice covers line numbers, not regular expressions or repeat counts.
 
 ### Proof idea
 
-[`LineCutRelation` and `PiecePartitionRelation`](../bench/utils/csplit/Spec/CsplitSpec.dfy)
-describe cuts by newline counts and require pieces to partition the input.
-`SplitPlanRelation` identifies the first out-of-range cut. `WriteTraceRelation`
-adds ordered write attempts, byte-count output, and cleanup observations through
-intermediate filesystem states, retaining partial-write effects.
-[`SplitPlanRefines` and `WriteTraceSummaryRefines`](../bench/utils/csplit/Proof/CsplitProof.dfy)
-connect the computed cuts and recursive writes to these witnesses. Separate
-read-failure reasoning restricts partial stdin processing to complete input
-records before the write/cleanup relation is applied.
+[`PreparedSpec`](../bench/utils/csplit/Spec/CsplitSpec.dfy) relates the arguments, the files and the
+input to one report of everything that the run prints. `PatternsRead` and `Warned` describe the
+accepted patterns and the diagnostic of the first other one. `Split` cuts the data where lines start,
+by newline counts, and `Written` and `Removed` chain the file system through the writes and removals.
+`Printing` gives the order of counts and diagnostics, which decides the reason that a full standard
+output gets. The [proof](../bench/utils/csplit/Proof/CsplitProof.dfy) has the facts about numerals,
+line starts and cuts that the loops of the core use.
 
 ## cut
 

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import fcntl
+import os
 import re
+import resource
+import signal
+import stat
+import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from tools.execution import run_candidate
 from tools.test_support import (
     assert_result_matches_reference,
     bench_dll_path,
@@ -17,6 +23,7 @@ from tools.test_support import (
     coreutils_binary_path,
     evaluation_target_root,
     latest_bench_utility_source_mtime,
+    parity_env,
     run_bench_utility,
     run_coreutils_utility,
     run_dafny_verify,
@@ -118,6 +125,312 @@ def assert_csplit_parity(
             stderr_normalizer=normalize_csplit_stderr,
         )
         assert generated_regular_files(bench_cwd) == generated_regular_files(ref_cwd)
+
+
+def tree(directory: Path) -> dict[str, tuple[object, ...]]:
+    """Names, kinds, contents, modes, link counts and link targets of one fixture."""
+    observed: dict[str, tuple[object, ...]] = {}
+    for path in sorted(directory.rglob("*")):
+        metadata = path.lstat()
+        name = str(path.relative_to(directory))
+        mode = stat.S_IMODE(metadata.st_mode)
+        if stat.S_ISLNK(metadata.st_mode):
+            observed[name] = ("symlink", os.readlink(path))
+        elif stat.S_ISDIR(metadata.st_mode):
+            observed[name] = ("directory", mode)
+        else:
+            assert metadata.st_size <= 32_768, "oracle payload must stay bounded"
+            observed[name] = ("regular", mode, metadata.st_nlink, path.read_bytes())
+    return observed
+
+
+def limit_file_size(size: int) -> None:
+    """Make every write beyond `size` bytes of a file fail with EFBIG."""
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+
+
+def build_tree(
+    directory: Path,
+    files: dict[str, bytes],
+    hard_links: dict[str, str],
+    symlinks: dict[str, str],
+    directories: tuple[str, ...],
+) -> None:
+    """Create the files, directories and links of one fixture."""
+    write_inputs(directory, files)
+    for name in directories:
+        (directory / name).mkdir()
+    for name, target in hard_links.items():
+        (directory / name).hardlink_to(directory / target)
+    for name, target in symlinks.items():
+        (directory / name).symlink_to(target)
+
+
+def run_scenario(
+    directory: Path,
+    args: list[str],
+    *,
+    bench: bool,
+    files: dict[str, bytes],
+    hard_links: dict[str, str],
+    symlinks: dict[str, str],
+    directories: tuple[str, ...],
+    read_only_directory: bool,
+    stdin_path: str | None,
+    closed_stdin: bool,
+    full_stdout: bool,
+    file_limit: int | None,
+) -> tuple[bytes | None, bytes, int, dict[str, tuple[object, ...]]]:
+    """Run GNU or the candidate once in a fresh fixture and observe its result and tree."""
+    build_tree(directory, files, hard_links, symlinks, directories)
+
+    def prepare() -> None:
+        if file_limit is not None:
+            limit_file_size(file_limit)
+        if closed_stdin:
+            os.close(0)
+
+    stdin = None if stdin_path is None else os.open(directory / stdin_path, os.O_RDONLY)
+    full = os.open("/dev/full", os.O_WRONLY) if full_stdout else None
+    if read_only_directory:
+        directory.chmod(0o500)
+    options: dict[str, object] = {
+        "cwd": directory,
+        "env": parity_env(),
+        "stdin": stdin if stdin is not None else subprocess.DEVNULL,
+        "stdout": full if full is not None else subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "check": False,
+        "timeout": 60,
+        "preexec_fn": prepare,
+    }
+    try:
+        if bench:
+            completed = run_candidate(BENCH_CSPLIT_DLL, args, **options)
+        else:
+            completed = subprocess.run(
+                ["csplit", *args], executable=str(COREUTILS_CSPLIT), **options
+            )
+        return completed.stdout, completed.stderr, completed.returncode, tree(directory)
+    finally:
+        directory.chmod(0o700)
+        for descriptor in (stdin, full):
+            if descriptor is not None:
+                os.close(descriptor)
+
+
+def assert_tree_parity(
+    args: list[str],
+    *,
+    files: dict[str, bytes] | None = None,
+    hard_links: dict[str, str] | None = None,
+    symlinks: dict[str, str] | None = None,
+    directories: tuple[str, ...] = (),
+    read_only_directory: bool = False,
+    stdin_path: str | None = None,
+    closed_stdin: bool = False,
+    full_stdout: bool = False,
+    file_limit: int | None = None,
+) -> None:
+    """Compare output, exit status and the whole resulting tree with GNU."""
+    results = []
+    for bench in (False, True):
+        with tempfile.TemporaryDirectory() as directory:
+            results.append(
+                run_scenario(
+                    Path(directory),
+                    args,
+                    bench=bench,
+                    files=files or {},
+                    hard_links=hard_links or {},
+                    symlinks=symlinks or {},
+                    directories=directories,
+                    read_only_directory=read_only_directory,
+                    stdin_path=stdin_path,
+                    closed_stdin=closed_stdin,
+                    full_stdout=full_stdout,
+                    file_limit=file_limit,
+                )
+            )
+    assert results[1] == results[0]
+
+
+LINES = b"1\n2\n3\n4\n5\n"
+
+
+# The first output is the input under another name: GNU truncates it before it reads.
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"args": ["xx00", "2"], "files": {"xx00": LINES}},
+        {"args": ["f", "2"], "files": {"f": LINES}, "hard_links": {"xx00": "f"}},
+        {"args": ["f", "2"], "files": {"f": LINES}, "symlinks": {"xx00": "f"}},
+        {"args": ["xx00", "2"], "files": {"f": LINES}, "symlinks": {"xx00": "f"}},
+        {"args": ["-", "2"], "files": {"xx00": LINES}, "stdin_path": "xx00"},
+    ],
+    ids=["name", "hard-link", "symlink", "symlink-input", "stdin"],
+)
+def test_input_that_is_the_first_output(scenario: dict[str, object]) -> None:
+    # upstream: none - data safety when an operand is also an output name
+    assert_tree_parity(**scenario)
+
+
+# A small input is read completely before a later output overwrites it.
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"args": ["xx01", "3"], "files": {"xx01": LINES}},
+        {"args": ["f", "3"], "files": {"f": LINES}, "hard_links": {"xx01": "f"}},
+        {"args": ["-", "2", "4"], "files": {"xx02": LINES}, "stdin_path": "xx02"},
+        {"args": ["xx01", "3", "9"], "files": {"xx01": LINES}},
+        {"args": ["xx01", "3"], "files": {"xx01": b"a" * 8189 + b"\n"}},
+    ],
+    ids=["name", "hard-link", "stdin", "failure-removes-input", "largest"],
+)
+def test_input_that_is_a_later_output(scenario: dict[str, object]) -> None:
+    # upstream: none - data safety when an operand is also an output name
+    assert_tree_parity(**scenario)
+
+
+@pytest.mark.parametrize("name", ["xx01", "xx02"])
+def test_large_input_that_is_a_later_output_is_refused(name: str) -> None:
+    # upstream: none - GNU loses data here, so the benchmark refuses the run
+    data = b"a\n" * 4096
+    with tempfile.TemporaryDirectory() as directory:
+        cwd = Path(directory)
+        write_inputs(cwd, {name: data})
+        stdout, stderr, status = run_bench_csplit([name, "2", "3"], cwd)
+        assert (stdout, status) == (b"", 1)
+        assert stderr.endswith(b"is not supported by this benchmark\n")
+        assert {path.name: path.read_bytes() for path in cwd.iterdir()} == {name: data}
+
+
+# After any failure the files that the run created are removed, the newest first.
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"args": ["f", "9"], "files": {"f": LINES, "xx00": b"old\n"}},
+        {"args": ["f", "2", "9"], "files": {"f": LINES, "xx02": b"old\n"}},
+        {"args": ["f", "2", "3"], "files": {"f": LINES}, "directories": ("xx02",)},
+        {
+            "args": ["f", "9"],
+            "files": {"f": LINES, "target": b"t\n"},
+            "symlinks": {"xx00": "target"},
+        },
+        {"args": ["f", "2", "3"], "files": {"f": LINES}, "symlinks": {"xx01": "xx01"}},
+        {"args": ["f", "9"], "files": {"f": LINES, "xx00": b"old\n"}, "read_only_directory": True},
+        {"args": ["f", "2"], "files": {"f": LINES, "xx00": b"old\n"}, "read_only_directory": True},
+        {"args": ["f", "2"], "files": {"f": LINES}, "read_only_directory": True},
+    ],
+    ids=[
+        "overwritten",
+        "kept",
+        "directory",
+        "symlink",
+        "loop",
+        "unlink-fails",
+        "create-fails",
+        "read-only",
+    ],
+)
+def test_outputs_after_a_failure(scenario: dict[str, object]) -> None:
+    # upstream: coreutils/tests/csplit/csplit.sh
+    assert_tree_parity(**scenario)
+
+
+# GNU names the file alone if a failure shows when it closes, else "write error for".
+@pytest.mark.parametrize(
+    ("size", "limit", "args"),
+    [
+        (4095, 100, ["f", "2"]),
+        (4096, 100, ["f", "2"]),
+        (4097, 100, ["f", "2"]),
+        (5001, 4096, ["f", "2"]),
+        (100, 0, ["f", "9"]),
+        (100, 0, ["f", "2"]),
+        (100, 50, ["f", "1", "9"]),
+    ],
+)
+def test_output_write_failures(size: int, limit: int, args: list[str]) -> None:
+    # upstream: coreutils/tests/csplit/csplit-io-err.sh
+    assert_tree_parity(args, files={"f": b"q" * (size - 1) + b"\n"}, file_limit=limit)
+
+
+def test_write_failure_of_many_short_lines() -> None:
+    # upstream: coreutils/tests/csplit/csplit-io-err.sh
+    assert_tree_parity(["f", "3000"], files={"f": b"a\n" * 2049}, file_limit=100)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"args": ["f", "2"], "files": {"f": LINES}},
+        {"args": ["f", "9"], "files": {"f": LINES}},
+        {"args": ["d", "2"], "directories": ("d",)},
+        {"args": ["--help"]},
+        {"args": ["--version"]},
+    ],
+    ids=["counts", "out-of-range", "read-error", "help", "version"],
+)
+def test_full_standard_output(scenario: dict[str, object]) -> None:
+    # upstream: coreutils/tests/csplit/csplit-io-err.sh
+    assert_tree_parity(full_stdout=True, **scenario)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"args": ["d", "2"], "directories": ("d",)},
+        {"args": ["d", "x"], "directories": ("d",)},
+        {"args": ["-", "2"], "directories": ("d",), "stdin_path": "d"},
+        {"args": ["-", "2"], "closed_stdin": True},
+        {"args": ["-", "x"], "closed_stdin": True},
+    ],
+    ids=[
+        "directory",
+        "directory-bad-pattern",
+        "stdin-directory",
+        "stdin-closed",
+        "stdin-closed-bad-pattern",
+    ],
+)
+def test_input_read_failures(scenario: dict[str, object]) -> None:
+    # upstream: coreutils/tests/csplit/csplit.sh
+    assert_tree_parity(**scenario)
+
+
+# Numbers as strtoimax reads them, and the diagnostics that name the argument or its value.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["f", " +2"],
+        ["f", "\t2", "04"],
+        ["f", "2 "],
+        ["f", "1x"],
+        ["f", ""],
+        ["f", "a'b"],
+        ["f", "00"],
+        ["f", " 3", "2"],
+        ["f", " 2", "02"],
+        ["f", "009"],
+        ["f", "9223372036854775807"],
+        ["f", "9223372036854775808"],
+        ["f", "2", "x", "1"],
+        ["-n", "x", "f", "1"],
+        ["-nx", "--bogus"],
+        ["-n", "-1", "f", "1"],
+        ["--digits=2147483648", "--help"],
+        ["--digits=99999999999999999999x", "f", "1"],
+        ["--help", "-n", "x"],
+        ["--bogus", "-n", "x"],
+        ["f", "--help", "x"],
+        [],
+    ],
+)
+def test_arguments_and_diagnostics(args: list[str]) -> None:
+    # upstream: coreutils/tests/csplit/csplit.sh
+    assert_tree_parity(args, files={"f": LINES})
 
 
 def test_numeric_line_patterns_write_default_files() -> None:
@@ -253,7 +566,23 @@ def test_help_and_version_exit_successfully() -> None:
             assert_result_matches_reference(ref, bench, ignore_stderr_when_exit_nonzero=False)
 
 
-@pytest.mark.parametrize("args", [["--prefix", "yy", "input.txt", "1"], ["input.txt", "/a/"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--prefix", "yy", "input.txt", "1"],
+        ["-f", "yy", "input.txt", "1"],
+        ["-b", "%03d", "input.txt", "1"],
+        ["-k", "input.txt", "1"],
+        ["-q", "input.txt", "1"],
+        ["--silent", "input.txt", "1"],
+        ["-z", "input.txt", "1"],
+        ["--suppress-matched", "input.txt", "1"],
+        ["-n", "3", "input.txt", "1"],
+        ["input.txt", "/a/"],
+        ["input.txt", "%a%"],
+        ["input.txt", "1", "{2}"],
+    ],
+)
 def test_deferred_surface_reports_benchmark_diagnostic(args: list[str]) -> None:
     # upstream: none - Checks this benchmark slice's unsupported-pattern diagnostic rather than GNU
     # upstream-reason: parity.
@@ -264,24 +593,21 @@ def test_deferred_surface_reports_benchmark_diagnostic(args: list[str]) -> None:
 
     assert exit_code == 1
     assert stdout == b""
-    assert b"not supported by this benchmark slice" in stderr
+    assert stderr.endswith(b"is not supported by this benchmark\n")
 
 
 def test_deferred_csplit_regressions_placeholder() -> None:
-    # Not ported yet: regex contexts, repeat counts, custom suffix formats,
-    # and GNU's remove-created-files-on-error behavior are outside this slice.
+    # Not ported yet: regex contexts, repeat counts and custom suffix formats are
+    # outside this slice.
     # Not ported yet: --suppress-matched and regex paragraph splitting are
     # deferred until regex contexts are modeled.
     # Not ported yet: streaming/memory-limit, many-piece stress, and long-line
     # buffer regression coverage are beyond the current numeric split slice.
-    # Not ported yet: /dev/full cleanup semantics depend on device-backed
-    # write failures and GNU's remove-on-error policy.
     # upstream: coreutils/tests/csplit/csplit.sh
     # upstream: coreutils/tests/csplit/csplit-suppress-matched.pl
     # upstream: coreutils/tests/csplit/csplit-heap.sh
     # upstream: coreutils/tests/csplit/csplit-1000.sh
-    # upstream: coreutils/tests/csplit/csplit-io-err.sh
-    pytest.skip("requires deferred csplit pattern, cleanup, or stress behavior")
+    pytest.skip("requires deferred csplit pattern or stress behavior")
 
 
 @pytest.mark.dafny_verify

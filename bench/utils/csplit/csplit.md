@@ -175,3 +175,30 @@ Example of splitting input by empty lines:
 ```text
 $ csplit --suppress-matched input.txt '/^$/' '*'
 ```
+
+## Benchmark scope
+
+Implemented: line-number patterns, including `+` and leading blanks and the warning for a repeated number,
+standard input as `-`, the default output names `xx00`, `xx01`, ..., the byte counts, `--help`, `--version`,
+long-option abbreviations, option permutation and `--`. Failures to open, read, write, close and remove files
+are in scope, as are outputs that exist already, are links, or are the input under another name. After any
+failure the files that the run created are removed, as GNU does without `--keep-files`.
+
+Not implemented; each is refused with `is not supported by this benchmark`, and no file is changed:
+
+- Regular expression patterns (`/RE/`, `%RE%`) and repeat counts (`{N}`, `{*}`), also when they are
+  malformed. The first such pattern ends the run, also if GNU would refuse a later pattern first.
+- `-b`/`--suffix-format`, `-f`/`--prefix`, `-k`/`--keep-files`, `--suppress-matched`, `-n`/`--digits`,
+  `-q`/`-s`/`--quiet`/`--silent` and `-z`/`--elide-empty-files`. A value of `-n` that GNU rejects gets GNU's
+  diagnostic. Such an invocation is refused also if GNU would report a missing operand.
+- An input of more than 8190 bytes that is also a later output of the same run. GNU truncates it while it
+  still reads it and loses the rest. A smaller input is read completely first, as GNU does.
+
+Differences:
+
+- The input is read completely before any output is written. A read that fails part way ends the run as in
+  GNU: the complete lines that were read are split, and the created files are removed.
+- `csplit: write error for 'NAME'` against `csplit: NAME` for a failed write follows GNU's 4096-byte buffer.
+  The two can differ where a piece has a multiple of 4096 bytes and its last line has exactly 4096.
+- A standard stream that is one of the output files is not covered (docs/core-api.md).
+- Signals: GNU also removes the files on an interrupt; the IO interface has no signals.

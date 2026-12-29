@@ -1,631 +1,592 @@
-include "../../../core/Errno.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../../../core/StringEscaping.dfy"
 include "CsplitSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/InputFiles.dfy"
+include "../../../core/Sequences.dfy"
 
+// csplit with line-number patterns: the pieces of the input, the files that a run leaves and what it prints.
 module CsplitSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
-  import Errno = Errnos
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Decimal
+  import Errnos
+  import Result = Results
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import Schema = CsplitSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened CsplitSchema
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  datatype NumberStatus = NumbersOk | NumberZero | NumberBackwards(current: nat, previous: nat)
-  datatype SplitPlan = SplitComplete(pieces: seq<BenchWorld.Bytes>) |
-                       SplitOutOfRange(pieces: seq<BenchWorld.Bytes>, line: nat)
+  const HelpText: string := "Usage: csplit [OPTION]... FILE PATTERN...\n"
+                            + "Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...,\n"
+                            + "and output byte counts of each piece to standard output.\n"
+                            + "\n"
+                            + "Read standard input if FILE is -\n"
+                            + "\n"
+                            + "Mandatory arguments to long options are mandatory for short options too.\n"
+                            + "  -b, --suffix-format=FORMAT\n"
+                            + "         use sprintf FORMAT instead of %02d\n"
+                            + "  -f, --prefix=PREFIX\n"
+                            + "         use PREFIX instead of 'xx'\n"
+                            + "  -k, --keep-files\n"
+                            + "         do not remove output files on errors\n"
+                            + "      --suppress-matched\n"
+                            + "         suppress the lines matching PATTERN\n"
+                            + "  -n, --digits=DIGITS\n"
+                            + "         use specified number of digits instead of 2\n"
+                            + "  -s, --quiet, --silent\n"
+                            + "         do not print counts of output file sizes\n"
+                            + "  -z, --elide-empty-files\n"
+                            + "         suppress empty output files\n"
+                            + "      --help\n"
+                            + "         display this help and exit\n"
+                            + "      --version\n"
+                            + "         output version information and exit\n"
+                            + "\n"
+                            + "Each PATTERN may be:\n"
+                            + "  INTEGER            copy up to but not including specified line number\n"
+                            + "  /REGEXP/[OFFSET]   copy up to but not including a matching line\n"
+                            + "  %REGEXP%[OFFSET]   skip to, but not including a matching line\n"
+                            + "  {INTEGER}          repeat the previous pattern specified number of times\n"
+                            + "  {*}                repeat the previous pattern as many times as possible\n"
+                            + "\n"
+                            + "A line OFFSET is an integer optionally preceded by '+' or '-'\n"
+                            + "\n"
+                            + "Report bugs to: bug-coreutils@gnu.org\n"
+                            + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
+                            + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+                            + "Report any translation bugs to <https://translationproject.org/team/>\n"
+                            + "Full documentation <https://www.gnu.org/software/coreutils/csplit>\n"
+                            + "or available locally via: info '(coreutils) csplit invocation'\n"
 
-  datatype ObservationContext = ObservationContext(
-    props: map<string, string>,
-    now: int,
-    credentials: BenchWorld.ProcessCredentials,
-    filesystem: (BenchWorld.TrustedFilesystemRequest) -> BenchWorld.TrustedFilesystemResult,
-    failures: (BenchWorld.NativeFailureRequest) -> int)
+  const VersionText: string := "csplit (GNU coreutils) 9.10.13-2cf49\n"
+                               + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
+                               + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+                               + "This is free software: you are free to change and redistribute it.\n"
+                               + "There is NO WARRANTY, to the extent permitted by law.\n"
+                               + "\n"
+                               + "Written by Stuart Kemp and David MacKenzie.\n"
 
-  /** Captures the environment and trusted observations used by filesystem operations. */
-  ghost function Context(io: BenchIO.IO): (observations: ObservationContext)
-    reads io.propsRegion, io.nowRegion, io.credentialsRegion,
-          io.trustedFilesystemRegion, io.trustedNativeFailuresRegion
-    ensures observations == ObservationContext(io.props(), io.now(), io.credentials(),
-                                               io.trustedFilesystem(), io.trustedNativeFailures())
+  const OnWriteError := OutputFailure("csplit: write error", 1, AtExit)
+
+  // What GNU reads at once: all of a regular file of at most this size is in memory after the first read.
+  const FirstRead: nat := 8190
+
+  // GNU writes a piece through a buffer of this size.
+  const Block: nat := 4096
+
+  // Command line
+
+  function UsageText(line: Bytes): Bytes
   {
-    ObservationContext(io.props(), io.now(), io.credentials(),
-                       io.trustedFilesystem(), io.trustedNativeFailures())
+    "csplit: " + line + "\n" + CliText.TryHelpText("csplit")
   }
 
-  /** Returns the help text for the supported numeric-pattern csplit commands. */
-  function HelpText(): BenchWorld.Bytes
+  function MissingInputText(): Bytes
   {
-    "Usage: csplit [OPTION]... FILE PATTERN...\n"
-    + "Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...,\n"
-    + "and output byte counts of each piece to standard output.\n"
-    + "\n"
-    + "Read standard input if FILE is -\n"
-    + "\n"
-    + "Mandatory arguments to long options are mandatory for short options too.\n"
-    + "  -b, --suffix-format=FORMAT\n"
-    + "         use sprintf FORMAT instead of %02d\n"
-    + "  -f, --prefix=PREFIX\n"
-    + "         use PREFIX instead of 'xx'\n"
-    + "  -k, --keep-files\n"
-    + "         do not remove output files on errors\n"
-    + "      --suppress-matched\n"
-    + "         suppress the lines matching PATTERN\n"
-    + "  -n, --digits=DIGITS\n"
-    + "         use specified number of digits instead of 2\n"
-    + "  -s, --quiet, --silent\n"
-    + "         do not print counts of output file sizes\n"
-    + "  -z, --elide-empty-files\n"
-    + "         suppress empty output files\n"
-    + "      --help\n"
-    + "         display this help and exit\n"
-    + "      --version\n"
-    + "         output version information and exit\n"
-    + "\n"
-    + "Each PATTERN may be:\n"
-    + "  INTEGER            copy up to but not including specified line number\n"
-    + "  /REGEXP/[OFFSET]   copy up to but not including a matching line\n"
-    + "  %REGEXP%[OFFSET]   skip to, but not including a matching line\n"
-    + "  {INTEGER}          repeat the previous pattern specified number of times\n"
-    + "  {*}                repeat the previous pattern as many times as possible\n"
-    + "\n"
-    + "A line OFFSET is an integer optionally preceded by '+' or '-'\n"
-    + "\n"
-    + "Report bugs to: bug-coreutils@gnu.org\n"
-    + "GNU coreutils home page: <https://www.gnu.org/software/coreutils/>\n"
-    + "General help using GNU software: <https://www.gnu.org/gethelp/>\n"
-    + "Report any translation bugs to <https://translationproject.org/team/>\n"
-    + "Full documentation <https://www.gnu.org/software/coreutils/csplit>\n"
-    + "or available locally via: info '(coreutils) csplit invocation'\n"
+    UsageText("missing operand")
   }
 
-  /** Returns the csplit version and copyright text. */
-  function VersionText(): BenchWorld.Bytes
+  function MissingPatternText(quoted: Bytes): Bytes
   {
-    "csplit (GNU coreutils) 9.10.13-2cf49\n"
-    + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
-    + "This is free software: you are free to change and redistribute it.\n"
-    + "There is NO WARRANTY, to the extent permitted by law.\n"
-    + "\n"
-    + "Written by Stuart Kemp and David MacKenzie.\n"
+    UsageText("missing operand after " + quoted)
   }
 
-  /** Returns the diagnostic text for an input error. */
-  function ReadErrnoText(err: BenchWorld.IOError): string
+  // Numbers, as strtoimax and strtoumax read a whole argument
+
+  predicate Blank(ch: char)
   {
-    match err
-    case NoSuchFile => "No such file or directory"
-    case IsDirectory => "Is a directory"
-    case NotDirectory => "Not a directory"
-    case PermissionDenied => "Permission denied"
-    case InvalidPath => "Too many levels of symbolic links"
-    case Other(msg) => msg
-    case ReadFailure(_, message, _, _) => message
-    case NativeFailure(_, message) => message
-    case WriteFailure(_, message, _, _) => message
-    case StreamFailure(_, message, _, _) => message
-    case TimeParseFailure(message, _, _) => message
+    ch == ' ' || '\t' <= ch <= '\r'
   }
 
-  /** Returns the diagnostic text for a supported write errno. */
-  function WriteErrnoText(err: int): string
+  predicate Digit(ch: char)
   {
-    if err == Errno.ENOENT then "No such file or directory"
-    else if err == Errno.EACCES then "Permission denied"
-    else if err == Errno.ENOTDIR then "Not a directory"
-    else if err == Errno.EISDIR then "Is a directory"
-    else if err == Errno.EFBIG then "File too large"
-    else if err == Errno.ENOSPC then "No space left on device"
-    else if err == Errno.ELOOP then "Too many levels of symbolic links"
-    else "unknown error"
+    '0' <= ch <= '9'
   }
 
-  /** Formats a stdin read error or a named input file open error. */
-  function ReadErrorMessage(input: Schema.Input, err: BenchWorld.IOError): BenchWorld.Bytes
+  // `text` is blanks, then `sign`, then the digits.
+  ghost predicate Numeral(text: string, sign: string, digits: string)
+  {
+    (sign == "" || sign == "+" || sign == "-") && digits != "" && (forall c | c in digits :: Digit(c)) &&
+    exists blanks: string :: (forall c | c in blanks :: Blank(c)) && text == blanks + sign + digits
+  }
+
+  ghost predicate IsNumeral(text: string)
+  {
+    exists sign: string, digits: string :: Numeral(text, sign, digits)
+  }
+
+  function DigitsValue(digits: string): int
+    requires forall c | c in digits :: Digit(c)
+  {
+    if digits == "" then 0
+    else 10 * DigitsValue(digits[..|digits| - 1]) + (digits[|digits| - 1] as int - '0' as int)
+  }
+
+  // The values of -n that GNU accepts: 0 to INT_MAX.
+  ghost predicate DigitsAccepted(text: string)
+  {
+    exists sign: string, digits: string ::
+      Numeral(text, sign, digits) && DigitsValue(digits) <= if sign == "-" then 0 else 2147483647
+  }
+
+  function InvalidDigitsText(quoted: Bytes, outOfRange: bool): Bytes
+  {
+    "csplit: invalid number: " + quoted +
+    (if outOfRange then ": Value too large for defined data type" else "") + "\n"
+  }
+
+  // The first -n that GNU refuses ends the run.
+  ghost predicate BadDigits(given: seq<DigitsGiven>, report: Report)
+  {
+    exists k | 0 <= k < |given| ::
+      (forall j | 0 <= j < k :: DigitsAccepted(given[j].text)) && !DigitsAccepted(given[k].text) &&
+      exists numeral: bool ::
+        (numeral <==> IsNumeral(given[k].text)) &&
+        report == Rejected(InvalidDigitsText(C.QuoteArgumentResult(Utf8.Encode(given[k].text)), numeral), 1)
+  }
+
+  // The line number that a PATTERN gives: a number without a minus sign, up to INTMAX_MAX.
+  ghost predicate LineNumber(text: string, n: nat)
+  {
+    exists sign: string, digits: string ::
+      Numeral(text, sign, digits) && sign != "-" && n == DigitsValue(digits) && n <= 9223372036854775807
+  }
+
+  // Patterns
+
+  // A PATTERN that the benchmark leaves out: a regular expression, or a repeat count after another PATTERN.
+  predicate LeftOut(patterns: seq<string>, k: nat)
+    requires k < |patterns|
+  {
+    var pattern := patterns[k];
+    pattern != "" && (pattern[0] == '/' || pattern[0] == '%' || (pattern[0] == '{' && 0 < k))
+  }
+
+  // The quoted form of an argument, as quote() prints it.
+  ghost function Quoted(text: string): Bytes
+  {
+    C.QuoteArgumentResult(Utf8.Encode(text))
+  }
+
+  function LeftOutText(quoted: Bytes): Bytes
+  {
+    CliText.NotSupportedText("csplit", "pattern " + quoted)
+  }
+
+  function InvalidPatternText(quoted: Bytes): Bytes
+  {
+    "csplit: " + quoted + ": invalid pattern\n"
+  }
+
+  function ZeroLineText(pattern: string): Bytes
+  {
+    "csplit: " + Utf8.Encode(pattern) + ": line number must be greater than zero\n"
+  }
+
+  function SmallerLineText(quoted: Bytes, previous: nat): Bytes
+  {
+    "csplit: line number " + quoted +
+    " is smaller than preceding line number, " + Utf8.Encode(Decimal.NatText(previous)) + "\n"
+  }
+
+  function SameLineText(quoted: Bytes): Bytes
+  {
+    "csplit: warning: line number " + quoted +
+    " is the same as preceding line number\n"
+  }
+
+  // PATTERN `k` is a line number that is not smaller than the one before it.
+  ghost predicate Accepted(patterns: seq<string>, numbers: seq<nat>, k: nat)
+    requires k < |numbers| <= |patterns|
+  {
+    !LeftOut(patterns, k) && LineNumber(patterns[k], numbers[k]) && numbers[k] > 0 &&
+    (k == 0 || numbers[k - 1] <= numbers[k])
+  }
+
+  // Why the PATTERN after the accepted ones is not accepted.
+  ghost predicate Refused(patterns: seq<string>, numbers: seq<nat>, fault: Bytes)
+    requires |numbers| < |patterns|
+  {
+    var k := |numbers|;
+    var pattern := patterns[k];
+    if LeftOut(patterns, k) then fault == LeftOutText(Quoted(pattern))
+    else if forall n: nat :: !LineNumber(pattern, n) then fault == InvalidPatternText(Quoted(pattern))
+    else exists n: nat ::
+           LineNumber(pattern, n) &&
+           if n == 0 then fault == ZeroLineText(pattern)
+           else 0 < k && n < numbers[k - 1] && fault == SmallerLineText(Quoted(pattern), numbers[k - 1])
+  }
+
+  // GNU reads the PATTERNs in order and ends at the first one that it does not accept, with `fault`.
+  ghost predicate PatternsRead(patterns: seq<string>, numbers: seq<nat>, fault: Bytes)
+  {
+    |numbers| <= |patterns| &&
+    (forall k: nat {:trigger Accepted(patterns, numbers, k)} | k < |numbers| :: Accepted(patterns, numbers, k)) &&
+    if |numbers| == |patterns| then fault == [] else Refused(patterns, numbers, fault)
+  }
+
+  // GNU warns about each accepted line number that is the same as the one before it.
+  ghost predicate Warned(patterns: seq<string>, numbers: seq<nat>, warnings: Bytes)
+    requires |numbers| <= |patterns|
+  {
+    exists lines: seq<Bytes> ::
+      |lines| == |numbers| && warnings == Concat(lines) &&
+      forall k: nat {:trigger lines[k]} | k < |numbers| ::
+        lines[k] == if 0 < k && numbers[k] == numbers[k - 1] then SameLineText(Quoted(patterns[k])) else []
+  }
+
+  // Pieces
+
+  // Line `line` starts at `offset`. An offset at the end of the data means that there is no such line.
+  ghost predicate LineOffset(data: Bytes, line: nat, offset: nat)
+  {
+    if line <= 1 then offset == 0
+    else if multiset(data)['\n'] < line - 1 then offset == |data|
+    else 0 < offset <= |data| && data[offset - 1] == '\n' && multiset(data[..offset])['\n'] == line - 1
+  }
+
+  ghost predicate LineExists(data: Bytes, line: nat)
+  {
+    exists offset: nat :: offset < |data| && LineOffset(data, line, offset)
+  }
+
+  // Whether every line number names a line, or the first one that does not.
+  datatype Missing = AllFound | NoLine(line: nat)
+
+  // The pieces of the data. Piece k ends where line numbers[k] starts. If there is no such line, piece k takes the
+  // rest of the data and is the last one.
+  ghost predicate Split(data: Bytes, numbers: seq<nat>, pieces: seq<Bytes>, missing: Missing)
+  {
+    0 < |pieces| <= |numbers| + 1 &&
+    (exists cuts: seq<nat> {:trigger CutsAt(data, numbers, pieces, cuts)} :: CutsAt(data, numbers, pieces, cuts)) &&
+    match missing
+    case AllFound => |pieces| == |numbers| + 1
+    case NoLine(line) => |pieces| <= |numbers| && line == numbers[|pieces| - 1] && LineOffset(data, line, |data|)
+  }
+
+  // Piece k is the data from cuts[k] to cuts[k + 1], which is where line numbers[k] starts for every piece but the
+  // last one.
+  ghost predicate CutsAt(data: Bytes, numbers: seq<nat>, pieces: seq<Bytes>, cuts: seq<nat>)
+  {
+    0 < |pieces| <= |numbers| + 1 && |cuts| == |pieces| + 1 && cuts[0] == 0 && cuts[|pieces|] == |data| &&
+    (forall k: nat {:trigger pieces[k]} | k < |pieces| ::
+       cuts[k] <= cuts[k + 1] <= |data| && pieces[k] == data[cuts[k]..cuts[k + 1]]) &&
+    forall k: nat {:trigger numbers[k]} | k < |pieces| - 1 ::
+      LineOffset(data, numbers[k], cuts[k + 1]) && cuts[k + 1] < |data|
+  }
+
+  // Input
+
+  function InputOf(operand: string): Input
+  {
+    if operand == "-" then Stdin else File(operand)
+  }
+
+  function OpenErrorText(quoted: Bytes, reason: string): Bytes
+  {
+    "csplit: cannot open " + quoted + " for reading: " + Utf8.Encode(reason) + "\n"
+  }
+
+  function ReadErrorText(reason: string): Bytes
+  {
+    "csplit: read error: " + Utf8.Encode(reason) + "\n"
+  }
+
+  // A FILE that was opened, or standard input, failed to deliver its end: GNU never takes a last line without
+  // newline.
+  predicate Broke(input: Input, read: IOResult<Bytes>)
+  {
+    read.Err? && (input.Stdin? || C.ReadResultStage(read) == ReadFailed)
+  }
+
+  // The bytes that GNU splits: all of them, or the complete lines of what a broken read delivered.
+  ghost predicate Usable(input: Input, read: IOResult<Bytes>, text: Bytes)
+  {
+    var data := C.ReadResultData(read);
+    if Broke(input, read) then
+      |text| <= |data| && text == data[..|text|] && (text == [] || text[|text| - 1] == '\n') && '\n' !in data[|text|..]
+    else text == data
+  }
+
+  // With a PATTERN that GNU does not accept, FILE is still opened first.
+  ghost predicate Declined(
+    fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, stdin: InputState, input: Input,
+    diagnostics: Bytes, report: Report)
+  {
+    var probed := if input.File? then C.ObservedOpenReadFileResultFields(fs, stdin, streams, input.path)
+                  else Result.Ok([]);
+    if input.File? && C.ReadResultStage(probed) == OpenFailed then
+      report == Rejected(OpenErrorText(C.QuoteafPathResult(input.path), ErrorReason(probed.e)), 1)
+    else report == Rejected(diagnostics, 1)
+  }
+
+  // Which files the input and the outputs are
+
+  datatype Calls = Calls(times: StatusTimeObservations, failures: NativeFailureRequest -> int)
+
+  // The status of `path` as one status call gives it.
+  ghost predicate StatusOf(calls: Calls, fs: FileSystem, path: Path, found: bool, status: FileStatus, err: int)
+  {
+    exists ordinal: nat, next: nat ::
+      C.GetFileStatusSpec(calls.times, calls.failures, ordinal, next, fs, path, true, found, status, err)
+  }
+
+  // The identity of the input file, if the system tells it.
+  ghost predicate InputFile(
+    calls: Calls, fs: FileSystem, stdinFile: IOResult<StandardFile>, input: Input, known: bool, key: HostInodeKey)
   {
     match input
-    case Stdin => "csplit: read error: " + Utf8.Encode(ReadErrnoText(err)) + "\n"
+    case Stdin => known == stdinFile.Ok? && (known ==> key == stdinFile.v.hostKey)
     case File(path) =>
-      "csplit: cannot open " + SE.SpecQuoteAfBytes(Utf8.Encode(path)) +
-      " for reading: " + Utf8.Encode(ReadErrnoText(err)) + "\n"
+      exists status: FileStatus, err: int ::
+        StatusOf(calls, fs, path, known, status, err) && (known ==> key == status.hostKey)
   }
 
-  /** Formats an output file error with its path and errno text. */
-  function WriteErrorMessage(path: BenchWorld.Path, err: int): BenchWorld.Bytes
+  // Whether the output `name` is the input file. Opening such an output truncates the input.
+  ghost predicate IsInput(
+    calls: Calls, fs: FileSystem, stdinFile: IOResult<StandardFile>, input: Input, name: Path, same: bool)
   {
-    "csplit: " + SE.SpecQuoteFBytes(Utf8.Encode(path)) +
-    ": " + Utf8.Encode(WriteErrnoText(err)) + "\n"
+    exists found: bool, status: FileStatus, err: int, known: bool, key: HostInodeKey ::
+      StatusOf(calls, fs, name, found, status, err) && InputFile(calls, fs, stdinFile, input, known, key) &&
+      same == (found && status.kind.RegularKind? && known && status.hostKey == key)
   }
 
-  /** Formats the error for a zero line-number pattern. */
-  function ZeroLineMessage(line: nat): BenchWorld.Bytes
+  // What GNU gets from the input. If the first output is the input, it is empty when GNU reads it.
+  ghost predicate Taken(
+    fs: FileSystem, streams: TrustedStreamRequest -> TrustedStreamResult, input: Input, overwritten: bool,
+    before: InputState, after: InputState, read: IOResult<Bytes>)
   {
-    "csplit: " + Schema.DigitsNat(line) + ": line number must be greater than zero\n"
+    if overwritten then read == Result.Ok([]) && after == before
+    else InputRead(input, fs, streams, before, after, read)
   }
 
-  /** Formats the error for a line number smaller than its predecessor. */
-  function BackwardLineMessage(current: nat, previous: nat): BenchWorld.Bytes
+  // An input of more than FirstRead bytes that is also a later output is truncated while GNU still reads it. The
+  // benchmark refuses it. `clash` is the first such output, or the number of pieces.
+  ghost predicate Clash(
+    calls: Calls, fs: FileSystem, stdinFile: IOResult<StandardFile>, input: Input, size: nat, count: nat, clash: nat)
   {
-    "csplit: line number '" + Schema.DigitsNat(current) + "' is smaller than preceding line number, " +
-    Schema.DigitsNat(previous) + "\n"
-  }
-
-  /** Formats the error for a line-number pattern beyond the input. */
-  function OutOfRangeMessage(line: nat): BenchWorld.Bytes
-  {
-    "csplit: '" + Schema.DigitsNat(line) + "': line number out of range\n"
-  }
-
-  /** Formats the warning for consecutive equal line-number patterns. */
-  function DuplicateWarning(line: nat): BenchWorld.Bytes
-  {
-    "csplit: warning: line number '" + Schema.DigitsNat(line) + "' is the same as preceding line number\n"
-  }
-
-  /** Formats an output piece's byte count followed by a newline. */
-  function CountLine(n: nat): BenchWorld.Bytes
-  {
-    Schema.DigitsNat(n) + "\n"
-  }
-
-  /** Returns the xx-prefixed output name with at least two decimal digits. */
-  function OutputName(index: nat): BenchWorld.Path
-  {
-    if index < 10 then
-      "xx0" + Schema.DigitsNat(index)
+    if size <= FirstRead then clash == count
     else
-      "xx" + Schema.DigitsNat(index)
+      1 <= clash <= count &&
+      (forall j: nat {:trigger OutputName(j)} | 1 <= j < clash ::
+         IsInput(calls, fs, stdinFile, input, OutputName(j), false)) &&
+      (clash < count ==> IsInput(calls, fs, stdinFile, input, OutputName(clash), true))
   }
 
-  /** Requires the first count line-number patterns to be positive and nondecreasing. */
-  ghost predicate ValidNumberPrefix(lines: seq<nat>, count: nat)
+  function ClashText(quoted: Bytes): Bytes
   {
-    count <= |lines| &&
-    forall i :: 0 <= i < count ==>
-                  lines[i] > 0 &&
-                  (i == 0 || lines[i - 1] <= lines[i])
+    CliText.NotSupportedText("csplit", "an input of more than 8190 bytes that is output file " + quoted)
   }
 
-  /** Relates the valid numeric prefix to success or the first invalid line number. */
-  ghost predicate NumberStatusAtRelation(
-    lines: seq<nat>,
-    status: NumberStatus,
-    processed: nat
-  )
+  // Outputs
+
+  function OutputName(index: nat): Path
   {
-    processed <= |lines| &&
-    ValidNumberPrefix(lines, processed) &&
-    match status
-    case NumbersOk =>
-      processed == |lines|
-    case NumberZero =>
-      processed < |lines| &&
-      lines[processed] == 0
-    case NumberBackwards(current, previous) =>
-      0 < processed < |lines| &&
-      lines[processed] > 0 &&
-      current == lines[processed] &&
-      previous == lines[processed - 1] &&
-      current < previous
+    "xx" + (if index < 10 then "0" else "") + Decimal.NatText(index)
   }
 
-  /** Relates a line number to its starting byte offset, capped at the input length. */
-  ghost predicate LineCutRelation(data: BenchWorld.Bytes, line: nat, cut: nat)
+  function CountText(size: nat): Bytes
   {
-    if line <= 1 then
-      cut == 0
-    else if multiset(data)['\n'] < line - 1 then
-      cut == |data|
-    else
-      0 < cut <= |data| &&
-      data[cut - 1] == '\n' &&
-      multiset(data[..cut])['\n'] == line - 1
+    Utf8.Encode(Decimal.NatText(size)) + "\n"
   }
 
-  /** Requires the pieces to partition the input at consecutive byte offsets. */
-  ghost predicate PiecePartitionRelation(
-    data: BenchWorld.Bytes,
-    pieces: seq<BenchWorld.Bytes>,
-    cuts: seq<nat>
-  )
+  // One count line on standard output for each piece.
+  ghost predicate Counted(pieces: seq<Bytes>, counts: seq<Part>)
   {
-    |cuts| == |pieces| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |data| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |pieces| ==>
-                                     cuts[i] <= cuts[i + 1] <= |data| &&
-                                     pieces[i] == data[cuts[i]..cuts[i + 1]]
+    |counts| == |pieces| && forall i: nat {:trigger counts[i]} | i < |pieces| :: counts[i] == Out(CountText(|pieces[i]|))
   }
 
-  // Deferred GNU behavior: regular-expression contexts, repeat counts, custom
-  // prefixes/suffixes, suppress-matched, quiet mode, and eliding empty files are
-  // outside this benchmark slice.  The formal relation intentionally covers
-  // decoded numeric line patterns and their write/cleanup transitions.
-  /** Partitions the input at the cuts before the first out-of-range pattern. */
-  ghost predicate SplitPlanRelation(
-    data: BenchWorld.Bytes,
-    lines: seq<nat>,
-    plan: SplitPlan
-  )
+  // What the writes of the run depend on besides the files.
+  datatype Writer = Writer(umask: bv32, now: int, credentials: ProcessCredentials,
+                           trusted: TrustedFilesystemRequest -> TrustedFilesystemResult)
+
+  // One output as GNU makes it: created or truncated, written and closed.
+  datatype Write = Write(after: FileSystem, err: int, committed: nat, stage: FileWriteStage)
+
+  ghost predicate WriteMade(writer: Writer, before: FileSystem, name: Path, data: Bytes, write: Write)
   {
-    var pieces := plan.pieces;
-    0 < |pieces| <= |lines| + 1 &&
-    var accepted := |pieces| - 1;
-    (exists cuts: seq<nat> ::
-       PiecePartitionRelation(data, pieces, cuts) &&
-       (forall i :: 0 <= i < accepted ==>
-                      LineCutRelation(data, lines[i], cuts[i + 1]) &&
-                      cuts[i + 1] < |data|)) &&
-    match plan
-    case SplitComplete(_) => accepted == |lines|
-    case SplitOutOfRange(_, line) =>
-      accepted < |lines| &&
-      line == lines[accepted] &&
-      LineCutRelation(data, line, |data|)
+    C.WriteFileSpec(before, writer.umask, writer.now, writer.credentials, writer.trusted, write.after, name, data,
+                    write.err == 0, write.err, write.committed, write.stage)
   }
 
-  /** Relates ordered byte fragments to their concatenation and boundary offsets. */
-  ghost predicate FragmentsConcatenate(
-    fragments: seq<BenchWorld.Bytes>,
-    combined: BenchWorld.Bytes,
-    cuts: seq<nat>
-  )
+  // GNU writes the pieces in order and stops at the first one that fails.
+  ghost predicate Written(writer: Writer, before: FileSystem, pieces: seq<Bytes>, writes: seq<Write>)
   {
-    |cuts| == |fragments| + 1 &&
-    cuts[0] == 0 &&
-    cuts[|cuts| - 1] == |combined| &&
-    forall i {:trigger cuts[i]} :: 0 <= i < |fragments| ==>
-                                     cuts[i] <= cuts[i + 1] <= |combined| &&
-                                     cuts[i + 1] == cuts[i] + |fragments[i]| &&
-                                     combined[cuts[i]..cuts[i + 1]] == fragments[i]
+    0 < |writes| <= |pieces| &&
+    (forall i: nat {:trigger writes[i]} | i < |writes| ::
+       WriteMade(writer, if i == 0 then before else writes[i - 1].after, OutputName(i), pieces[i], writes[i])) &&
+    (forall i: nat {:trigger writes[i]} | i < |writes| - 1 :: writes[i].err == 0) &&
+    (writes[|writes| - 1].err == 0 ==> |writes| == |pieces|)
   }
 
-  /** Relates line-number patterns to warnings for consecutive duplicates. */
-  ghost predicate DuplicateWarningsRelation(
-    lines: seq<nat>,
-    warnings: BenchWorld.Bytes
-  )
+  // The bytes of a piece that are still in GNU's buffer when it closes the file: those after the last full block,
+  // or a full block, unless a longer last line went out directly.
+  function HeldForClose(piece: Bytes): nat
   {
-    exists fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      |fragments| == |lines| &&
-      (forall i :: 0 <= i < |lines| ==>
-                     fragments[i] ==
-                     if i > 0 && lines[i] == lines[i - 1]
-                     then DuplicateWarning(lines[i])
-                     else []) &&
-      FragmentsConcatenate(fragments, warnings, cuts)
+    if |piece| % Block != 0 then |piece| % Block
+    else if piece == [] || '\n' !in piece[(if |piece| <= Block then 0 else |piece| - Block - 1)..|piece| - 1] then 0
+    else Block
   }
 
-  /** Combines numeric-pattern validation with warnings from the valid prefix. */
-  ghost predicate NumberAnalysisRelation(
-    lines: seq<nat>,
-    status: NumberStatus,
-    processed: nat,
-    warnings: BenchWorld.Bytes
-  )
+  // GNU sees the failure while it takes the piece in.
+  predicate FailsEarly(piece: Bytes, write: Write)
   {
-    NumberStatusAtRelation(lines, status, processed) &&
-    DuplicateWarningsRelation(lines[..processed], warnings)
+    write.stage == WriteFailed && write.committed + HeldForClose(piece) < |piece|
   }
 
-  /** Returns the observed remaining stdin, preserving it for file input. */
-  ghost function ReadStdinAfterFields(input: Schema.Input, preStdin: BenchWorld.Bytes, preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult): BenchWorld.Bytes
+  // `named` is the file name as it is, or quoted after "write error for".
+  function PieceErrorText(named: Bytes, early: bool, reason: string): Bytes
   {
-    match input
-    case Stdin => IOContract.ObservedReadStdinRemainingFields(preStdin, preStreams)
-    case File(_) => preStdin
+    "csplit: " + (if early then "write error for " else "") + named + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  /** Returns the observed read result for stdin or the named input file. */
-  ghost function ReadResultFields(
-    input: Schema.Input,
-    preFs: BenchWorld.FileSystem,
-    preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    preStdin: BenchWorld.Bytes
-  ): BenchWorld.IOResult<BenchWorld.Bytes>
+  function RemoveErrorText(name: Path, reason: string): Bytes
   {
-    match input
-    case Stdin => IOContract.ObservedReadStdinResultFields(preStdin, preStreams)
-    case File(path) => IOContract.ObservedReadFileResultFields(preFs, preStreams, path)
+    "csplit: " + Utf8.Encode(name) + ": " + Utf8.Encode(reason) + "\n"
   }
 
-  /** Returns the read result, deferring stdin reads for invalid numeric patterns. */
-  ghost function DeferredReadResultFields(raw: Schema.CsplitCmdRaw,
-                                          preFs: BenchWorld.FileSystem,
-                                          preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-                                          preStdin: BenchWorld.Bytes): BenchWorld.IOResult<BenchWorld.Bytes>
+  // One removal after a failure, and its diagnostic. A file that is gone already is no error.
+  ghost predicate Removal(
+    writer: Writer, calls: Calls, before: FileSystem, name: Path, after: FileSystem, note: Part)
   {
-    if raw.input.Stdin? && !ValidNumberPrefix(raw.lineNumbers, |raw.lineNumbers|) then
-      Result.Ok(preStdin)
-    else ReadResultFields(raw.input, preFs, preStreams, preStdin)
+    exists ok: bool, err: int ::
+      C.DeletePathSpec(before, writer.now, calls.failures, after, name, ok, err) &&
+      note == Diag(if ok || err == Errnos.ENOENT then [] else RemoveErrorText(name, C.CLocaleErrnoTextResult(err)))
   }
 
-  // A failed open preserves its entry; a failed write/close attempts to remove the output.
-  datatype FileStep = FileStep(state: BenchWorld.FileSystem, ok: bool, err: int)
-  datatype FileTrace = FileTrace(start: BenchWorld.FileSystem, steps: seq<FileStep>)
-  datatype WriteRun = WriteRun(writes: FileTrace, cleanup: FileTrace)
-
-  // A trace has one more state than operation results, including its initial state.
-  /** Returns the filesystem state at a trace position, including the initial state. */
-  ghost function StateAt(trace: FileTrace, position: nat): BenchWorld.FileSystem
-    requires position <= |trace.steps|
+  // GNU removes the `created` outputs, the newest first.
+  ghost predicate Removed(
+    writer: Writer, calls: Calls, created: nat, before: FileSystem, after: FileSystem, notes: seq<Part>)
   {
-    if position == 0 then trace.start else trace.steps[position - 1].state
+    exists states: seq<FileSystem> ::
+      |states| == created + 1 && states[0] == before && states[created] == after && |notes| == created &&
+      forall j: nat {:trigger notes[j]} | j < created ::
+        Removal(writer, calls, states[j], OutputName(created - 1 - j), states[j + 1], notes[j])
   }
 
-  /** Returns the filesystem state after the final traced operation. */
-  ghost function EndState(trace: FileTrace): BenchWorld.FileSystem
+  // The run
+
+  // The number as GNU prints it again from its value.
+  function OutOfRangeText(quoted: Bytes): Bytes
   {
-    StateAt(trace, |trace.steps|)
+    "csplit: " + quoted + ": line number out of range\n"
   }
 
-  /** Relates each attempted piece write to its filesystem state and write result. */
-  twostate predicate WriteAttemptsRelation(io: BenchIO.IO,
-                                           pieces: seq<BenchWorld.Bytes>, index: nat,
-                                           new writes: FileTrace)
+  // GNU closes a piece before it sees that the next line is missing if the data has all the lines before it.
+  // Otherwise it sees the end of the data while the last file is open.
+  ghost predicate ClosedFirst(text: Bytes, missing: Missing)
   {
-    |writes.steps| <= |pieces| &&
-    forall i: nat | i < |writes.steps| ::
-      exists committed: nat, stage: BenchWorld.FileWriteStage
-        {:trigger IOContract.WriteFileSpec(StateAt(writes, i), old(io.props()), old(io.now()),
-                                           old(io.credentials()), old(io.trustedFilesystem()), writes.steps[i].state,
-                                           OutputName(index + i), pieces[i], writes.steps[i].ok, writes.steps[i].err, committed, stage)} ::
-        IOContract.WriteFileSpec(StateAt(writes, i), old(io.props()), old(io.now()),
-                                 old(io.credentials()), old(io.trustedFilesystem()), writes.steps[i].state,
-                                 OutputName(index + i), pieces[i], writes.steps[i].ok, writes.steps[i].err,
-                                 committed, stage)
+    missing.NoLine? && 1 < missing.line && LineExists(text, missing.line - 1)
   }
 
-  // Outputs are removed in reverse order. Failed deletions remain visible in the trace.
-  /** Relates reverse-order output deletions to their filesystem states and results. */
-  twostate predicate CleanupRelation(io: BenchIO.IO, index: nat, new cleanup: FileTrace)
+  // What GNU prints after the warnings, in print order: the count of each piece that it closed and what ends the
+  // run. A missing line or a broken read is reported before the last count, unless that file was closed first.
+  ghost predicate Printing(
+    input: Input, read: IOResult<Bytes>, text: Bytes, pieces: seq<Bytes>, missing: Missing, writes: seq<Write>,
+    counts: seq<Part>, parts: seq<Part>)
+    requires 0 < |writes| <= |pieces|
   {
-    forall i: nat | i < |cleanup.steps| ::
-      IOContract.DeletePathSpec(StateAt(cleanup, i), old(io.now()), old(io.trustedNativeFailures()),
-                                cleanup.steps[i].state, OutputName(index + |cleanup.steps| - 1 - i),
-                                cleanup.steps[i].ok, cleanup.steps[i].err)
+    var last := writes[|writes| - 1];
+    var end := if Broke(input, read) then ReadErrorText(ErrorReason(read.e))
+               else if missing.NoLine? then OutOfRangeText(Quoted(Decimal.NatText(missing.line))) else [];
+    var closed := ClosedFirst(text, missing);
+    if last.err != 0 then
+      var early := FailsEarly(pieces[|writes| - 1], last);
+      var name := OutputName(|writes| - 1);
+      parts == counts +
+      (if |writes| == |pieces| && last.stage != WriteOpenFailed && !early && !closed then [Diag(end)] else []) +
+      [Diag(PieceErrorText(
+              if early then C.QuoteafPathResult(name) else Utf8.Encode(name),
+              early, C.CLocaleErrnoTextResult(last.err)))]
+    else if Broke(input, read) then
+      |counts| > 0 &&
+      parts == if closed then counts + [Diag(end)] else counts[..|counts| - 1] + [Diag(end), counts[|counts| - 1]]
+    else if missing.NoLine? then parts == [Diag(end)] + counts
+    else parts == counts + (if read.Err? then [Diag(ReadErrorText(ErrorReason(read.e)))] else [])
   }
 
-  // A failed open leaves its entry; a failed write or close attempts to remove it.
-  /** Relates a failed write to cleanup, preserving the entry after an open failure. */
-  twostate predicate FailedWriteCleanupRelation(io: BenchIO.IO,
-                                                pieces: seq<BenchWorld.Bytes>, index: nat,
-                                                new history: WriteRun)
-    requires 0 < |history.writes.steps| <= |pieces|
+  // The pieces are written. After any failure GNU removes the files that it created.
+  ghost predicate Produced(
+    writer: Writer, calls: Calls, before: FileSystem, input: Input, read: IOResult<Bytes>, text: Bytes,
+    pieces: seq<Bytes>, missing: Missing, warnings: Bytes, after: FileSystem, report: Report)
   {
-    var last := |history.writes.steps| - 1;
-    var writes := history.writes;
-    exists committed: nat, stage: BenchWorld.FileWriteStage
-      {:trigger IOContract.WriteFileSpec(StateAt(writes, last), old(io.props()), old(io.now()),
-                                         old(io.credentials()), old(io.trustedFilesystem()), writes.steps[last].state,
-                                         OutputName(index + last), pieces[last], false, writes.steps[last].err, committed, stage)} ::
-      IOContract.WriteFileSpec(StateAt(writes, last), old(io.props()), old(io.now()),
-                               old(io.credentials()), old(io.trustedFilesystem()), writes.steps[last].state,
-                               OutputName(index + last), pieces[last], false, writes.steps[last].err, committed, stage) &&
-      (if stage == BenchWorld.WriteOpenFailed then history.cleanup.start == EndState(writes)
-       else exists ok: bool, err: int
-              {:trigger IOContract.DeletePathSpec(EndState(writes), old(io.now()), old(io.trustedNativeFailures()),
-                                                  history.cleanup.start, OutputName(index + last), ok, err)} ::
-              IOContract.DeletePathSpec(EndState(writes), old(io.now()), old(io.trustedNativeFailures()),
-                                        history.cleanup.start, OutputName(index + last), ok, err))
+    exists writes: seq<Write> {:trigger Written(writer, before, pieces, writes)} ::
+      Written(writer, before, pieces, writes) &&
+      var last := writes[|writes| - 1];
+      var closed: nat := if last.err == 0 then |writes| else |writes| - 1;
+      var failed := last.err != 0 || missing.NoLine? || read.Err?;
+      var created: nat := if !failed then 0
+                          else if last.err != 0 && last.stage == WriteOpenFailed then closed else |writes|;
+      exists counts: seq<Part>, parts: seq<Part>, notes: seq<Part>
+        {:trigger Printing(input, read, text, pieces, missing, writes, counts, parts),
+        Removed(writer, calls, created, last.after, after, notes)} ::
+        Counted(pieces[..closed], counts) &&
+        Printing(input, read, text, pieces, missing, writes, counts, parts) &&
+        Removed(writer, calls, created, last.after, after, notes) &&
+        report == Report([Diag(warnings)] + parts + notes, if failed then 1 else 0)
   }
 
-  /** Relates the first count pieces to their newline-separated byte counts. */
-  ghost predicate CountOutputRelation(pieces: seq<BenchWorld.Bytes>, count: nat,
-                                      output: BenchWorld.Bytes)
+  // A run whose PATTERNs GNU accepts.
+  ghost predicate SplitRun(
+    writer: Writer, calls: Calls, streams: TrustedStreamRequest -> TrustedStreamResult,
+    stdinFile: IOResult<StandardFile>, fs: FileSystem, before: InputState, input: Input, numbers: seq<nat>,
+    warnings: Bytes, after: InputState, fs2: FileSystem, report: Report)
   {
-    count <= |pieces| &&
-    exists fragments: seq<BenchWorld.Bytes>, cuts: seq<nat> ::
-      |fragments| == count &&
-      (forall i :: 0 <= i < count ==> fragments[i] == CountLine(|pieces[i]|)) &&
-      FragmentsConcatenate(fragments, output, cuts)
-  }
-
-  /** Relates a write and cleanup trace to file effects, output, diagnostics, and exit status. */
-  twostate predicate WriteTraceWitnessRelation(io: BenchIO.IO,
-                                               pieces: seq<BenchWorld.Bytes>, index: nat,
-                                               terminalError: BenchWorld.Bytes,
-                                               hasTerminalError: bool,
-                                               new history: WriteRun,
-                                               stdout: BenchWorld.Bytes,
-                                               stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    var writes := history.writes;
-    var cleanup := history.cleanup;
-    var attempted := |writes.steps|;
-    writes.start == old(io.fs()) &&
-    WriteAttemptsRelation(io, pieces, index, writes) &&
-    (forall i: nat | i + 1 < attempted :: writes.steps[i].ok) &&
-    if attempted > 0 && !writes.steps[attempted - 1].ok then
-      CountOutputRelation(pieces, attempted - 1, stdout) &&
-      FailedWriteCleanupRelation(io, pieces, index, history) &&
-      |cleanup.steps| == attempted - 1 && CleanupRelation(io, index, cleanup) &&
-      EndState(cleanup) == io.fs() &&
-      stderr == WriteErrorMessage(OutputName(index + attempted - 1), writes.steps[attempted - 1].err) &&
-      exit == 1
-    else
-      attempted == |pieces| &&
-      (forall i: nat | i < attempted :: writes.steps[i].ok) &&
-      CountOutputRelation(pieces, attempted, stdout) &&
-      if hasTerminalError then
-        cleanup.start == EndState(writes) && |cleanup.steps| == attempted &&
-        CleanupRelation(io, index, cleanup) && EndState(cleanup) == io.fs() &&
-        stderr == terminalError && exit == 1
+    exists overwritten: bool, read: IOResult<Bytes>, taken: InputState ::
+      IsInput(calls, fs, stdinFile, input, OutputName(0), overwritten) &&
+      Taken(fs, streams, input, overwritten, before, taken, read) && after.bytes == taken.bytes &&
+      var probed := if overwritten && input.File? then C.ObservedOpenReadFileResultFields(fs, before, streams, input.path)
+                    else read;
+      if input.File? && C.ReadResultStage(probed) == OpenFailed then
+        fs2 == fs && report == Rejected(OpenErrorText(C.QuoteafPathResult(input.path), ErrorReason(probed.e)), 1)
       else
-        EndState(writes) == io.fs() && stderr == [] && exit == 0
+        exists text: Bytes, pieces: seq<Bytes>, missing: Missing, clash: nat ::
+          Usable(input, read, text) && Split(text, numbers, pieces, missing) &&
+          Clash(calls, fs, stdinFile, input, |C.ReadResultData(read)|, |pieces|, clash) &&
+          if clash < |pieces| then
+            fs2 == fs && report == Rejected(warnings + ClashText(C.QuoteafPathResult(OutputName(clash))), 1)
+          else Produced(writer, calls, fs, input, read, text, pieces, missing, warnings, fs2, report)
   }
 
-  /** Requires a write and cleanup trace explaining the specified observable result. */
-  twostate predicate WriteTraceRelation(io: BenchIO.IO,
-                                        pieces: seq<BenchWorld.Bytes>, index: nat,
-                                        terminalError: BenchWorld.Bytes, hasTerminalError: bool,
-                                        stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    exists history: WriteRun ::
-      WriteTraceWitnessRelation(io, pieces, index, terminalError, hasTerminalError,
-                                history, stdout, stderr, exit)
-  }
-
-  /** Specifies writing all pieces, including cleanup if an output write fails. */
-  twostate predicate WritePiecesSummary(io: BenchIO.IO,
-                                        pieces: seq<BenchWorld.Bytes>, index: nat,
-                                        stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    WriteTraceRelation(io, pieces, index, [], false, stdout, stderr, exit)
-  }
-
-  /** Specifies writing pieces before reporting an out-of-range pattern and cleaning up. */
-  twostate predicate WritePiecesThenErrorSummary(io: BenchIO.IO,
-                                                 pieces: seq<BenchWorld.Bytes>, index: nat, line: nat,
-                                                 stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    WriteTraceRelation(io, pieces, index, OutOfRangeMessage(line), true, stdout, stderr, exit)
-  }
-
-  /** Relates command input and file effects to planned output, diagnostics, and exit status. */
-  twostate predicate PreparedSpec(raw: Schema.CsplitCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
+  twostate predicate PreparedSpec(raw: CsplitCmdRaw, io: BenchIO.IO, report: Report)
     reads io.fsRegion, io.stdinRegion
   {
-    if raw.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
+    if exists given | given in raw.digits :: !DigitsAccepted(given.text) then
+      io.fs() == old(io.fs()) && io.stdin() == old(io.stdin()) && BadDigits(raw.digits, report)
+    else if !raw.mode.ModeRun? then
+      io.fs() == old(io.fs()) && io.stdin() == old(io.stdin()) &&
+      report == Printed(Utf8.Encode(if raw.mode.ModeHelp? then HelpText else VersionText), 0)
+    else if raw.digits != [] then
+      io.fs() == old(io.fs()) && io.stdin() == old(io.stdin()) &&
+      report == Rejected(CliText.UnsupportedOptionText("csplit", raw.digits[0].option), 1)
+    else if |raw.operands| < 2 then
+      io.fs() == old(io.fs()) && io.stdin() == old(io.stdin()) &&
+      report == Rejected(if raw.operands == [] then MissingInputText()
+                         else MissingPatternText(Quoted(raw.operands[0])), 1)
     else
-      match DeferredReadResultFields(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()))
-      case Err(err) =>
-        io.stdin() == ReadStdinAfterFields(raw.input, old(io.stdin()), old(io.trustedStreams())) &&
-        (if raw.input.Stdin? then
-           PartialStdinFailure(io, raw, err, plannedStdout, plannedStderr, exit)
-         else
-           io.fs() == old(io.fs()) && plannedStdout == [] &&
-           plannedStderr == ReadErrorMessage(raw.input, err) && exit == 1)
-      case Ok(data) =>
-        exists numberStatus: NumberStatus, processed: nat,
-          warnings: BenchWorld.Bytes ::
-          NumberAnalysisRelation(
-            raw.lineNumbers, numberStatus, processed, warnings
-          ) &&
-          match numberStatus
-          case NumberZero =>
-            io.fs() == old(io.fs()) &&
-            io.stdin() == old(io.stdin()) &&
-            plannedStdout == [] &&
-            plannedStderr ==
-            warnings + ZeroLineMessage(0) &&
-            exit == 1
-          case NumberBackwards(current, previous) =>
-            io.fs() == old(io.fs()) &&
-            io.stdin() == old(io.stdin()) &&
-            plannedStdout == [] &&
-            plannedStderr ==
-            warnings +
-            BackwardLineMessage(current, previous) &&
-            exit == 1
-          case NumbersOk =>
-            io.stdin() == ReadStdinAfterFields(raw.input, old(io.stdin()), old(io.trustedStreams())) &&
-            exists splitPlan: SplitPlan ::
-              SplitPlanRelation(data, raw.lineNumbers, splitPlan) &&
-              match splitPlan
-              case SplitOutOfRange(pieces, line) =>
-                exists writeErr: BenchWorld.Bytes ::
-                  WritePiecesThenErrorSummary(io, pieces, 0, line, plannedStdout, writeErr, exit) &&
-                  plannedStderr == warnings + writeErr
-              case SplitComplete(pieces) =>
-                exists writeErr: BenchWorld.Bytes ::
-                  WritePiecesSummary(io, pieces, 0, plannedStdout, writeErr, exit) &&
-                  plannedStderr == warnings + writeErr
+      var input := InputOf(raw.operands[0]);
+      var patterns := raw.operands[1..];
+      exists numbers: seq<nat>, fault: Bytes, warnings: Bytes ::
+        PatternsRead(patterns, numbers, fault) && Warned(patterns, numbers, warnings) &&
+        if fault != [] then
+          io.fs() == old(io.fs()) && io.stdin().bytes == old(io.stdin()).bytes &&
+          Declined(old(io.fs()), old(io.trustedStreams()), old(io.stdin()), input, warnings + fault, report)
+        else
+          SplitRun(
+            Writer(old(io.umask()), old(io.now()), old(io.credentials()), old(io.trustedFilesystem())),
+            Calls(io.statusObservations(), old(io.trustedNativeFailures())), old(io.trustedStreams()),
+            C.ObservedStandardFileResultFields(
+              old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput),
+            old(io.fs()), old(io.stdin()), input, numbers, warnings, io.stdin(), io.fs(), report)
   }
 
-  /** Formats a diagnostic for a standard output write failure. */
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode("csplit: write error: " + message + "\n")
-  }
-
-  /** Relates planned output to stream writes and the exit status, including write failures. */
-  twostate predicate Emit(io: BenchIO.IO,
-                          out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                          normalExit: int, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    var observations := old(io.trustedStreams());
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, old(io.stdout()), 0)
-                        else observations(BenchWorld.StreamWriteStdout(old(io.stdout()), out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, old(io.stderr()), 0)
-                        else observations(BenchWorld.StreamWriteStderr(old(io.stderr()), errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then io.stdout() == old(io.stdout()) else StreamContract.WriteStdoutSpec(
-       old(io.stdout()), observations, io.stdout(), out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then io.stderr() == old(io.stderr()) else StreamContract.WriteStderrSpec(
-       old(io.stderr()), observations, io.stderr(), errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then 1 else normalExit)
-  }
-
-  /** Specifies the command's file effects, input consumption, output streams, and exit status. */
-  twostate predicate Spec(raw: Schema.CsplitCmdRaw, io: BenchIO.IO, exit: int)
+  twostate predicate Spec(raw: CsplitCmdRaw, io: BenchIO.IO, exit: int)
     reads io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   out, diagnostics) &&
-      Emit(io, out, diagnostics, normalExit, exit)
-  }
-
-  /** Relates input bytes to their longest prefix ending at a complete newline. */
-  ghost predicate CompleteInputPrefixRelation(data: BenchWorld.Bytes, complete: BenchWorld.Bytes)
-  {
-    |complete| <= |data| && complete == data[..|complete|] &&
-    (complete == [] || complete[|complete| - 1] == '\n') &&
-    forall i: nat | |complete| <= i < |data| :: data[i] != '\n'
-  }
-
-  /** Relates partially read input to pieces formed from its complete lines. */
-  ghost predicate ReadFailurePiecesRelation(data: BenchWorld.Bytes, lines: seq<nat>,
-                                            pieces: seq<BenchWorld.Bytes>)
-  {
-    exists complete: BenchWorld.Bytes, plan: SplitPlan ::
-      CompleteInputPrefixRelation(data, complete) && SplitPlanRelation(complete, lines, plan) &&
-      pieces == plan.pieces
-  }
-
-  /** Specifies piece writes, cleanup, warnings, and diagnostics after a stdin read failure. */
-  twostate predicate PartialStdinFailure(
-    io: BenchIO.IO,
-    raw: Schema.CsplitCmdRaw,
-    error: BenchWorld.IOError,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int
-  )
-    reads io.fsRegion
-  {
-    exists pieces: seq<BenchWorld.Bytes>, warnings: BenchWorld.Bytes, writeDiagnostics: BenchWorld.Bytes ::
-      DuplicateWarningsRelation(raw.lineNumbers, warnings) &&
-      ReadFailurePiecesRelation(IOContract.ReadResultData(Result.Err(error)), raw.lineNumbers, pieces) &&
-      WriteTraceRelation(io, pieces, 0, ReadErrorMessage(raw.input, error), true, output, writeDiagnostics, exit) &&
-      diagnostics == warnings + writeDiagnostics && exit == 1
+    exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

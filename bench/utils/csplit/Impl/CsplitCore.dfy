@@ -1,1331 +1,654 @@
-include "../../../core/Utf8.dfy"
 include "../Spec/CsplitSpec.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/IOContract.dfy"
-include "../Spec/CsplitSchema.dfy"
+include "../Proof/CsplitProof.dfy"
 
 module CsplitCore {
-  import StreamContract = IOContract
-
-  import Result = Results
   import BenchIO
+  import C = IOContract
+  import CliText
+  import Decimal
+  import Errnos
+  import Result = Results
   import Utf8 = Utf8Semantics
-  import BenchWorld
-  import IOContract
-  import Schema = CsplitSchema
-  import Spec = CsplitSpec
+  import Proof = CsplitProof
+  import opened BenchWorld
+  import opened CsplitSchema
+  import opened CsplitSpec
+  import opened Emission
+  import opened InputFiles
+  import opened Sequences
 
-  ghost predicate WriteObservationFields(observations: Spec.ObservationContext,
-                                         beforeFs: BenchWorld.FileSystem, now: int, path: BenchWorld.Path,
-                                         data: BenchWorld.Bytes, ok: bool, err: int, afterFs: BenchWorld.FileSystem)
+  // Numbers
+
+  // Blanks, an optional sign and digits, and nothing else.
+  method ReadNumeral(text: string) returns (ok: bool, sign: string, digits: string, value: nat)
+    ensures ok ==> Numeral(text, sign, digits) && value == DigitsValue(digits)
+    ensures forall s: string, d: string {:trigger Numeral(text, s, d)} | Numeral(text, s, d) :: ok && s == sign && d == digits
   {
-    exists committed: nat, stage: BenchWorld.FileWriteStage ::
-      IOContract.WriteFileSpec(beforeFs, observations.props, now,
-                               observations.credentials, observations.filesystem, afterFs,
-                               path, data, ok, err, committed, stage)
-  }
-
-  ghost predicate DeleteObservationFields(observations: Spec.ObservationContext,
-                                          beforeFs: BenchWorld.FileSystem, path: BenchWorld.Path,
-                                          ok: bool, err: int, afterFs: BenchWorld.FileSystem)
-  {
-    IOContract.DeletePathSpec(beforeFs, observations.now, observations.failures,
-                              afterFs, path, ok, err)
-  }
-
-  ghost predicate FailedWriteCleanupFields(observations: Spec.ObservationContext,
-                                           preFs: BenchWorld.FileSystem, now: int, path: BenchWorld.Path, data: BenchWorld.Bytes,
-                                           err: int, afterWriteFs: BenchWorld.FileSystem, afterCleanupFs: BenchWorld.FileSystem
-  )
-  {
-    exists committed: nat, stage: BenchWorld.FileWriteStage ::
-      IOContract.WriteFileSpec(preFs, observations.props, now,
-                               observations.credentials, observations.filesystem, afterWriteFs,
-                               path, data, false, err, committed, stage) &&
-      (if stage == BenchWorld.WriteOpenFailed then afterCleanupFs == afterWriteFs
-       else exists deleteOk: bool, deleteErr: int ::
-              DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, afterCleanupFs))
-  }
-
-  datatype NumberStatus = NumbersOk | NumberZero | NumberBackwards(current: nat, previous: nat)
-  datatype NumberValidation = NumberValidation(status: NumberStatus, processed: nat)
-  datatype NumberAnalysis = NumberAnalysis(
-    status: NumberStatus,
-    processed: nat,
-    warnings: BenchWorld.Bytes
-  )
-  datatype SplitPlan = SplitComplete(pieces: seq<BenchWorld.Bytes>) |
-                       SplitOutOfRange(pieces: seq<BenchWorld.Bytes>, line: nat)
-  datatype LifetimeMutation =
-    FreshObject(id: BenchWorld.InodeId) |
-    RemovedLastObject(id: BenchWorld.InodeId)
-
-  function LineStart(data: BenchWorld.Bytes, line: nat): nat
-    ensures LineStart(data, line) <= |data|
-    decreases |data| + line
-  {
-    if line <= 1 then
-      0
-    else if |data| == 0 then
-      0
-    else if data[0] == '\n' then
-      1 + LineStart(data[1..], line - 1)
-    else
-      1 + LineStart(data[1..], line)
-  }
-
-  function LineExists(data: BenchWorld.Bytes, line: nat): bool
-  {
-    line > 0 && LineStart(data, line) < |data|
-  }
-
-  function SafeSlice(
-    data: BenchWorld.Bytes, start: nat, end: nat
-  ): BenchWorld.Bytes
-  {
-    if start <= end <= |data| then data[start..end] else []
-  }
-
-  function ValidateNumbersFrom(
-    lines: seq<nat>, previous: nat
-  ): NumberValidation
-    ensures ValidateNumbersFrom(lines, previous).processed <= |lines|
-    decreases |lines|
-  {
-    if |lines| == 0 then
-      NumberValidation(NumbersOk, 0)
-    else if lines[0] == 0 then
-      NumberValidation(NumberZero, 0)
-    else if lines[0] < previous then
-      NumberValidation(NumberBackwards(lines[0], previous), 0)
-    else
-      var tail := ValidateNumbersFrom(lines[1..], lines[0]);
-      NumberValidation(tail.status, tail.processed + 1)
-  }
-
-  function ValidateNumbers(lines: seq<nat>): NumberValidation
-  {
-    ValidateNumbersFrom(lines, 0)
-  }
-
-  function SplitPlanFrom(
-    data: BenchWorld.Bytes, lines: seq<nat>, start: nat
-  ): SplitPlan
-    decreases |lines|
-  {
-    if |lines| == 0 then
-      SplitComplete([SafeSlice(data, start, |data|)])
-    else
-      var next := LineStart(data, lines[0]);
-      var piece := SafeSlice(data, start, next);
-      if !LineExists(data, lines[0]) then
-        SplitOutOfRange([piece], lines[0])
-      else
-        match SplitPlanFrom(data, lines[1..], next)
-        case SplitComplete(tail) => SplitComplete([piece] + tail)
-        case SplitOutOfRange(tail, line) =>
-          SplitOutOfRange([piece] + tail, line)
-  }
-
-  function SplitPlanFor(
-    data: BenchWorld.Bytes, lines: seq<nat>
-  ): SplitPlan
-  {
-    SplitPlanFrom(data, lines, 0)
-  }
-
-  function DuplicateWarningsFrom(
-    lines: seq<nat>, previous: nat, hasPrevious: bool
-  ): BenchWorld.Bytes
-    decreases |lines|
-  {
-    if |lines| == 0 then
-      []
-    else
-      (if hasPrevious && lines[0] == previous
-       then Spec.DuplicateWarning(lines[0])
-       else []) +
-      DuplicateWarningsFrom(lines[1..], lines[0], true)
-  }
-
-  function DuplicateWarnings(
-    lines: seq<nat>
-  ): BenchWorld.Bytes
-  {
-    DuplicateWarningsFrom(lines, 0, false)
-  }
-
-  function AnalyzeNumbers(lines: seq<nat>): NumberAnalysis
-  {
-    var validation := ValidateNumbers(lines);
-    NumberAnalysis(
-      validation.status,
-      validation.processed,
-      DuplicateWarnings(lines[..validation.processed])
-    )
-  }
-
-  ghost predicate WriteTraceSummaryFields(observations: Spec.ObservationContext,
-                                          pieces: seq<BenchWorld.Bytes>,
-                                          index: nat,
-                                          terminalError: BenchWorld.Bytes,
-                                          hasTerminalError: bool,
-                                          preFs: BenchWorld.FileSystem,
-                                          preNow: int,
-                                          fs2: BenchWorld.FileSystem,
-                                          stdout: BenchWorld.Bytes,
-                                          stderr: BenchWorld.Bytes,
-                                          exit: int
-  )
-    decreases |pieces|
-  {
-    if |pieces| == 0 then
-      fs2 == preFs &&
-      stdout == [] &&
-      stderr == (if hasTerminalError then terminalError else []) &&
-      exit == (if hasTerminalError then 1 else 0)
-    else
-      exists afterWriteFs: BenchWorld.FileSystem, ok: bool, err: int ::
-        WriteObservationFields(observations, preFs, preNow, Spec.OutputName(index), pieces[0], ok, err, afterWriteFs) &&
-        if ok then
-          exists tailFs: BenchWorld.FileSystem, tailOut: BenchWorld.Bytes,
-            tailErr: BenchWorld.Bytes, tailExit: int
-            {:trigger WriteTraceSummaryFields(observations,
-                                              pieces[1..],
-                                              index + 1,
-                                              terminalError,
-                                              hasTerminalError,
-                                              afterWriteFs,
-                                              preNow,
-                                              tailFs,
-                                              tailOut,
-                                              tailErr,
-                                              tailExit
-            )} ::
-            WriteTraceSummaryFields(observations,
-                                    pieces[1..],
-                                    index + 1,
-                                    terminalError,
-                                    hasTerminalError,
-                                    afterWriteFs,
-                                    preNow,
-                                    tailFs,
-                                    tailOut,
-                                    tailErr,
-                                    tailExit
-            ) &&
-            (if hasTerminalError || tailExit != 0 then
-               exists deleteOk: bool, deleteErr: int ::
-                 (DeleteObservationFields(observations, tailFs, Spec.OutputName(index), deleteOk, deleteErr, fs2))
-             else
-               fs2 == tailFs) &&
-            stdout == Spec.CountLine(|pieces[0]|) + tailOut &&
-            stderr == tailErr &&
-            exit == tailExit
-        else
-          FailedWriteCleanupFields(observations, preFs, preNow, Spec.OutputName(index), pieces[0], err, afterWriteFs, fs2) &&
-          stdout == [] &&
-          stderr == Spec.WriteErrorMessage(Spec.OutputName(index), err) &&
-          exit == 1
-  }
-
-  ghost predicate WritePiecesSummaryFields(observations: Spec.ObservationContext,
-                                           pieces: seq<BenchWorld.Bytes>,
-                                           index: nat,
-                                           preFs: BenchWorld.FileSystem,
-                                           preNow: int,
-                                           fs2: BenchWorld.FileSystem,
-                                           stdout: BenchWorld.Bytes,
-                                           stderr: BenchWorld.Bytes,
-                                           exit: int
-  )
-  {
-    WriteTraceSummaryFields(observations,
-                            pieces, index, [], false, preFs, preNow, fs2, stdout, stderr, exit
-    )
-  }
-
-  ghost predicate WritePiecesThenErrorSummaryFields(observations: Spec.ObservationContext,
-                                                    pieces: seq<BenchWorld.Bytes>,
-                                                    index: nat,
-                                                    line: nat,
-                                                    preFs: BenchWorld.FileSystem,
-                                                    preNow: int,
-                                                    fs2: BenchWorld.FileSystem,
-                                                    stdout: BenchWorld.Bytes,
-                                                    stderr: BenchWorld.Bytes,
-                                                    exit: int
-  )
-  {
-    WriteTraceSummaryFields(observations,
-                            pieces,
-                            index,
-                            Spec.OutOfRangeMessage(line),
-                            true,
-                            preFs,
-                            preNow,
-                            fs2,
-                            stdout,
-                            stderr,
-                            exit
-    )
-  }
-
-  twostate predicate WriteTraceSummary(
-    io: BenchIO.IO,
-    pieces: seq<BenchWorld.Bytes>,
-    index: nat,
-    terminalError: BenchWorld.Bytes,
-    hasTerminalError: bool,
-    stdout: BenchWorld.Bytes,
-    stderr: BenchWorld.Bytes,
-    exit: int
-  )
-    reads io.fsRegion
-    decreases |pieces|
-  {
-    if |pieces| == 0 then
-      io.fs() == old(io.fs()) &&
-      stdout == [] &&
-      stderr == (if hasTerminalError then terminalError else []) &&
-      exit == (if hasTerminalError then 1 else 0)
-    else
-      exists afterWriteFs: BenchWorld.FileSystem, ok: bool, err: int ::
-        WriteObservationFields(old(Spec.Context(io)), old(io.fs()), old(io.now()), Spec.OutputName(index), pieces[0], ok, err, afterWriteFs) &&
-        if ok then
-          exists tailFs: BenchWorld.FileSystem, tailOut: BenchWorld.Bytes,
-            tailErr: BenchWorld.Bytes, tailExit: int
-            {:trigger WriteTraceSummaryFields(old(Spec.Context(io)),
-                                              pieces[1..],
-                                              index + 1,
-                                              terminalError,
-                                              hasTerminalError,
-                                              afterWriteFs,
-                                              old(io.now()),
-                                              tailFs,
-                                              tailOut,
-                                              tailErr,
-                                              tailExit
-            )} ::
-            WriteTraceSummaryFields(old(Spec.Context(io)),
-                                    pieces[1..],
-                                    index + 1,
-                                    terminalError,
-                                    hasTerminalError,
-                                    afterWriteFs,
-                                    old(io.now()),
-                                    tailFs,
-                                    tailOut,
-                                    tailErr,
-                                    tailExit
-            ) &&
-            (if hasTerminalError || tailExit != 0 then
-               exists deleteOk: bool, deleteErr: int ::
-                 (DeleteObservationFields(old(Spec.Context(io)), tailFs, Spec.OutputName(index), deleteOk, deleteErr, io.fs()))
-             else
-               io.fs() == tailFs) &&
-            stdout == Spec.CountLine(|pieces[0]|) + tailOut &&
-            stderr == tailErr &&
-            exit == tailExit
-        else
-          FailedWriteCleanupFields(old(Spec.Context(io)), old(io.fs()), old(io.now()), Spec.OutputName(index), pieces[0], err, afterWriteFs, io.fs()) &&
-          stdout == [] &&
-          stderr == Spec.WriteErrorMessage(Spec.OutputName(index), err) &&
-          exit == 1
-  }
-
-  twostate predicate WritePiecesSummary(io: BenchIO.IO,
-                                        pieces: seq<BenchWorld.Bytes>, index: nat,
-                                        stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    WriteTraceSummary(io, pieces, index, [], false, stdout, stderr, exit)
-  }
-
-  twostate predicate WritePiecesThenErrorSummary(io: BenchIO.IO,
-                                                 pieces: seq<BenchWorld.Bytes>, index: nat, line: nat,
-                                                 stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes, exit: int)
-    reads io.fsRegion
-  {
-    WriteTraceSummary(io, pieces, index, Spec.OutOfRangeMessage(line), true, stdout, stderr, exit)
-  }
-
-  ghost function DeferredReadResultFields(raw: Schema.CsplitCmdRaw,
-                                          preFs: BenchWorld.FileSystem,
-                                          preStreams: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-                                          preStdin: BenchWorld.Bytes): BenchWorld.IOResult<BenchWorld.Bytes>
-  {
-    if raw.input.Stdin? && AnalyzeNumbers(raw.lineNumbers).status != NumbersOk then Result.Ok(preStdin)
-    else Spec.ReadResultFields(raw.input, preFs, preStreams, preStdin)
-  }
-
-  twostate predicate PreparedSummary(raw: Schema.CsplitCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-    reads io.fsRegion, io.stdinRegion
-  {
-    if raw.mode == Schema.ModeHelp then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.HelpText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else if raw.mode == Schema.ModeVersion then
-      io.fs() == old(io.fs()) &&
-      io.stdin() == old(io.stdin()) &&
-      plannedStdout == Spec.VersionText() &&
-      plannedStderr == [] &&
-      exit == 0
-    else
-      match DeferredReadResultFields(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin()))
-      case Err(err) =>
-        io.stdin() == Spec.ReadStdinAfterFields(raw.input, old(io.stdin()), old(io.trustedStreams())) &&
-        (if raw.input.Stdin? then
-           PartialStdinFailureSummary(io, raw, err, plannedStdout, plannedStderr, exit)
-         else
-           io.fs() == old(io.fs()) && plannedStdout == [] &&
-           plannedStderr == Spec.ReadErrorMessage(raw.input, err) && exit == 1)
-      case Ok(data) =>
-        var analysis := AnalyzeNumbers(raw.lineNumbers);
-        match analysis.status
-        case NumberZero =>
-          io.fs() == old(io.fs()) &&
-          io.stdin() == old(io.stdin()) &&
-          plannedStdout == [] &&
-          plannedStderr ==
-          analysis.warnings + Spec.ZeroLineMessage(0) &&
-          exit == 1
-        case NumberBackwards(current, previous) =>
-          io.fs() == old(io.fs()) &&
-          io.stdin() == old(io.stdin()) &&
-          plannedStdout == [] &&
-          plannedStderr ==
-          analysis.warnings +
-          Spec.BackwardLineMessage(current, previous) &&
-          exit == 1
-        case NumbersOk =>
-          io.stdin() == Spec.ReadStdinAfterFields(raw.input, old(io.stdin()), old(io.trustedStreams())) &&
-          match SplitPlanFor(data, raw.lineNumbers)
-          case SplitOutOfRange(pieces, line) =>
-            exists writeOut: BenchWorld.Bytes, writeErr: BenchWorld.Bytes ::
-              WritePiecesThenErrorSummary(io, pieces, 0, line, writeOut, writeErr, exit) &&
-              plannedStdout == writeOut &&
-              plannedStderr == analysis.warnings + writeErr
-          case SplitComplete(pieces) =>
-            exists writeOut: BenchWorld.Bytes, writeErr: BenchWorld.Bytes ::
-              WritePiecesSummary(io, pieces, 0, writeOut, writeErr, exit) &&
-              plannedStdout == writeOut &&
-              plannedStderr == analysis.warnings + writeErr
-  }
-
-  twostate predicate LifetimeSummary(
-    io: BenchIO.IO,
-    pieces: seq<BenchWorld.Bytes>,
-    index: nat,
-    exit: int,
-    lifetimeEvents: seq<LifetimeMutation>,
-    alwaysCleanup: bool
-  )
-    reads io.fsRegion
-    decreases |pieces|
-  {
-    if |pieces| == 0 then
-      io.fs() == old(io.fs()) &&
-      exit == (if alwaysCleanup then 1 else 0) &&
-      lifetimeEvents == []
-    else
-      exists afterWriteFs: BenchWorld.FileSystem, ok: bool, err: int ::
-        WriteObservationFields(old(Spec.Context(io)), old(io.fs()), old(io.now()), Spec.OutputName(index), pieces[0], ok, err, afterWriteFs) &&
-        if ok then
-          exists tailFs: BenchWorld.FileSystem, tailExit: int,
-            writeEvents: seq<LifetimeMutation>,
-            tailEvents: seq<LifetimeMutation>,
-            cleanupEvents: seq<LifetimeMutation>
-            {:trigger
-            LifetimeEvidence(old(Spec.Context(io)),
-                             pieces[1..],
-                             index + 1,
-                             afterWriteFs,
-                             old(io.now()),
-                             tailFs,
-                             tailExit,
-                             tailEvents,
-                             alwaysCleanup
-            ),
-            FreshWriteEvents(
-              old(io.fs()),
-              afterWriteFs,
-              Spec.OutputName(index),
-              writeEvents
-            ),
-            writeEvents + tailEvents + cleanupEvents}
-            ::
-              FreshWriteEvents(
-                old(io.fs()),
-                afterWriteFs,
-                Spec.OutputName(index),
-                writeEvents
-              ) &&
-              LifetimeEvidence(old(Spec.Context(io)),
-                               pieces[1..],
-                               index + 1,
-                               afterWriteFs,
-                               old(io.now()),
-                               tailFs,
-                               tailExit,
-                               tailEvents,
-                               alwaysCleanup
-              ) &&
-              (if alwaysCleanup || tailExit != 0 then
-                 exists deleteOk: bool, deleteErr: int ::
-                   (DeleteObservationFields(old(Spec.Context(io)), tailFs, Spec.OutputName(index), deleteOk, deleteErr, io.fs())) &&
-                   LastRemovalEvents(
-                     tailFs,
-                     io.fs(),
-                     Spec.OutputName(index),
-                     cleanupEvents
-                   )
-               else
-                 io.fs() == tailFs && cleanupEvents == []) &&
-              exit == tailExit &&
-              lifetimeEvents == writeEvents + tailEvents + cleanupEvents
-        else
-          FailedWriteCleanupFields(old(Spec.Context(io)), old(io.fs()), old(io.now()), Spec.OutputName(index), pieces[0], err, afterWriteFs, io.fs()) &&
-          exit == 1 &&
-          lifetimeEvents == FreshWriteEventList(old(io.fs()), afterWriteFs, Spec.OutputName(index)) +
-          LastRemovalEventList(afterWriteFs, io.fs(), Spec.OutputName(index))
-  }
-
-  ghost predicate NoFreshObjectAfterLastRemoval(events: seq<LifetimeMutation>)
-  {
-    forall i: int, j: int ::
-      0 <= i < j < |events| && events[i].RemovedLastObject? ==>
-        !events[j].FreshObject?
-  }
-
-  ghost function FreshWriteEventList(
-    before: BenchWorld.FileSystem,
-    after: BenchWorld.FileSystem,
-    path: BenchWorld.Path
-  ): seq<LifetimeMutation>
-  {
-    if !BenchWorld.FsContainsPath(before, path) &&
-       BenchWorld.FsContainsPath(after, path) then
-      [FreshObject(BenchWorld.FsIdAt(after, path))]
-    else
-      []
-  }
-
-  ghost predicate FreshWriteEvents(
-    before: BenchWorld.FileSystem,
-    after: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    events: seq<LifetimeMutation>
-  )
-  {
-    events == FreshWriteEventList(before, after, path)
-  }
-
-  ghost function LastRemovalEventList(
-    before: BenchWorld.FileSystem,
-    after: BenchWorld.FileSystem,
-    path: BenchWorld.Path
-  ): seq<LifetimeMutation>
-  {
-    if BenchWorld.FsContainsPath(before, path) &&
-       !BenchWorld.FsContainsPath(after, path) &&
-       BenchWorld.InodeLinkCountAt(before, path) ==
-       BenchWorld.LinkCountKnown(1) then
-      [RemovedLastObject(BenchWorld.FsIdAt(before, path))]
-    else
-      []
-  }
-
-  ghost predicate LastRemovalEvents(
-    before: BenchWorld.FileSystem,
-    after: BenchWorld.FileSystem,
-    path: BenchWorld.Path,
-    events: seq<LifetimeMutation>
-  )
-  {
-    events == LastRemovalEventList(before, after, path)
-  }
-
-  ghost predicate LifetimeEvidence(observations: Spec.ObservationContext,
-                                   pieces: seq<BenchWorld.Bytes>,
-                                   index: nat,
-                                   preFs: BenchWorld.FileSystem,
-                                   preNow: int,
-                                   fs2: BenchWorld.FileSystem,
-                                   exit: int,
-                                   lifetimeEvents: seq<LifetimeMutation>,
-                                   alwaysCleanup: bool
-  )
-    decreases |pieces|
-  {
-    if |pieces| == 0 then
-      fs2 == preFs &&
-      exit == (if alwaysCleanup then 1 else 0) &&
-      lifetimeEvents == []
-    else
-      exists afterWriteFs: BenchWorld.FileSystem, ok: bool, err: int ::
-        WriteObservationFields(observations, preFs, preNow, Spec.OutputName(index), pieces[0], ok, err, afterWriteFs) &&
-        if ok then
-          exists tailFs: BenchWorld.FileSystem, tailExit: int,
-            writeEvents: seq<LifetimeMutation>,
-            tailEvents: seq<LifetimeMutation>,
-            cleanupEvents: seq<LifetimeMutation>
-            {:trigger
-            LifetimeEvidence(observations,
-                             pieces[1..],
-                             index + 1,
-                             afterWriteFs,
-                             preNow,
-                             tailFs,
-                             tailExit,
-                             tailEvents,
-                             alwaysCleanup
-            ),
-            FreshWriteEvents(
-              preFs,
-              afterWriteFs,
-              Spec.OutputName(index),
-              writeEvents
-            ),
-            writeEvents + tailEvents + cleanupEvents}
-            ::
-              FreshWriteEvents(
-                preFs,
-                afterWriteFs,
-                Spec.OutputName(index),
-                writeEvents
-              ) &&
-              LifetimeEvidence(observations,
-                               pieces[1..],
-                               index + 1,
-                               afterWriteFs,
-                               preNow,
-                               tailFs,
-                               tailExit,
-                               tailEvents,
-                               alwaysCleanup
-              ) &&
-              (if alwaysCleanup || tailExit != 0 then
-                 exists deleteOk: bool, deleteErr: int ::
-                   (DeleteObservationFields(observations, tailFs, Spec.OutputName(index), deleteOk, deleteErr, fs2)) &&
-                   LastRemovalEvents(
-                     tailFs,
-                     fs2,
-                     Spec.OutputName(index),
-                     cleanupEvents
-                   )
-               else
-                 fs2 == tailFs && cleanupEvents == []) &&
-              exit == tailExit &&
-              lifetimeEvents == writeEvents + tailEvents + cleanupEvents
-        else
-          FailedWriteCleanupFields(observations, preFs, preNow, Spec.OutputName(index), pieces[0], err, afterWriteFs, fs2) &&
-          exit == 1 &&
-          lifetimeEvents == FreshWriteEventList(preFs, afterWriteFs, Spec.OutputName(index)) +
-          LastRemovalEventList(afterWriteFs, fs2, Spec.OutputName(index))
-  }
-
-  ghost predicate WritePiecesLifetimeEvidence(observations: Spec.ObservationContext,
-                                              pieces: seq<BenchWorld.Bytes>,
-                                              index: nat,
-                                              preFs: BenchWorld.FileSystem,
-                                              preNow: int,
-                                              fs2: BenchWorld.FileSystem,
-                                              exit: int,
-                                              lifetimeEvents: seq<LifetimeMutation>
-  )
-  {
-    LifetimeEvidence(observations,
-                     pieces,
-                     index,
-                     preFs,
-                     preNow,
-                     fs2,
-                     exit,
-                     lifetimeEvents,
-                     false
-    )
-  }
-
-  ghost predicate WritePiecesThenErrorLifetimeEvidence(observations: Spec.ObservationContext,
-                                                       pieces: seq<BenchWorld.Bytes>,
-                                                       index: nat,
-                                                       line: nat,
-                                                       preFs: BenchWorld.FileSystem,
-                                                       preNow: int,
-                                                       fs2: BenchWorld.FileSystem,
-                                                       exit: int,
-                                                       lifetimeEvents: seq<LifetimeMutation>
-  )
-  {
-    LifetimeEvidence(observations,
-                     pieces,
-                     index,
-                     preFs,
-                     preNow,
-                     fs2,
-                     exit,
-                     lifetimeEvents,
-                     true
-    )
-  }
-
-  lemma ComposeLifetimeEvents(
-    writeEvents: seq<LifetimeMutation>,
-    tailEvents: seq<LifetimeMutation>,
-    cleanupEvents: seq<LifetimeMutation>
-  )
-    requires writeEvents == [] ||
-             exists id: BenchWorld.InodeId :: writeEvents == [FreshObject(id)]
-    requires NoFreshObjectAfterLastRemoval(tailEvents)
-    requires cleanupEvents == [] ||
-             exists id: BenchWorld.InodeId ::
-               cleanupEvents == [RemovedLastObject(id)]
-    ensures NoFreshObjectAfterLastRemoval(
-              writeEvents + tailEvents + cleanupEvents
-            )
-  {
-  }
-
-  method {:isolate_assertions} WritePieces(
-    pieces: seq<BenchWorld.Bytes>,
-    index: nat,
-    io: BenchIO.IO
-  ) returns (
-      stdout: BenchWorld.Bytes,
-      stderr: BenchWorld.Bytes,
-      exit: int,
-      ghost lifetimeEvents: seq<LifetimeMutation>
-    )
-    modifies io.fsRegion
-    ensures WritePiecesSummary(io, pieces, index, stdout, stderr, exit)
-    ensures LifetimeSummary(io, pieces, index, exit, lifetimeEvents, false)
-    ensures NoFreshObjectAfterLastRemoval(lifetimeEvents)
-    decreases |pieces|
-  {
-    ghost var observations := Spec.Context(io);
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    if |pieces| == 0 {
-      stdout := [];
-      stderr := [];
-      exit := 0;
-      lifetimeEvents := [];
-      assert WritePiecesSummaryFields(observations, pieces, index, preFs, preNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
-      return;
+    var start := 0;
+    while start < |text| && Blank(text[start])
+      invariant 0 <= start <= |text|
+      invariant forall k | 0 <= k < start :: Blank(text[k])
+    {
+      start := start + 1;
     }
-
-    ghost var beforeWriteFs := io.fs();
-    ghost var beforeWriteNow := io.now();
-    var path := Spec.OutputName(index);
-    var writeFileResult := io.WriteFile(path, pieces[0]);
-    var ok := writeFileResult.Ok?;
-    var err := IOContract.ResultErrno(writeFileResult);
-    ghost var afterWriteFs := io.fs();
-    assert path == Spec.OutputName(index);
-    assert WriteObservationFields(observations, beforeWriteFs, beforeWriteNow, Spec.OutputName(index), pieces[0], ok, err, afterWriteFs);
-
+    var first := start;
+    sign := "";
+    if first < |text| && (text[first] == '+' || text[first] == '-') {
+      sign := [text[first]];
+      first := first + 1;
+    }
+    digits := text[first..];
+    value := 0;
+    var end := first;
+    while end < |text| && Digit(text[end])
+      invariant first <= end <= |text|
+      invariant forall c | c in text[first..end] :: Digit(c)
+      invariant value == DigitsValue(text[first..end])
+    {
+      assert text[first..end + 1][..end - first] == text[first..end];
+      value := 10 * value + (text[end] as int - '0' as int);
+      end := end + 1;
+    }
+    ok := first < |text| && end == |text|;
     if ok {
-      ghost var writeEvents :=
-        FreshWriteEventList(beforeWriteFs, afterWriteFs, path);
-      assert FreshWriteEvents(
-          beforeWriteFs,
-          afterWriteFs,
-          path,
-          writeEvents
-        );
-      var tailOut, tailErr, tailExit;
-      ghost var tailEvents;
-      tailOut, tailErr, tailExit, tailEvents :=
-        WritePieces(pieces[1..], index + 1, io);
-      ghost var tailFs := io.fs();
-      assert LifetimeEvidence(observations,
-                              pieces[1..],
-                              index + 1,
-                              afterWriteFs,
-                              beforeWriteNow,
-                              tailFs,
-                              tailExit,
-                              tailEvents,
-                              false
-        ) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal LifetimeEvidence(), LifetimeSummary(), FreshWriteEvents(), LastRemovalEvents(), Spec.Context();
+      assert digits == text[first..end];
+      assert text == text[..start] + sign + digits;
+      assert forall c | c in text[..start] :: Blank(c);
+    }
+    forall s: string, d: string | Numeral(text, s, d)
+      ensures ok && s == sign && d == digits
+    {
+      Proof.NumeralShape(text, s, d, start);
+      var rest := s + d;
+      assert text[start..] == rest;
+      assert Digit(d[0]) by {
+        assert d[0] in d;
       }
-      var count := Spec.CountLine(|pieces[0]|);
-      ghost var cleanupEvents: seq<LifetimeMutation> := [];
-      if tailExit != 0 {
-        var deletePathResult := io.DeletePath(path);
-        var deleteOk := deletePathResult.Ok?;
-        var deleteErr := IOContract.ResultErrno(deletePathResult);
-        assert DeleteObservationFields(observations, tailFs, Spec.OutputName(index), deleteOk, deleteErr, io.fs()) by {
-          hide *;
-          reveal DeleteObservationFields(), Spec.Context();
-        }
-        cleanupEvents := LastRemovalEventList(tailFs, io.fs(), path);
-        assert LastRemovalEvents(
-            tailFs,
-            io.fs(),
-            path,
-            cleanupEvents
-          );
-        assert exists cleanupOk: bool, cleanupErr: int ::
-            (DeleteObservationFields(observations, tailFs, Spec.OutputName(index), cleanupOk, cleanupErr, io.fs()));
+      if s != "" {
+        assert rest[0] == s[0] == text[start];
+        assert rest[1..] == d;
+        assert text[first..] == d;
       } else {
-        assert LastRemovalEvents(
-            tailFs,
-            io.fs(),
-            path,
-            cleanupEvents
-          );
+        assert rest == d;
+        assert text[start] == d[0];
+        assert first == start;
       }
-      stdout := count + tailOut;
-      stderr := tailErr;
-      exit := tailExit;
-      lifetimeEvents := writeEvents + tailEvents + cleanupEvents;
-      assert writeEvents == [] ||
-             exists id: BenchWorld.InodeId :: writeEvents == [FreshObject(id)];
-      assert cleanupEvents == [] ||
-             exists id: BenchWorld.InodeId ::
-               cleanupEvents == [RemovedLastObject(id)];
-      ComposeLifetimeEvents(writeEvents, tailEvents, cleanupEvents);
-      assert WritePiecesSummaryFields(observations, pieces[1..], index + 1, afterWriteFs, beforeWriteNow, tailFs, tailOut, tailErr, tailExit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
+      assert forall k | first <= k < |text| :: text[k] == d[k - first] && d[k - first] in d;
+      assert end == |text|;
+    }
+  }
+
+  // The first -n that GNU refuses, or the number of them, and whether its text is a number.
+  method FirstBadDigits(given: seq<DigitsGiven>) returns (bad: nat, numeral: bool)
+    ensures bad <= |given|
+    ensures forall j | 0 <= j < bad :: DigitsAccepted(given[j].text)
+    ensures bad < |given| ==> !DigitsAccepted(given[bad].text) && (numeral <==> IsNumeral(given[bad].text))
+  {
+    bad, numeral := 0, false;
+    while bad < |given|
+      invariant bad <= |given|
+      invariant forall j | 0 <= j < bad :: DigitsAccepted(given[j].text)
+    {
+      var ok, sign, digits, value := ReadNumeral(given[bad].text);
+      var accepted := ok && value <= if sign == "-" then 0 else 2147483647;
+      assert accepted <==> DigitsAccepted(given[bad].text);
+      if !accepted {
+        numeral := ok;
+        return;
       }
-      assert WritePiecesSummaryFields(observations, pieces, index, beforeWriteFs, beforeWriteNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
+      bad := bad + 1;
+    }
+  }
+
+  // Patterns
+
+  // Why the PATTERN after the accepted ones is not accepted, or its line number.
+  method ReadPattern(patterns: seq<string>, numbers: seq<nat>, io: BenchIO.IO) returns (value: nat, fault: Bytes)
+    requires |numbers| < |patterns|
+    ensures fault != [] ==> Refused(patterns, numbers, fault)
+    ensures fault == [] ==> Accepted(patterns, numbers + [value], |numbers|)
+  {
+    var k := |numbers|;
+    var pattern := patterns[k];
+    var quoted := io.QuoteArgument(Utf8.Encode(pattern));
+    assert quoted == Quoted(pattern);
+    var ok, sign, digits, number := ReadNumeral(pattern);
+    value := number;
+    if LeftOut(patterns, k) {
+      fault := LeftOutText(quoted);
+    } else if !(ok && sign != "-" && number <= 9223372036854775807) {
+      assert forall n: nat :: !LineNumber(pattern, n);
+      fault := InvalidPatternText(quoted);
+    } else {
+      assert LineNumber(pattern, number);
+      if number == 0 {
+        fault := ZeroLineText(pattern);
+      } else if 0 < k && number < numbers[k - 1] {
+        fault := SmallerLineText(quoted, numbers[k - 1]);
+      } else {
+        fault := [];
+        assert (numbers + [value])[k] == value;
+        assert 0 < k ==> (numbers + [value])[k - 1] == numbers[k - 1];
       }
-      assert LifetimeEvidence(observations,
-                              pieces,
-                              index,
-                              beforeWriteFs,
-                              beforeWriteNow,
-                              io.fs(),
-                              exit,
-                              lifetimeEvents,
-                              false
-        ) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal LifetimeEvidence(), LifetimeSummary(), FreshWriteEvents(), LastRemovalEvents();
-        reveal LifetimeEvidence();
+    }
+  }
+
+  method ReadPatterns(patterns: seq<string>, io: BenchIO.IO)
+    returns (numbers: seq<nat>, fault: Bytes, warnings: Bytes)
+    ensures PatternsRead(patterns, numbers, fault)
+    ensures Warned(patterns, numbers, warnings)
+  {
+    numbers, fault, warnings := [], [], [];
+    ghost var lines: seq<Bytes> := [];
+    while |numbers| < |patterns| && fault == []
+      invariant Proof.Patterns(patterns, numbers, lines) && warnings == Concat(lines)
+      invariant fault != [] ==> |numbers| < |patterns| && Refused(patterns, numbers, fault)
+      decreases |patterns| - |numbers|, fault == []
+    {
+      hide Proof.Patterns, Accepted, Refused, SameLineText, Quoted;
+      var value;
+      value, fault := ReadPattern(patterns, numbers, io);
+      if fault == [] {
+        var k := |numbers|;
+        var line: Bytes := [];
+        if 0 < k && value == numbers[k - 1] {
+          var quoted := io.QuoteArgument(Utf8.Encode(patterns[k]));
+          assert quoted == Quoted(patterns[k]) by {
+            reveal Quoted;
+          }
+          line := SameLineText(quoted);
+        }
+        Proof.NextPattern(patterns, numbers, lines, value, line);
+        Proof.JoinOneMore(lines, line);
+        numbers, lines, warnings := numbers + [value], lines + [line], warnings + line;
+      }
+    }
+    Proof.PatternsGive(patterns, numbers, lines, fault);
+  }
+
+  // Lines
+
+  // Where line `target` starts, searched from a line that is not after it.
+  method Advance(data: Bytes, target: nat, line0: nat, offset0: nat, previous0: nat)
+    returns (line: nat, offset: nat, previous: nat)
+    requires Proof.Reached(data, line0, offset0) && line0 <= target
+    requires 1 < line0 ==> Proof.Reached(data, line0 - 1, previous0) && previous0 < offset0
+    ensures Proof.Reached(data, line, offset) && offset0 <= offset && line <= target
+    ensures 1 < line ==> Proof.Reached(data, line - 1, previous) && previous < offset
+    ensures line < target ==> '\n' !in data[offset..]
+  {
+    line, offset, previous := line0, offset0, previous0;
+    var exhausted := false;
+    while line < target && !exhausted
+      invariant Proof.Reached(data, line, offset) && offset0 <= offset && line <= target
+      invariant 1 < line ==> Proof.Reached(data, line - 1, previous) && previous < offset
+      invariant exhausted ==> '\n' !in data[offset..]
+      decreases |data| - offset, !exhausted
+    {
+      var end := offset;
+      while end < |data| && data[end] != '\n'
+        invariant offset <= end <= |data|
+        invariant '\n' !in data[offset..end]
+      {
+        end := end + 1;
+      }
+      if end < |data| {
+        Proof.NextLine(data, line, offset, end);
+        previous, offset, line := offset, end + 1, line + 1;
+      } else {
+        assert data[offset..end] == data[offset..];
+        exhausted := true;
+      }
+    }
+  }
+
+  method SplitData(data: Bytes, numbers: seq<nat>) returns (pieces: seq<Bytes>, missing: Missing, closedFirst: bool)
+    requires forall k: nat {:trigger numbers[k]} | k < |numbers| :: 0 < numbers[k] && (k == 0 || numbers[k - 1] <= numbers[k])
+    ensures Split(data, numbers, pieces, missing)
+    ensures closedFirst == ClosedFirst(data, missing)
+  {
+    pieces, missing, closedFirst := [], AllFound, false;
+    ghost var cuts: seq<nat> := [0];
+    var line: nat, offset: nat, previous: nat := 1, 0, 0;
+    var start: nat := 0;
+    while |pieces| < |numbers|
+      invariant missing == AllFound && !closedFirst
+      invariant Proof.Cut(data, numbers, pieces, cuts) && cuts[|pieces|] == start == offset
+      invariant Proof.Reached(data, line, offset)
+      invariant 1 < line ==> Proof.Reached(data, line - 1, previous) && previous < offset
+      invariant |pieces| == 0 ==> line == 1
+      invariant 0 < |pieces| ==> line <= numbers[|pieces| - 1]
+    {
+      hide LineOffset, ClosedFirst, Proof.Cut, Proof.Reached;
+      var target := numbers[|pieces|];
+      assert 0 < target && line <= target by {
+        reveal Proof.Reached;
+      }
+      line, offset, previous := Advance(data, target, line, offset, previous);
+      if !(line == target && offset < |data|) {
+        closedFirst := 1 < target && (line == target || (line == target - 1 && offset < |data|));
+        Proof.Exhausted(data, target, line, offset, previous);
+        missing := NoLine(target);
+        break;
+      }
+      assert LineOffset(data, target, offset) by {
+        Proof.ReachedIsOffset(data, line, offset);
+      }
+      Proof.NextCut(data, numbers, pieces, cuts, offset);
+      pieces := pieces + [data[start..offset]];
+      cuts := cuts + [offset];
+      start := offset;
+    }
+    Proof.LastCut(data, numbers, pieces, cuts, missing);
+    pieces := pieces + [data[start..]];
+  }
+
+  // Files
+
+  // The identity of the input file, if the system tells it.
+  method InputKey(input: Input, stdinFile: IOResult<StandardFile>, ghost calls: Calls, io: BenchIO.IO)
+    returns (known: bool, key: HostInodeKey)
+    requires calls == Calls(io.statusObservations(), io.trustedNativeFailures())
+    modifies io.statusObservationsRegion
+    ensures InputFile(calls, old(io.fs()), stdinFile, input, known, key)
+  {
+    known, key := false, HostInodeKey(0, 0);
+    match input
+    case Stdin =>
+      if stdinFile.Ok? {
+        known, key := true, stdinFile.v.hostKey;
+      }
+    case File(path) =>
+      ghost var ordinal := io.statusCursor();
+      var status := io.GetFileStatus(path, true);
+      assert C.GetFileStatusSpec(calls.times, calls.failures, ordinal, io.statusCursor(), io.fs(), path, true,
+                                 status.Ok?, C.ResultValue(status, DEFAULT_FILE_STATUS), C.ResultErrno(status));
+      assert StatusOf(calls, io.fs(), path, status.Ok?, C.ResultValue(status, DEFAULT_FILE_STATUS),
+                      C.ResultErrno(status));
+      if status.Ok? {
+        known, key := true, status.v.hostKey;
+      }
+  }
+
+  method OutputIsInput(
+    name: Path, input: Input, stdinFile: IOResult<StandardFile>, known: bool, key: HostInodeKey, ghost calls: Calls,
+    io: BenchIO.IO)
+    returns (same: bool)
+    requires calls == Calls(io.statusObservations(), io.trustedNativeFailures())
+    requires InputFile(calls, io.fs(), stdinFile, input, known, key)
+    modifies io.statusObservationsRegion
+    ensures IsInput(calls, old(io.fs()), stdinFile, input, name, same)
+  {
+    hide InputFile;
+    ghost var ordinal := io.statusCursor();
+    var status := io.GetFileStatus(name, true);
+    ghost var value, err := C.ResultValue(status, DEFAULT_FILE_STATUS), C.ResultErrno(status);
+    assert C.GetFileStatusSpec(
+        calls.times, calls.failures, ordinal, io.statusCursor(), io.fs(), name, true, status.Ok?, value, err);
+    assert StatusOf(calls, io.fs(), name, status.Ok?, value, err);
+    same := status.Ok? && status.v.kind.RegularKind? && known && status.v.hostKey == key;
+  }
+
+  method FindClash(
+    input: Input, stdinFile: IOResult<StandardFile>, known: bool, key: HostInodeKey, size: nat, count: nat,
+    ghost calls: Calls, io: BenchIO.IO)
+    returns (clash: nat)
+    requires 1 <= count
+    requires calls == Calls(io.statusObservations(), io.trustedNativeFailures())
+    requires InputFile(calls, io.fs(), stdinFile, input, known, key)
+    modifies io.statusObservationsRegion
+    ensures Clash(calls, old(io.fs()), stdinFile, input, size, count, clash) && clash <= count
+  {
+    hide InputFile, IsInput;
+    clash := count;
+    if size > FirstRead {
+      var j := 1;
+      var found := false;
+      while j < count && !found
+        invariant 1 <= j <= count
+        invariant forall i: nat {:trigger OutputName(i)} | 1 <= i < j ::
+                    IsInput(calls, io.fs(), stdinFile, input, OutputName(i), false)
+        invariant found ==> j < count && IsInput(calls, io.fs(), stdinFile, input, OutputName(j), true)
+        decreases count - j, !found
+      {
+        var same := OutputIsInput(OutputName(j), input, stdinFile, known, key, calls, io);
+        if same {
+          found := true;
+        } else {
+          j := j + 1;
+        }
+      }
+      clash := j;
+    }
+  }
+
+  // Outputs
+
+  method WritePieces(pieces: seq<Bytes>, ghost writer: Writer, io: BenchIO.IO)
+    returns (written: nat, errno: int, stage: FileWriteStage, committed: nat, ghost writes: seq<Write>)
+    requires pieces != []
+    requires writer == Writer(io.umask(), io.now(), io.credentials(), io.trustedFilesystem())
+    modifies io.fsRegion
+    ensures Written(writer, old(io.fs()), pieces, writes)
+    ensures written == |writes| && writes[|writes| - 1] == Write(io.fs(), errno, committed, stage)
+  {
+    written, errno, stage, committed := 0, 0, WriteSucceeded, 0;
+    writes := [];
+    while written < |pieces| && errno == 0
+      invariant |writes| == written <= |pieces|
+      invariant forall i: nat {:trigger writes[i]} | i < |writes| ::
+                  WriteMade(writer, if i == 0 then old(io.fs()) else writes[i - 1].after, OutputName(i), pieces[i], writes[i])
+      invariant forall i: nat {:trigger writes[i]} | i < |writes| - 1 :: writes[i].err == 0
+      invariant written == 0 ==> errno == 0 && io.fs() == old(io.fs())
+      invariant 0 < written ==> writes[written - 1] == Write(io.fs(), errno, committed, stage)
+      decreases |pieces| - written
+    {
+      hide C.WriteFileSpec;
+      ghost var before := io.fs();
+      var name := OutputName(written);
+      var result := io.WriteFile(name, pieces[written]);
+      errno, stage, committed := C.ResultErrno(result), C.WriteResultStage(result), C.WriteResultCommitted(result);
+      ghost var write := Write(io.fs(), errno, committed, stage);
+      assert WriteMade(writer, before, name, pieces[written], write) by {
+        reveal C.WriteFileSpec;
+      }
+      writes := writes + [write];
+      written := written + 1;
+    }
+  }
+
+  // Removes the `created` outputs, the newest first.
+  method RemoveCreated(created: nat, ghost writer: Writer, ghost calls: Calls, io: BenchIO.IO) returns (notes: seq<Part>)
+    requires writer.now == io.now() && calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion
+    ensures Removed(writer, calls, created, old(io.fs()), io.fs(), notes)
+  {
+    notes := [];
+    ghost var states := [io.fs()];
+    while |notes| < created
+      invariant |notes| <= created && |states| == |notes| + 1
+      invariant states[0] == old(io.fs()) && states[|notes|] == io.fs()
+      invariant forall j: nat {:trigger notes[j]} | j < |notes| ::
+                  Removal(writer, calls, states[j], OutputName(created - 1 - j), states[j + 1], notes[j])
+      decreases created - |notes|
+    {
+      hide C.DeletePathSpec;
+      ghost var before := io.fs();
+      var name := OutputName(created - 1 - |notes|);
+      var result := io.DeletePath(name);
+      var text: Bytes := [];
+      if result.Err? && C.IOErrorErrno(result.e) != Errnos.ENOENT {
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(result.e));
+        text := RemoveErrorText(name, reason);
+      }
+      assert Removal(writer, calls, before, name, io.fs(), Diag(text));
+      notes := notes + [Diag(text)];
+      states := states + [io.fs()];
+    }
+  }
+
+  method PieceCounts(pieces: seq<Bytes>) returns (counts: seq<Part>)
+    ensures Counted(pieces, counts)
+  {
+    counts := [];
+    while |counts| < |pieces|
+      invariant |counts| <= |pieces|
+      invariant forall i: nat {:trigger counts[i]} | i < |counts| :: counts[i] == Out(CountText(|pieces[i]|))
+      decreases |pieces| - |counts|
+    {
+      counts := counts + [Out(CountText(|pieces[|counts|]|))];
+    }
+  }
+
+  // Writes the pieces, removes them again if anything failed and tells what to print.
+  method Produce(
+    pieces: seq<Bytes>, missing: Missing, closedFirst: bool, input: Input, read: IOResult<Bytes>, ghost text: Bytes,
+    warnings: Bytes, ghost writer: Writer, ghost calls: Calls, io: BenchIO.IO)
+    returns (report: Report)
+    requires pieces != [] && closedFirst == ClosedFirst(text, missing)
+    requires writer == Writer(io.umask(), io.now(), io.credentials(), io.trustedFilesystem())
+    requires calls.failures == io.trustedNativeFailures()
+    modifies io.fsRegion
+    ensures Produced(writer, calls, old(io.fs()), input, read, text, pieces, missing, warnings, io.fs(), report)
+  {
+    hide ClosedFirst;
+    var broke := Broke(input, read);
+    ghost var writes;
+    var written, errno, stage, committed;
+    written, errno, stage, committed, writes := WritePieces(pieces, writer, io);
+    ghost var made := io.fs();
+    var closed: nat := if errno == 0 then written else written - 1;
+    var counts := PieceCounts(pieces[..closed]);
+    var parts := Messages(pieces, missing, closedFirst, input, read, text, written, errno, stage, committed, writes,
+                          counts, io);
+    var failed := errno != 0 || missing.NoLine? || read.Err?;
+    var created: nat := if !failed then 0 else if errno != 0 && stage == WriteOpenFailed then closed else written;
+    var notes := RemoveCreated(created, writer, calls, io);
+    report := Report([Diag(warnings)] + parts + notes, if failed then 1 else 0);
+  }
+
+  // What is printed for the pieces.
+  method Messages(
+    pieces: seq<Bytes>, missing: Missing, closedFirst: bool, input: Input, read: IOResult<Bytes>, ghost text: Bytes,
+    written: nat, errno: int, stage: FileWriteStage, committed: nat, ghost writes: seq<Write>, counts: seq<Part>,
+    io: BenchIO.IO)
+    returns (parts: seq<Part>)
+    requires 0 < written == |writes| <= |pieces| && closedFirst == ClosedFirst(text, missing)
+    requires writes[written - 1].err == errno && writes[written - 1].stage == stage
+    requires writes[written - 1].committed == committed
+    requires |counts| == if errno == 0 then written else written - 1
+    requires errno == 0 ==> written == |pieces|
+    ensures Printing(input, read, text, pieces, missing, writes, counts, parts)
+  {
+    hide ClosedFirst, Quoted;
+    var broke := Broke(input, read);
+    var end: Bytes := [];
+    if broke {
+      var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(read.e));
+      end := ReadErrorText(reason);
+    } else if missing.NoLine? {
+      var quoted := io.QuoteArgument(Utf8.Encode(Decimal.NatText(missing.line)));
+      assert quoted == Quoted(Decimal.NatText(missing.line)) by {
+        reveal Quoted;
+      }
+      end := OutOfRangeText(quoted);
+    }
+    if errno != 0 {
+      var piece := pieces[written - 1];
+      var early := stage == WriteFailed && committed + HeldForClose(piece) < |piece|;
+      var name := OutputName(written - 1);
+      var named := Utf8.Encode(name);
+      if early {
+        named := io.QuoteafPath(name);
+      }
+      var reason := io.GetCLocaleErrnoText(errno);
+      var reported: seq<Part> :=
+        if written == |pieces| && stage != WriteOpenFailed && !early && !closedFirst then [Diag(end)] else [];
+      parts := counts + reported + [Diag(PieceErrorText(named, early, reason))];
+    } else if broke {
+      parts := if closedFirst then counts + [Diag(end)]
+      else counts[..|counts| - 1] + [Diag(end), counts[|counts| - 1]];
+    } else if missing.NoLine? {
+      parts := [Diag(end)] + counts;
+    } else {
+      parts := counts;
+      if read.Err? {
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(read.e));
+        parts := counts + [Diag(ReadErrorText(reason))];
+      }
+    }
+  }
+
+  // The run
+
+  // With a PATTERN that is not accepted, FILE is still opened first.
+  method Decline(input: Input, diagnostics: Bytes, io: BenchIO.IO) returns (report: Report)
+    modifies io.stdinRegion
+    ensures io.stdin().bytes == old(io.stdin()).bytes
+    ensures Declined(old(io.fs()), old(io.trustedStreams()), old(io.stdin()), input, diagnostics, report)
+  {
+    report := Rejected(diagnostics, 1);
+    if input.File? {
+      var probed := io.ProbeReadFile(input.path);
+      if C.ReadResultStage(probed) == OpenFailed {
+        var quoted := io.QuoteafPath(input.path);
+        var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(probed.e));
+        report := Rejected(OpenErrorText(quoted, reason), 1);
+      }
+    }
+  }
+
+  // The complete lines at the start of `data`.
+  method CompleteLines(data: Bytes) returns (text: Bytes)
+    ensures |text| <= |data| && text == data[..|text|]
+    ensures (text == [] || text[|text| - 1] == '\n') && '\n' !in data[|text|..]
+  {
+    var end := |data|;
+    while end > 0 && data[end - 1] != '\n'
+      invariant 0 <= end <= |data|
+      invariant '\n' !in data[end..]
+    {
+      end := end - 1;
+    }
+    text := data[..end];
+  }
+
+  method Run(input: Input, numbers: seq<nat>, warnings: Bytes, io: BenchIO.IO) returns (report: Report)
+    requires forall k: nat {:trigger numbers[k]} | k < |numbers| :: 0 < numbers[k] && (k == 0 || numbers[k - 1] <= numbers[k])
+    modifies io.fsRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures SplitRun(
+              Writer(old(io.umask()), old(io.now()), old(io.credentials()), old(io.trustedFilesystem())),
+              Calls(io.statusObservations(), old(io.trustedNativeFailures())), old(io.trustedStreams()),
+              C.ObservedStandardFileResultFields(
+                old(io.stdin()), old(io.stdout()), old(io.stderr()), old(io.trustedStreams()), StandardInput),
+              old(io.fs()), old(io.stdin()), input, numbers, warnings, io.stdin(), io.fs(), report)
+  {
+    hide IsInput, Taken, Usable, Split, Clash, Produced, SplitRun, ClosedFirst;
+    ghost var writer := Writer(io.umask(), io.now(), io.credentials(), io.trustedFilesystem());
+    ghost var calls := Calls(io.statusObservations(), io.trustedNativeFailures());
+    ghost var fs, before, streams := io.fs(), io.stdin(), io.trustedStreams();
+    var stdinFile := io.GetStandardFile(StandardInput);
+    var known, key := InputKey(input, stdinFile, calls, io);
+    var overwritten := OutputIsInput(OutputName(0), input, stdinFile, known, key, calls, io);
+    var read: IOResult<Bytes> := Result.Ok([]);
+    var probed: IOResult<Bytes> := Result.Ok([]);
+    ghost var taken := before;
+    if overwritten {
+      if input.File? {
+        probed := io.ProbeReadFile(input.path);
       }
     } else {
-      ghost var observedCommitted := IOContract.WriteResultCommitted(writeFileResult);
-      ghost var observedStage := IOContract.WriteResultStage(writeFileResult);
-      assert IOContract.WriteFileSpec(beforeWriteFs, observations.props, beforeWriteNow,
-                                      observations.credentials, observations.filesystem, afterWriteFs,
-                                      path, pieces[0], false, err, observedCommitted, observedStage);
-      if IOContract.WriteResultStage(writeFileResult) != BenchWorld.WriteOpenFailed {
-        var cleanup := io.DeletePath(path);
-        assert (DeleteObservationFields(observations, afterWriteFs, path, cleanup.Ok?, IOContract.ResultErrno(cleanup), io.fs()));
-        assert exists deleteOk: bool, deleteErr: int ::
-            (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs()));
+      match input {
+        case Stdin => read := io.ReadStdin();
+        case File(path) => read := io.ReadFile(path);
       }
-      assert observedStage == BenchWorld.WriteOpenFailed ==> io.fs() == afterWriteFs;
-      assert observedStage != BenchWorld.WriteOpenFailed ==>
-          exists deleteOk: bool, deleteErr: int ::
-            (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs()));
-      assert FailedWriteCleanupFields(observations, beforeWriteFs, beforeWriteNow, path, pieces[0], err, afterWriteFs, io.fs()) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal FailedWriteCleanupFields();
-        assert exists committed: nat, stage: BenchWorld.FileWriteStage ::
-            committed == observedCommitted && stage == observedStage &&
-            IOContract.WriteFileSpec(beforeWriteFs, observations.props, beforeWriteNow,
-                                     observations.credentials, observations.filesystem, afterWriteFs,
-                                     path, pieces[0], false, err, committed, stage) &&
-            (if stage == BenchWorld.WriteOpenFailed then io.fs() == afterWriteFs
-             else exists deleteOk: bool, deleteErr: int ::
-                    (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs())));
-      }
-      stdout := [];
-      stderr := Spec.WriteErrorMessage(path, err);
-      exit := 1;
-      lifetimeEvents := FreshWriteEventList(beforeWriteFs, afterWriteFs, path) +
-      LastRemovalEventList(afterWriteFs, io.fs(), path);
-      assert stderr == Spec.WriteErrorMessage(Spec.OutputName(index), err);
-      assert WritePiecesSummaryFields(observations, pieces, index, beforeWriteFs, beforeWriteNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
+      probed := read;
+      taken := io.stdin();
     }
-  }
-
-  method {:isolate_assertions} WritePiecesThenDiagnostic(
-    pieces: seq<BenchWorld.Bytes>,
-    index: nat,
-    terminalError: BenchWorld.Bytes,
-    io: BenchIO.IO
-  ) returns (
-      stdout: BenchWorld.Bytes,
-      stderr: BenchWorld.Bytes,
-      exit: int,
-      ghost lifetimeEvents: seq<LifetimeMutation>
-    )
-    modifies io.fsRegion
-    ensures WriteTraceSummary(io, pieces, index, terminalError, true, stdout, stderr, exit)
-    ensures LifetimeSummary(io, pieces, index, exit, lifetimeEvents, true)
-    ensures exit == 1
-    ensures NoFreshObjectAfterLastRemoval(lifetimeEvents)
-    decreases |pieces|
-  {
-    ghost var observations := Spec.Context(io);
-    ghost var preFs := io.fs();
-    ghost var preNow := io.now();
-    if |pieces| == 0 {
-      stdout := [];
-      stderr := terminalError;
-      exit := 1;
-      lifetimeEvents := [];
-      assert WriteTraceSummaryFields(observations, pieces, index, terminalError, true, preFs, preNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
+    assert Taken(fs, streams, input, overwritten, before, taken, read) by {
+      reveal Taken;
+    }
+    assert input.File? ==>
+        probed == if overwritten then C.ObservedOpenReadFileResultFields(fs, before, streams, input.path) else read;
+    if input.File? && C.ReadResultStage(probed) == OpenFailed {
+      var quoted := io.QuoteafPath(input.path);
+      var reason := io.GetCLocaleErrnoText(C.IOErrorErrno(probed.e));
+      report := Rejected(OpenErrorText(quoted, reason), 1);
+      Proof.NotOpened(writer, calls, streams, stdinFile, fs, before, input, numbers, warnings, io.stdin(), io.fs(),
+                      report, overwritten, read, taken);
       return;
     }
-
-    ghost var beforeWriteFs := io.fs();
-    ghost var beforeWriteNow := io.now();
-    var path := Spec.OutputName(index);
-    var writeFileResult2 := io.WriteFile(path, pieces[0]);
-    var ok := writeFileResult2.Ok?;
-    var err := IOContract.ResultErrno(writeFileResult2);
-    ghost var afterWriteFs := io.fs();
-    assert path == Spec.OutputName(index);
-    assert WriteObservationFields(observations, beforeWriteFs, beforeWriteNow, Spec.OutputName(index), pieces[0], ok, err, afterWriteFs);
-
-    if ok {
-      ghost var writeEvents :=
-        FreshWriteEventList(beforeWriteFs, afterWriteFs, path);
-      assert FreshWriteEvents(
-          beforeWriteFs,
-          afterWriteFs,
-          path,
-          writeEvents
-        );
-      var tailOut, tailErr, tailExit;
-      ghost var tailEvents;
-      tailOut, tailErr, tailExit, tailEvents :=
-        WritePiecesThenDiagnostic(pieces[1..], index + 1, terminalError, io);
-      ghost var tailFs := io.fs();
-      assert LifetimeEvidence(observations,
-                              pieces[1..],
-                              index + 1,
-                              afterWriteFs,
-                              beforeWriteNow,
-                              tailFs,
-                              tailExit,
-                              tailEvents,
-                              true
-        ) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal LifetimeEvidence(), LifetimeSummary(), FreshWriteEvents(), LastRemovalEvents(), Spec.Context();
-      }
-      var deletePathResult2 := io.DeletePath(path);
-      var deleteOk := deletePathResult2.Ok?;
-      var deleteErr := IOContract.ResultErrno(deletePathResult2);
-      assert (DeleteObservationFields(observations, tailFs, Spec.OutputName(index), deleteOk, deleteErr, io.fs()));
-      ghost var cleanupEvents :=
-        LastRemovalEventList(tailFs, io.fs(), path);
-      assert LastRemovalEvents(
-          tailFs,
-          io.fs(),
-          path,
-          cleanupEvents
-        );
-      var count := Spec.CountLine(|pieces[0]|);
-      stdout := count + tailOut;
-      stderr := tailErr;
-      exit := tailExit;
-      lifetimeEvents := writeEvents + tailEvents + cleanupEvents;
-      assert writeEvents == [] ||
-             exists id: BenchWorld.InodeId :: writeEvents == [FreshObject(id)];
-      assert cleanupEvents == [] ||
-             exists id: BenchWorld.InodeId ::
-               cleanupEvents == [RemovedLastObject(id)];
-      ComposeLifetimeEvents(writeEvents, tailEvents, cleanupEvents);
-      assert WriteTraceSummaryFields(observations, pieces[1..], index + 1, terminalError, true, afterWriteFs, beforeWriteNow, tailFs, tailOut, tailErr, tailExit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
-      assert exists cleanupOk: bool, cleanupErr: int ::
-          (DeleteObservationFields(observations, tailFs, Spec.OutputName(index), cleanupOk, cleanupErr, io.fs()));
-      assert WriteTraceSummaryFields(observations, pieces, index, terminalError, true, beforeWriteFs, beforeWriteNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
-      assert LifetimeEvidence(observations,
-                              pieces,
-                              index,
-                              beforeWriteFs,
-                              beforeWriteNow,
-                              io.fs(),
-                              exit,
-                              lifetimeEvents,
-                              true
-        ) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal LifetimeEvidence(), LifetimeSummary(), FreshWriteEvents(), LastRemovalEvents(), Spec.Context();
-      }
+    var data := C.ReadResultData(read);
+    var text := data;
+    if Broke(input, read) {
+      text := CompleteLines(data);
+    }
+    assert Usable(input, read, text) by {
+      reveal Usable;
+    }
+    var pieces, missing, closedFirst := SplitData(text, numbers);
+    assert 0 < |pieces| by {
+      reveal Split;
+    }
+    var clash := FindClash(input, stdinFile, known, key, |data|, |pieces|, calls, io);
+    if clash < |pieces| {
+      var quoted := io.QuoteafPath(OutputName(clash));
+      report := Rejected(warnings + ClashText(quoted), 1);
     } else {
-      ghost var observedCommitted := IOContract.WriteResultCommitted(writeFileResult2);
-      ghost var observedStage := IOContract.WriteResultStage(writeFileResult2);
-      assert IOContract.WriteFileSpec(beforeWriteFs, observations.props, beforeWriteNow,
-                                      observations.credentials, observations.filesystem, afterWriteFs,
-                                      path, pieces[0], false, err, observedCommitted, observedStage);
-      if IOContract.WriteResultStage(writeFileResult2) != BenchWorld.WriteOpenFailed {
-        var cleanup := io.DeletePath(path);
-        assert (DeleteObservationFields(observations, afterWriteFs, path, cleanup.Ok?, IOContract.ResultErrno(cleanup), io.fs()));
-        assert exists deleteOk: bool, deleteErr: int ::
-            (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs()));
-      }
-      assert observedStage == BenchWorld.WriteOpenFailed ==> io.fs() == afterWriteFs;
-      assert observedStage != BenchWorld.WriteOpenFailed ==>
-          exists deleteOk: bool, deleteErr: int ::
-            (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs()));
-      assert FailedWriteCleanupFields(observations, beforeWriteFs, beforeWriteNow, path, pieces[0], err, afterWriteFs, io.fs()) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal FailedWriteCleanupFields();
-        assert exists committed: nat, stage: BenchWorld.FileWriteStage ::
-            committed == observedCommitted && stage == observedStage &&
-            IOContract.WriteFileSpec(beforeWriteFs, observations.props, beforeWriteNow,
-                                     observations.credentials, observations.filesystem, afterWriteFs,
-                                     path, pieces[0], false, err, committed, stage) &&
-            (if stage == BenchWorld.WriteOpenFailed then io.fs() == afterWriteFs
-             else exists deleteOk: bool, deleteErr: int ::
-                    (DeleteObservationFields(observations, afterWriteFs, path, deleteOk, deleteErr, io.fs())));
-      }
-      stdout := [];
-      stderr := Spec.WriteErrorMessage(path, err);
-      exit := 1;
-      lifetimeEvents := FreshWriteEventList(beforeWriteFs, afterWriteFs, path) +
-      LastRemovalEventList(afterWriteFs, io.fs(), path);
-      assert stderr == Spec.WriteErrorMessage(Spec.OutputName(index), err);
-      assert WriteTraceSummaryFields(observations, pieces, index, terminalError, true, beforeWriteFs, beforeWriteNow, io.fs(), stdout, stderr, exit) by {
-        hide *;
-        reveal WriteObservationFields(), DeleteObservationFields(), FailedWriteCleanupFields(), Spec.Context();
-        reveal WritePiecesSummary(), WritePiecesThenErrorSummary(), WriteTraceSummary(), WritePiecesSummaryFields(), WritePiecesThenErrorSummaryFields(), WriteTraceSummaryFields(), Spec.Context();
-      }
+      report := Produce(pieces, missing, closedFirst, input, read, text, warnings, writer, calls, io);
     }
+    Proof.Opened(writer, calls, streams, stdinFile, fs, before, input, numbers, warnings, io.stdin(), io.fs(), report,
+                 overwritten, read, taken, text, pieces, missing, clash);
   }
 
-  method {:isolate_assertions} WritePiecesThenError(
-    pieces: seq<BenchWorld.Bytes>,
-    index: nat,
-    line: nat,
-    io: BenchIO.IO
-  ) returns (
-      stdout: BenchWorld.Bytes,
-      stderr: BenchWorld.Bytes,
-      exit: int,
-      ghost lifetimeEvents: seq<LifetimeMutation>
-    )
-    modifies io.fsRegion
-    ensures WritePiecesThenErrorSummary(io, pieces, index, line, stdout, stderr, exit)
-    ensures LifetimeSummary(io, pieces, index, exit, lifetimeEvents, true)
-    ensures NoFreshObjectAfterLastRemoval(lifetimeEvents)
-    decreases |pieces|
+  method Prepare(raw: CsplitCmdRaw, io: BenchIO.IO) returns (report: Report)
+    modifies io.fsRegion, io.stdinRegion, io.statusObservationsRegion
+    ensures PreparedSpec(raw, io, report)
   {
-    ghost var observations := Spec.Context(io);
-    stdout, stderr, exit, lifetimeEvents :=
-      WritePiecesThenDiagnostic(pieces, index, Spec.OutOfRangeMessage(line), io);
-  }
-
-  method {:isolate_assertions} Prepare(raw: Schema.CsplitCmdRaw, io: BenchIO.IO) returns (exit: int, plannedOut: BenchWorld.Bytes, plannedErr: BenchWorld.Bytes)
-    modifies io.fsRegion, io.stdinRegion
-    ensures PreparedSummary(raw, io, exit, plannedOut, plannedErr)
-  {
-    ghost var observations := Spec.Context(io);
-    plannedOut := [];
-    plannedErr := [];
-
-    ghost var preFs := io.fs();
-    ghost var preStreams := io.trustedStreams();
-    ghost var preStdin := io.stdin();
-    ghost var preNow := io.now();
-    if raw.mode == Schema.ModeHelp {
-      var help := Spec.HelpText();
-      plannedOut := plannedOut + help;
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-        reveal DeferredReadResultFields();
-        reveal Spec.ReadResultFields();
-      }
+    hide HelpText, VersionText, SplitRun, Declined, PatternsRead, Warned;
+    var bad, numeral := FirstBadDigits(raw.digits);
+    if bad < |raw.digits| {
+      var quoted := io.QuoteArgument(Utf8.Encode(raw.digits[bad].text));
+      report := Rejected(InvalidDigitsText(quoted, numeral), 1);
+      assert raw.digits[bad] in raw.digits;
+      assert BadDigits(raw.digits, report);
       return;
     }
-
-    if raw.mode == Schema.ModeVersion {
-      var version := Spec.VersionText();
-      plannedOut := plannedOut + version;
-      exit := 0;
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-        reveal DeferredReadResultFields();
-        reveal Spec.ReadResultFields();
-      }
-      return;
+    if !raw.mode.ModeRun? {
+      return Printed(Utf8.Encode(if raw.mode.ModeHelp? then HelpText else VersionText), 0);
     }
-
-    var data: BenchWorld.Bytes := [];
-    match raw.input {
-      case Stdin =>
-      case File(path) =>
-        var readResult := io.ReadFile(path);
-        assert readResult == DeferredReadResultFields(raw, preFs, preStreams, preStdin);
-        match readResult
-        case Err(err) =>
-          var msg := Spec.ReadErrorMessage(raw.input, err);
-          plannedErr := msg;
-          exit := 1;
-          assert DeferredReadResultFields(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin())) == Result.Err(err);
-          assert io.fs() == old(io.fs());
-          assert io.stdin() == old(io.stdin());
-          assert plannedOut == [];
-          assert plannedErr == Spec.ReadErrorMessage(raw.input, err);
-          assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-            hide *;
-            reveal PreparedSummary();
-            reveal Spec.ReadStdinAfterFields();
-          }
-          return;
-        case Ok(fileData) =>
-          data := fileData;
-          assert DeferredReadResultFields(raw, preFs, preStreams, preStdin) ==
-                 Result.Ok(data);
+    if raw.digits != [] {
+      return Rejected(CliText.UnsupportedOptionText("csplit", raw.digits[0].option), 1);
     }
-
-    var numberAnalysis := AnalyzeNumbers(raw.lineNumbers);
-    assert numberAnalysis == AnalyzeNumbers(raw.lineNumbers);
-    var warnings := numberAnalysis.warnings;
-    match numberAnalysis.status
-    case NumberZero =>
-      assert AnalyzeNumbers(raw.lineNumbers).status == NumberZero;
-      var msg := Spec.ZeroLineMessage(0);
-      plannedErr := plannedErr + warnings + msg;
-      exit := 1;
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-        reveal DeferredReadResultFields();
-        reveal Spec.ReadResultFields();
-      }
-      return;
-    case NumberBackwards(current, previous) =>
-      assert AnalyzeNumbers(raw.lineNumbers).status ==
-             NumberBackwards(current, previous);
-      var msg := Spec.BackwardLineMessage(current, previous);
-      plannedErr := plannedErr + warnings + msg;
-      exit := 1;
-      assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-        hide *;
-        reveal PreparedSummary();
-        reveal DeferredReadResultFields();
-        reveal Spec.ReadResultFields();
-      }
-      return;
-    case NumbersOk =>
-
-      match raw.input {
-        case Stdin =>
-          var read := io.ReadStdin();
-          if read.Err? {
-            var pieces := ReadFailurePieces(IOContract.ReadResultData(read), raw.lineNumbers);
-            var faultOut, faultErr, faultExit;
-            ghost var lifetimeEvents;
-            faultOut, faultErr, faultExit, lifetimeEvents :=
-              WritePiecesThenDiagnostic(pieces, 0, Spec.ReadErrorMessage(raw.input, read.e), io);
-            plannedOut := faultOut;
-            plannedErr := warnings + faultErr;
-            exit := faultExit;
-            assert DeferredReadResultFields(raw, old(io.fs()), old(io.trustedStreams()), old(io.stdin())) == read by {
-              reveal DeferredReadResultFields();
-              reveal Spec.ReadResultFields();
-            }
-            assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, old(io.stdin()), old(io.trustedStreams())) by { hide *; reveal Spec.ReadStdinAfterFields(); }
-            assert PartialStdinFailureSummary(io, raw, read.e, plannedOut, plannedErr, exit) by {
-              hide *;
-              reveal PartialStdinFailureSummary(), WriteTraceSummary();
-            }
-            assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-              hide *;
-              reveal PreparedSummary();
-            }
-            return;
-          }
-          data := read.v;
-        case File(path) =>
-      }
-      assert DeferredReadResultFields(raw, preFs, preStreams, preStdin) ==
-             Result.Ok(data);
-      assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams()));
-
-      var splitPlan := SplitPlanFor(data, raw.lineNumbers);
-      match splitPlan
-      case SplitOutOfRange(pieces, line) =>
-        assert splitPlan == SplitPlanFor(data, raw.lineNumbers);
-        assert SplitPlanFor(data, raw.lineNumbers) == SplitOutOfRange(pieces, line);
-        var out, errOut, writeExit;
-        ghost var lifetimeEvents;
-        assert plannedOut == [];
-        assert plannedErr == [];
-        out, errOut, writeExit, lifetimeEvents :=
-          WritePiecesThenError(pieces, 0, line, io);
-        plannedOut := out;
-        plannedErr := warnings + errOut;
-        assert plannedOut == out;
-        assert plannedErr == warnings + errOut by { hide *; }
-        assert warnings == AnalyzeNumbers(raw.lineNumbers).warnings;
-        assert plannedErr == (warnings + errOut) by { hide *; }
-        exit := writeExit;
-        assert WritePiecesThenErrorSummary(io, pieces, 0, line, out, errOut, writeExit) by {
-          hide *;
-          reveal WritePiecesThenErrorSummary(), WriteTraceSummary();
-        }
-        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams())) by { hide *; }
-        assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-          hide *;
-          reveal PreparedSummary();
-          assert AnalyzeNumbers(raw.lineNumbers).status == NumbersOk;
-          assert DeferredReadResultFields(raw, preFs, preStreams, preStdin) == Result.Ok(data);
-          assert exists writeOut: BenchWorld.Bytes, writeErr: BenchWorld.Bytes ::
-              WritePiecesThenErrorSummary(io, pieces, 0, line, writeOut, writeErr, exit) &&
-              plannedOut == writeOut &&
-              plannedErr == AnalyzeNumbers(raw.lineNumbers).warnings + writeErr;
-        }
-      case SplitComplete(pieces) =>
-        assert splitPlan == SplitPlanFor(data, raw.lineNumbers);
-        assert SplitPlanFor(data, raw.lineNumbers) == SplitComplete(pieces);
-        var out, errOut, writeExit;
-        ghost var lifetimeEvents;
-        assert plannedOut == [];
-        assert plannedErr == [];
-        out, errOut, writeExit, lifetimeEvents :=
-          WritePieces(pieces, 0, io);
-        plannedOut := out;
-        plannedErr := warnings + errOut;
-        assert plannedOut == out;
-        assert plannedErr == warnings + errOut by { hide *; }
-        assert warnings == AnalyzeNumbers(raw.lineNumbers).warnings;
-        assert plannedErr == (warnings + errOut) by { hide *; }
-        exit := writeExit;
-        assert WritePiecesSummary(io, pieces, 0, out, errOut, writeExit) by {
-          hide *;
-          reveal WritePiecesSummary(), WriteTraceSummary();
-        }
-        assert io.stdin() == Spec.ReadStdinAfterFields(raw.input, preStdin, old(io.trustedStreams())) by { hide *; }
-        assert PreparedSummary(raw, io, exit, plannedOut, plannedErr) by {
-          hide *;
-          reveal PreparedSummary();
-          assert AnalyzeNumbers(raw.lineNumbers).status == NumbersOk;
-          assert DeferredReadResultFields(raw, preFs, preStreams, preStdin) == Result.Ok(data);
-          assert exists writeOut: BenchWorld.Bytes, writeErr: BenchWorld.Bytes ::
-              WritePiecesSummary(io, pieces, 0, writeOut, writeErr, exit) &&
-              plannedOut == writeOut &&
-              plannedErr == AnalyzeNumbers(raw.lineNumbers).warnings + writeErr;
-        }
+    if raw.operands == [] {
+      return Rejected(MissingInputText(), 1);
+    }
+    if |raw.operands| == 1 {
+      var quoted := io.QuoteArgument(Utf8.Encode(raw.operands[0]));
+      return Rejected(MissingPatternText(quoted), 1);
+    }
+    var input := InputOf(raw.operands[0]);
+    var patterns := raw.operands[1..];
+    var numbers, fault, warnings := ReadPatterns(patterns, io);
+    if fault != [] {
+      report := Decline(input, warnings + fault, io);
+    } else {
+      Proof.NumbersOrdered(patterns, numbers, fault);
+      report := Run(input, numbers, warnings, io);
+    }
   }
 
-  twostate predicate CoreSummary(raw: Schema.CsplitCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSummary(raw, io, normalExit,
-                      out, diagnostics) &&
-      Spec.Emit(io, out, diagnostics, normalExit, exit)
-  }
-
-  method Flush(io: BenchIO.IO, out: BenchWorld.Bytes,
-               diagnostics: BenchWorld.Bytes, normalExit: int) returns (exit: int)
+  method Print(report: Report, io: BenchIO.IO) returns (exit: int)
     modifies io.stdoutRegion, io.stderrRegion
-    ensures Spec.Emit(io, out, diagnostics, normalExit, exit)
+    ensures Emitted(io, report, OnWriteError, exit)
   {
-    var outErr := 0;
-    if out != [] {
-      var written := io.WriteStdout(out);
-      outErr := StreamContract.ResultErrno(written);
+    var output := Output(report.parts);
+    var committed: nat, outErr := 0, 0;
+    var reason := "";
+    if output != [] {
+      var result := io.WriteStdout(output);
+      committed, outErr := C.WriteResultCommitted(result), C.ResultErrno(result);
+      reason := io.GetCLocaleErrnoText(outErr);
     }
-    var errors := diagnostics;
-    if outErr != 0 {
-      var message := io.GetCLocaleErrnoText(outErr);
-      errors := errors + Spec.StreamWriteErrorMessage(message);
-    }
-    assert errors == diagnostics + (if outErr == 0 then [] else
-                                    Spec.StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(outErr)));
-    var errErr := 0;
+    var errors := ErrorOutput(report.parts, OnWriteError, committed, outErr, reason);
+    var errCommitted: nat, errErr := 0, 0;
     if errors != [] {
-      var diagnosed := io.WriteStderr(errors);
-      errErr := StreamContract.ResultErrno(diagnosed);
-      assert StreamContract.WriteStderrSpec(old(io.stderr()), io.trustedStreams(), io.stderr(),
-                                            errors, StreamContract.WriteResultCommitted(diagnosed), errErr);
+      var result := io.WriteStderr(errors);
+      errCommitted, errErr := C.WriteResultCommitted(result), C.ResultErrno(result);
     }
-    exit := if outErr != 0 || errErr != 0 then 1 else normalExit;
+    exit := if outErr != 0 || errErr != 0 then OnWriteError.exit else report.exit;
+    assert StdoutWritten(old(io.stdout()), io.trustedStreams(), io.stdout(), output, committed, outErr);
+    assert StderrWritten(old(io.stderr()), io.trustedStreams(), io.stderr(),
+                         ErrorOutput(report.parts, OnWriteError, committed, outErr, C.CLocaleErrnoTextResult(outErr)),
+                         errCommitted, errErr);
   }
 
-  method RunCore(raw: Schema.CsplitCmdRaw, io: BenchIO.IO) returns (exit: int)
-    modifies io.fsRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
-    ensures CoreSummary(raw, io, exit)
+  method RunCore(raw: CsplitCmdRaw, io: BenchIO.IO) returns (exit: int, ghost report: Report)
+    modifies io.fsRegion, io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    ensures PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   {
-    var normalExit, out, diagnostics := Prepare(raw, io);
-
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    exit := Flush(io, out, diagnostics, normalExit);
-    assert PreparedSummary(raw, io, normalExit, out, diagnostics);
-    assert Spec.Emit(io, out, diagnostics, normalExit, exit);
+    var prepared := Prepare(raw, io);
+    exit := Print(prepared, io);
+    report := prepared;
   }
-
-  function CompletedInputPrefix(data: BenchWorld.Bytes): BenchWorld.Bytes
-    ensures Spec.CompleteInputPrefixRelation(data, CompletedInputPrefix(data))
-    decreases |data|
-  {
-    if data == [] || data[|data| - 1] == '\n' then data
-    else CompletedInputPrefix(data[..|data| - 1])
-  }
-
-  function ReadFailurePieces(data: BenchWorld.Bytes, lines: seq<nat>): seq<BenchWorld.Bytes>
-  {
-    match SplitPlanFor(CompletedInputPrefix(data), lines)
-    case SplitComplete(pieces) => pieces
-    case SplitOutOfRange(pieces, _) => pieces
-  }
-
-  twostate predicate PartialStdinFailureSummary(
-    io: BenchIO.IO,
-    raw: Schema.CsplitCmdRaw,
-    error: BenchWorld.IOError,
-    output: BenchWorld.Bytes,
-    diagnostics: BenchWorld.Bytes,
-    exit: int
-  )
-    reads io.fsRegion
-  {
-    exists writeDiagnostics: BenchWorld.Bytes ::
-      WriteTraceSummary(io, ReadFailurePieces(IOContract.ReadResultData(Result.Err(error)), raw.lineNumbers),
-                        0, Spec.ReadErrorMessage(raw.input, error), true, output, writeDiagnostics, exit) &&
-      diagnostics == AnalyzeNumbers(raw.lineNumbers).warnings + writeDiagnostics && exit == 1
-  }
-
 }
