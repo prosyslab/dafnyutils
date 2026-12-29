@@ -225,19 +225,24 @@ printed name, not the calls that find it. With `-L` it is an accepted `PWD`.
 Otherwise it is what `GetCwd` returns or, after another error than a lack of
 memory, the result of the search upwards: the names of a chain of directories
 from the root to the working directory, or the failure that stops the chain at
-some height with an errno that the system gives for that operation; as in GNU it
-is the first step at that height that fails. A failed `closedir` counts only after
-the listing was read through to its end or to the wanted entry, so an error of
-`readdir` comes first; a name on the way up, and the report of a missing entry,
-need a successful `closedir`. The answers that count are those to requests that
-fit the state (`Fits`) and that are about the directory of the step (`Concerns`):
-the files and the name of the working directory are the real ones, a listing that
-is read or closed is one of that directory, `fstat` asks about its descriptor, and
-`fchdir` goes from it into a listing of its parent. `pwd` changes no entry, so a
-listing request also carries the namespace history of the start, and the listing
-that it reads was opened at it.
-Without this, a request that no state can answer with success would prove a
-failure without any call.
+some height with an errno that the system gives for that operation. Each level of
+the chain needs the steps of GNU to succeed: opening `..`, entering it and
+examining it, with `chdir("..")` and `stat(".")` only for a listing without a
+descriptor, and then a listing that gives the name and closes without a failure.
+The name is the first match, apart from entries that `lstat` cannot examine. A
+failure at a step needs the earlier steps of that level to succeed; a failed read
+counts only before the listing gave the entry, and a failed `closedir` only after
+the listing was read up to the entry or to its end. The answers that count are
+those to requests that fit the state (`Fits`) and that are about the directory of
+the step (`Concerns`): the files and the name of the working directory are the
+real ones, a listing that is read, described or closed is one of that directory,
+`fstat` asks about its descriptor, and `fchdir` goes from it into a listing of its
+parent. `pwd` changes no entry, so a listing request also carries the namespace
+history of the start, and the listing that it reads was opened at it. Without
+this, a request that no state can answer with success would prove a failure
+without any call. The relation states no order of the calls and counts none, so
+it does not exclude a program that repeats a failed call, or opens a second
+listing, until one succeeds.
 [`AscentPrepend` and `PathOfNames`](../bench/utils/pwd/Proof/PwdProof.dfy) preserve
 the chain and its text during the ascent, and `Called` turns each directory call
 into an answered operation. The specification also states that the file system

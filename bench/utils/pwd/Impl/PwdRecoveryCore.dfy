@@ -51,26 +51,12 @@ module PwdRecoveryCore {
     requires io.directoryTopology() == machine.tree
     requires io.fs().namespace == machine.fs.namespace && io.fs().inodes == machine.fs.inodes
     requires CwdNamed(io, machine) && machine.history == io.namespaceHistory()
-    requires operation == W.DirectoryReadNext || operation == W.DirectoryClose ==>
-               handle in io.directoryCapabilities()
-    requires operation == W.DirectoryReadNext ==>
+    requires operation == W.DirectoryReadNext && handle in io.directoryCapabilities() ==>
                io.directoryCapabilities()[handle].openedVersion == |io.namespaceHistory()|
-    requires operation == W.DirectoryFchdir || operation == W.DirectoryFstat ==>
-               exists item | item in io.directoryCapabilities() :: io.directoryCapabilities()[item].descriptor == [fd]
     ensures Fits(machine, NextRequest(io, operation, handle, fd, name))
   {
     hide *;
     reveal Fits(), CwdNamed(), NextRequest(), C.WorkingDirectoryAgreesFields();
-  }
-
-  // The listing of `above` has passed the entry `name`, which does not stand for `child`.
-  ghost predicate Passed(machine: Machine, above: W.DirectoryPosition, child: W.FileStatus, name: string)
-    requires above in machine.tree.nodes && name in machine.tree.nodes[above].entries
-  {
-    var parent := machine.tree.nodes[above];
-    EntryMatches(parent.status, parent.entries[name], child) ==>
-      NeedsLstat(parent.status, parent.entries[name], child) &&
-      exists err: int :: Refused(machine, W.DirectoryEntryLstat, above, name, err)
   }
 
   method FormatRecoveryFailure(failure: RecoveryFailure, io: BenchIO.IO) returns (diagnostic: W.Bytes)
@@ -119,14 +105,15 @@ module PwdRecoveryCore {
     ensures Shows(io, machine) && io.directoryPosition() == old(io.directoryPosition())
     ensures handle in io.directoryCapabilities() &&
             io.directoryCapabilities()[handle].position == io.directoryPosition()
-    ensures readErr != 0 ==>
-              Refused(machine, W.DirectoryReadNext, io.directoryPosition(), "", readErr)
-    ensures readErr == 0 ==> ReadThrough(machine, io.directoryPosition(), child, handle)
+    ensures readErr != 0 ==> ReadRefused(machine, io.directoryPosition(), child.hostKey, readErr)
+    ensures readErr == 0 ==> ReadUpTo(machine, io.directoryPosition(), child.hostKey, handle, name)
     ensures var above := io.directoryPosition();
             readErr == 0 && name != "" ==>
               name in machine.tree.nodes[above].entries &&
-              EntryMatches(parent, machine.tree.nodes[above].entries[name], child)
-    ensures readErr == 0 && name == "" ==> NoEntryMatches(machine, io.directoryPosition(), child)
+              EntryMatches(parent, machine.tree.nodes[above].entries[name], child.hostKey)
+    ensures readErr == 0 && name == "" ==>
+              var above := io.directoryPosition();
+              NoneMatches(machine, above, machine.tree.nodes[above].entries.Keys, child.hostKey)
   {
     hide *;
     reveal Shows(), CwdNamed(), NextRequest(), W.InodeChildNameValid();
@@ -138,13 +125,16 @@ module PwdRecoveryCore {
     ghost var above := io.directoryPosition();
     ghost var entries := machine.tree.nodes[above].entries;
     ghost var remaining := entries.Keys;
+    assert NoneMatches(machine, above, entries.Keys - remaining, child.hostKey) by {
+      reveal NoneMatches();
+    }
     while true
       invariant Shows(io, machine) && io.directoryPosition() == above
       invariant name == "" && readErr == 0
       invariant entries == machine.tree.nodes[above].entries
       invariant Native.Listing(machine.tree, io.directoryCapabilities(), handle, above, remaining, |machine.history|)
       invariant remaining <= entries.Keys
-      invariant forall n | n in entries && n !in remaining :: Passed(machine, above, child, n)
+      invariant NoneMatches(machine, above, entries.Keys - remaining, child.hostKey)
       decreases remaining
     {
       Native.ListingIsCurrent(machine.tree, io.directoryCapabilities(), handle, above, remaining,
@@ -157,6 +147,9 @@ module PwdRecoveryCore {
       }
       NextFits(io, machine, W.DirectoryReadNext, handle, 0, "");
       ghost var request := NextRequest(io, W.DirectoryReadNext, handle, 0, "");
+      assert StillSearched(machine, above, child.hostKey, request) by {
+        reveal StillSearched(), Native.Listing();
+      }
       var read := io.ReadDirectoryCapability(handle);
       Native.ViewsOfModel(io);
       ghost var response := machine.answers(request);
@@ -174,6 +167,10 @@ module PwdRecoveryCore {
       Proof.Called(machine, above, request, response);
       if read.Err? {
         readErr := C.ResultErrno(read);
+        assert ReadRefused(machine, above, child.hostKey, readErr) by {
+          assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
+          reveal ReadRefused();
+        }
         return;
       }
       Native.ReadListing(request, machine.answers, response, io.directoryPosition(), io.directoryCapabilities(),
@@ -182,11 +179,10 @@ module PwdRecoveryCore {
         reveal C.DirectoryReadResultFields();
       }
       if read.v.DirectoryEnd? {
-        assert ReadThrough(machine, above, child, handle) by {
-          reveal ReadThrough();
-        }
-        assert NoEntryMatches(machine, above, child) by {
-          reveal NoEntryMatches(), Passed();
+        assert entries.Keys - remaining == entries.Keys;
+        assert ReadUpTo(machine, above, child.hostKey, handle, "") by {
+          assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
+          reveal ReadUpTo();
         }
         return;
       }
@@ -194,7 +190,7 @@ module PwdRecoveryCore {
       var inode := read.v.inode;
       remaining := remaining - {found};
       var crossDevice := parent.hostKey.device != child.hostKey.device;
-      assert (inode == 0 || crossDevice) <==> NeedsLstat(parent, entries[found], child) by {
+      assert (inode == 0 || crossDevice) <==> NeedsLstat(parent, entries[found], child.hostKey) by {
         reveal NeedsLstat();
       }
       if inode == 0 || crossDevice {
@@ -217,8 +213,8 @@ module PwdRecoveryCore {
         }
         Proof.Called(machine, above, lstatRequest, lstat);
         if status.Err? {
-          assert Passed(machine, above, child, found) by {
-            reveal Passed(), EntryMatches(), NeedsLstat();
+          assert NoneMatches(machine, above, entries.Keys - remaining, child.hostKey) by {
+            reveal NoneMatches(), EntryMatches(), NeedsLstat();
           }
           continue;
         }
@@ -228,34 +224,34 @@ module PwdRecoveryCore {
         }
         if status.v.hostKey.inode != child.hostKey.inode ||
            (crossDevice && status.v.hostKey.device != child.hostKey.device) {
-          assert Passed(machine, above, child, found) by {
-            reveal Passed(), EntryMatches(), NeedsLstat();
+          assert NoneMatches(machine, above, entries.Keys - remaining, child.hostKey) by {
+            reveal NoneMatches(), EntryMatches(), NeedsLstat();
           }
           continue;
         }
-        assert EntryMatches(parent, entries[found], child) by {
+        assert EntryMatches(parent, entries[found], child.hostKey) by {
           reveal EntryMatches(), NeedsLstat();
         }
-        assert ReadThrough(machine, above, child, handle) by {
+        assert ReadUpTo(machine, above, child.hostKey, handle, found) by {
           assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
-          reveal ReadThrough(), EntryMatches(), NeedsLstat();
+          reveal ReadUpTo(), EntryMatches(), NeedsLstat();
         }
         name := found;
         return;
       }
       if inode == child.hostKey.inode {
-        assert EntryMatches(parent, entries[found], child) by {
+        assert EntryMatches(parent, entries[found], child.hostKey) by {
           reveal EntryMatches(), NeedsLstat();
         }
-        assert ReadThrough(machine, above, child, handle) by {
+        assert ReadUpTo(machine, above, child.hostKey, handle, found) by {
           assert Answers(machine, request, W.DirectoryReadNext, above, "", response);
-          reveal ReadThrough(), EntryMatches(), NeedsLstat();
+          reveal ReadUpTo(), EntryMatches(), NeedsLstat();
         }
         name := found;
         return;
       }
-      assert Passed(machine, above, child, found) by {
-        reveal Passed(), EntryMatches(), NeedsLstat();
+      assert NoneMatches(machine, above, entries.Keys - remaining, child.hostKey) by {
+        reveal NoneMatches(), EntryMatches(), NeedsLstat();
       }
     }
   }
@@ -315,7 +311,11 @@ module PwdRecoveryCore {
     ghost var above := machine.tree.nodes[below].parent;
     ghost var names := machine.tree.nodes[above].entries.Keys;
     Native.ViewsOfModel(io);
+    NextFits(io, machine, W.DirectoryGetDescriptor, handle, 0, "");
     ghost var describe := NextRequest(io, W.DirectoryGetDescriptor, handle, 0, "");
+    assert Concerns(describe, above) by {
+      reveal Concerns(), Native.Listing();
+    }
     var descriptor := io.GetDirectoryDescriptor(handle);
     Native.ViewsOfModel(io);
     ghost var described := machine.answers(describe);
@@ -330,6 +330,10 @@ module PwdRecoveryCore {
     Native.ListingIsCurrent(machine.tree, describe.capabilities, handle, above, names, |machine.history|);
     Native.DescribedListing(describe, machine.answers, described, io.directoryPosition(), io.directoryCapabilities(),
                             io.directoryOrdinal(), io.statusCursor(), above, names, |machine.history|);
+    Proof.Called(machine, above, describe, described);
+    assert descriptor.Err? ==> WithoutDescriptor(machine, above) by {
+      reveal WithoutDescriptor(), C.DirectoryDescriptorResultFields();
+    }
     ghost var move: W.DirectoryRequest;
     var moved: W.IOResult<W.Unit>;
     if descriptor.Ok? {
@@ -446,15 +450,16 @@ module PwdRecoveryCore {
     ensures Shows(io, machine)
     ensures |stopped| <= 1
     ensures |stopped| == 1 ==> ParentStops(machine, old(io.directoryPosition()), stopped[0])
+    ensures |stopped| == 0 ==> Examines(machine, old(io.directoryPosition()))
     ensures |stopped| == 0 ==>
               var below := old(io.directoryPosition());
               var above := io.directoryPosition();
               above == machine.tree.nodes[below].parent && name != "" &&
               name in machine.tree.nodes[above].entries &&
               EntryMatches(machine.tree.nodes[above].status, machine.tree.nodes[above].entries[name],
-                           machine.tree.nodes[below].status) &&
+                           machine.tree.nodes[below].status.hostKey) &&
               parent.hostKey == machine.tree.nodes[above].status.hostKey &&
-              Succeeds(machine, W.DirectoryClose, above)
+              Listed(machine, above, machine.tree.nodes[below].status.hostKey, name, 0)
   {
     hide *;
     reveal Shows(), CwdNamed(), NextRequest();
@@ -485,27 +490,20 @@ module PwdRecoveryCore {
       reveal Concerns();
     }
     Proof.Called(machine, above, close, response);
-    assert closed.Ok? ==> Succeeds(machine, W.DirectoryClose, above) by {
-      reveal Succeeds(), C.DirectoryUnitResultFields();
+    assert readErr == 0 ==> Listed(machine, above, child.hostKey, name, C.ResultErrno(closed)) by {
+      assert close.handle == handle;
+      assert Answers(machine, close, W.DirectoryClose, above, "", response);
+      reveal Listed(), C.DirectoryUnitResultFields();
     }
     if readErr != 0 {
       stopped := [ReadFailed(readErr)];
     } else if closed.Err? {
       stopped := [ReadFailed(C.ResultErrno(closed))];
-      assert CloseRefused(machine, above, machine.tree.nodes[below].status, C.ResultErrno(closed)) by {
-        assert ReadThrough(machine, above, machine.tree.nodes[below].status, close.handle) by {
-          reveal ReadThrough(), EntryMatches(), NeedsLstat();
-        }
-        reveal CloseRefused();
-      }
     } else if name == "" {
       stopped := [EntryMissing];
-      assert NoEntryMatches(machine, above, machine.tree.nodes[below].status) by {
-        reveal NoEntryMatches(), EntryMatches(), NeedsLstat();
-      }
     } else {
       assert EntryMatches(machine.tree.nodes[above].status, machine.tree.nodes[above].entries[name],
-                          machine.tree.nodes[below].status) by {
+                          machine.tree.nodes[below].status.hostKey) by {
         reveal EntryMatches(), NeedsLstat();
       }
       return;

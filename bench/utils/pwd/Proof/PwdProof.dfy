@@ -43,22 +43,28 @@ module PwdProof {
                       names: seq<string>, above: W.DirectoryPosition, name: string)
     requires Ascent(machine, root, places, names)
     requires NamedChild(machine.tree, root, above, name, places[0])
-    requires Succeeds(machine, W.DirectoryClose, above)
+    requires above in machine.tree.nodes && |places| > 0 && places[0] in machine.tree.nodes
+    requires Examines(machine, places[0])
+    requires Listed(machine, above, machine.tree.nodes[places[0]].status.hostKey, name, 0)
     ensures Ascent(machine, root, [above] + places, [name] + names)
   {
     hide *;
     reveal Ascent();
     var longer := [above] + places;
     var extended := [name] + names;
-    forall i: nat | i < |extended|
+    forall i: nat {:trigger extended[i]} | i < |extended|
+      ensures longer[i] in machine.tree.nodes && longer[i + 1] in machine.tree.nodes
       ensures NamedChild(machine.tree, root, longer[i], extended[i], longer[i + 1])
-      ensures Succeeds(machine, W.DirectoryClose, longer[i])
+      ensures Examines(machine, longer[i + 1])
+      ensures Listed(machine, longer[i], machine.tree.nodes[longer[i + 1]].status.hostKey, extended[i], 0)
     {
       if i > 0 {
         assert longer[i] == places[i - 1] && longer[i + 1] == places[i] && extended[i] == names[i - 1];
       }
+      assert longer[i] in machine.tree.nodes && longer[i + 1] in machine.tree.nodes by {
+        reveal NamedChild();
+      }
     }
-    assert above in machine.tree.nodes by { reveal NamedChild(); }
   }
 
   // The text of the path below the root, one name longer at the front.
