@@ -44,6 +44,13 @@ module CpCore {
     part := Diag(what + " " + S.Quoted(path) + ": " + reason + "\n");
   }
 
+  method AclFailure(what: Bytes, path: Path, err: int, io: BenchIO.IO) returns (part: Part)
+    ensures part == Diag(S.AclFailure(what, path, err))
+  {
+    var reason := Reason(err, io);
+    part := Diag(what + " " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(path)) + ": " + reason + "\n");
+  }
+
   method LinkFailure(what: Bytes, path: Path, source: Path, err: int, io: BenchIO.IO) returns (part: Part)
     ensures part == Diag(S.LinkFailure(what, path, source, err))
   {
@@ -908,18 +915,21 @@ module CpCore {
     outcome := Outcome(parts, result.Ok?);
   }
 
-  method SetMode(path: Path, mode: bv32, what: Bytes, io: BenchIO.IO, ghost context: S.Observed)
+  method SetMode(path: Path, mode: bv32, what: Bytes, gnulib: bool, io: BenchIO.IO, ghost context: S.Observed)
     returns (outcome: Outcome)
     requires Current(context, io)
     modifies io.fsRegion
     ensures Current(context, io)
-    ensures S.ModeSet(context, old(io.fs()), path, mode, what, Stepped(outcome, io.fs()))
+    ensures S.ModeSet(context, old(io.fs()), path, mode, what, gnulib, Stepped(outcome, io.fs()))
   {
     hide *;
     reveal Current, S.ModeSet, Stepped;
     var result := io.SetFileMode(path, true, mode);
     var parts: seq<Part> := [];
-    if !result.Ok? {
+    if !result.Ok? && gnulib {
+      var part := AclFailure(what, path, C.ResultErrno(result), io);
+      parts := [part];
+    } else if !result.Ok? {
       var part := Failure(what, path, C.ResultErrno(result), io);
       parts := [part];
     }
@@ -947,11 +957,12 @@ module CpCore {
     }
     var mode := Outcome([], true);
     if settings.keepMode {
-      mode := SetMode(job.dst, source.mode, "cp: preserving permissions for", io, context);
+      mode := SetMode(job.dst, source.mode, "cp: preserving permissions for", true, io, context);
     } else if settings.defaultMode && made {
-      mode := SetMode(job.dst, S.Without(438, mask), "cp: setting permissions for", io, context);
+      mode := SetMode(job.dst, S.Without(438, mask), "cp: setting permissions for", true, io, context);
     } else if made && !S.Has(mask, S.Withheld(settings, source)) {
-      mode := SetMode(job.dst, S.Without(source.mode & 511, mask), "cp: preserving permissions for", io, context);
+      mode := SetMode(job.dst, S.Without(source.mode & 511, mask), "cp: preserving permissions for", false, io,
+                      context);
     }
     assert S.FileMode(context, settings, job, timed, source, made, Stepped(mode, io.fs()));
     outcome := Outcome(times.parts + mode.parts, mode.ok);
@@ -1163,7 +1174,7 @@ module CpCore {
       }
       return;
     }
-    var widened := SetMode(job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", io, context);
+    var widened := SetMode(job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", false, io, context);
     ghost var step := Stepped(widened, io.fs());
     assert step == S.Step(io.fs(), widened.parts, widened.ok) by {
       reveal Stepped;
@@ -1175,7 +1186,8 @@ module CpCore {
     }
     assert S.DirectoryOpened(context, settings, raw, job, before, memory, status, Directed(dir, io.fs())) by {
       reveal S.DirectoryOpened, Directed;
-      assert S.ModeSet(context, before, job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", step);
+      assert S.ModeSet(context, before, job.dst, S.WithOwnerFull(status.mode), "cp: setting permissions for", false,
+                       step);
     }
   }
 
@@ -1252,7 +1264,7 @@ module CpCore {
   {
     hide *;
     reveal S.Restored, Stepped;
-    var restored := SetMode(job.dst, mode, "cp: preserving permissions for", io, context);
+    var restored := SetMode(job.dst, mode, "cp: preserving permissions for", false, io, context);
     outcome := Outcome(restored.parts, restored.ok || !settings.strict);
   }
 
@@ -1323,7 +1335,7 @@ module CpCore {
     hide *;
     reveal S.DirectoryMode, Stepped;
     if settings.keepMode {
-      outcome := SetMode(job.dst, source.mode, "cp: preserving permissions for", io, context);
+      outcome := SetMode(job.dst, source.mode, "cp: preserving permissions for", true, io, context);
     } else if !made {
       outcome := Outcome([], true);
     } else if settings.defaultMode {
@@ -1332,7 +1344,7 @@ module CpCore {
         reveal Current, C.GetUmaskSpec();
       }
       outcome := SetMode(job.dst, S.Without(S.NewDirectoryMode(status.status), mask), "cp: setting permissions for",
-                         io, context);
+                         true, io, context);
     } else {
       outcome := RestoreWithheld(settings, job, source, status.status, restore, io, context);
     }
@@ -1714,7 +1726,7 @@ module CpCore {
       }
       return;
     }
-    var widened := SetMode(path, S.WithOwnerFull(status.mode), "cp: setting permissions for", io, context);
+    var widened := SetMode(path, S.WithOwnerFull(status.mode), "cp: setting permissions for", false, io, context);
     ghost var step := Stepped(widened, io.fs());
     assert step == S.Step(io.fs(), widened.parts, widened.ok) by {
       reveal Stepped;
@@ -1722,7 +1734,7 @@ module CpCore {
     rung := Rung(verbose + widened.parts, widened.ok, true, if widened.ok then protection else []);
     assert S.KeptParent(context, settings, before, name, path, source, status, verbose, Runged(rung, io.fs())) by {
       reveal S.KeptParent, Runged;
-      assert S.ModeSet(context, before, path, S.WithOwnerFull(status.mode), "cp: setting permissions for", step);
+      assert S.ModeSet(context, before, path, S.WithOwnerFull(status.mode), "cp: setting permissions for", false, step);
     }
   }
 
@@ -1922,9 +1934,9 @@ module CpCore {
     ghost var timed := io.fs();
     var mode := Outcome([], true);
     if settings.keepMode {
-      mode := SetMode(protection.path, protection.source.mode, "cp: preserving permissions for", io, context);
+      mode := SetMode(protection.path, protection.source.mode, "cp: preserving permissions for", true, io, context);
     } else if protection.restore {
-      mode := SetMode(protection.path, protection.mode, "cp: failed to preserve permissions for", io, context);
+      mode := SetMode(protection.path, protection.mode, "cp: failed to preserve permissions for", false, io, context);
     }
     assert S.ProtectedMode(context, settings, timed, protection, Stepped(mode, io.fs()));
     outcome := Outcome(times.parts + mode.parts, mode.ok);

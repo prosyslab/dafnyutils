@@ -185,6 +185,12 @@ module CpSpec {
     what + " " + Quoted(path) + ": " + Reason(err) + "\n"
   }
 
+  // The report of gnulib's xcopy_acl and xset_acl, which quote the name as the C locale does.
+  ghost function AclFailure(what: Bytes, path: Path, err: int): Bytes
+  {
+    what + " " + Quote.SpecLocaleQuoteBytes(Utf8.Encode(path)) + ": " + Reason(err) + "\n"
+  }
+
   // "cp: cannot create hard link 'x' to 'y': File exists".
   ghost function LinkFailure(what: Bytes, path: Path, source: Path, err: int): Bytes
   {
@@ -1104,12 +1110,17 @@ module CpSpec {
         step.parts == if step.ok then [] else [Diag(Failure(what, path, err))]
   }
 
+  // The permissions of `path` are set. `gnulib` says that GNU sets them through gnulib, whose report quotes the name
+  // as the C locale does, and not as the shell does.
   ghost predicate ModeSet(
-    context: Observed, fs: FileSystem, path: Path, mode: bv32, what: Bytes, step: Step)
+    context: Observed, fs: FileSystem, path: Path, mode: bv32, what: Bytes, gnulib: bool, step: Step)
   {
     exists err: int ::
       C.SetFileModeSpec(fs, context.now, context.failures, step.after, path, true, mode, step.ok, err) &&
-      step.parts == if step.ok then [] else [Diag(Failure(what, path, err))]
+      step.parts ==
+      if step.ok then []
+      else if gnulib then [Diag(AclFailure(what, path, err))]
+      else [Diag(Failure(what, path, err))]
   }
 
   // Permissions that the group and others do not get before the copy is complete.
@@ -1124,11 +1135,12 @@ module CpSpec {
   {
     hide *;
     if settings.keepMode then
-      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", step)
+      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", true, step)
     else if settings.defaultMode && made then
-      ModeSet(context, fs, job.dst, Without(438, context.umask), "cp: setting permissions for", step)
+      ModeSet(context, fs, job.dst, Without(438, context.umask), "cp: setting permissions for", true, step)
     else if made && !Has(context.umask, Withheld(settings, source)) then
-      ModeSet(context, fs, job.dst, Without(source.mode & 511, context.umask), "cp: preserving permissions for", step)
+      ModeSet(context, fs, job.dst, Without(source.mode & 511, context.umask), "cp: preserving permissions for", false,
+              step)
     else step == Step(fs, [], true)
   }
 
@@ -1367,7 +1379,7 @@ module CpSpec {
     if OwnerFull(status.mode) then ready == DirectoryAt(created, recorded, said, true, true, Found(status), false)
     else
       exists widened: Step ::
-        ModeSet(context, created, job.dst, WithOwnerFull(status.mode), "cp: setting permissions for", widened) &&
+        ModeSet(context, created, job.dst, WithOwnerFull(status.mode), "cp: setting permissions for", false, widened) &&
         if !widened.ok then ready == NoDirectory(widened.after, widened.parts)
         else ready == DirectoryAt(widened.after, recorded, said + widened.parts, true, true, Found(status), true)
   }
@@ -1482,14 +1494,15 @@ module CpSpec {
     requires ready.DirectoryAt?
   {
     hide *;
-    if settings.keepMode then ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", step)
+    if settings.keepMode then
+      ModeSet(context, fs, job.dst, source.mode, "cp: preserving permissions for", true, step)
     else if !ready.made then step == Step(fs, [], true)
     else
       var status := ready.status;
       status.Found? &&
       if settings.defaultMode then
         ModeSet(context, fs, job.dst, Without(NewDirectoryMode(status.status), context.umask),
-                "cp: setting permissions for", step)
+                "cp: setting permissions for", true, step)
       else WithheldRestored(context, settings, job, fs, source, status.status, ready.restore, step)
   }
 
@@ -1515,7 +1528,7 @@ module CpSpec {
     context: Observed, settings: Settings, job: Job, fs: FileSystem, mode: bv32, step: Step)
   {
     exists restored: Step ::
-      ModeSet(context, fs, job.dst, mode, "cp: preserving permissions for", restored) &&
+      ModeSet(context, fs, job.dst, mode, "cp: preserving permissions for", false, restored) &&
       step == restored.(ok := restored.ok || !settings.strict)
   }
 
@@ -1818,7 +1831,7 @@ module CpSpec {
     if OwnerFull(status.mode) then step == ParentStep(created, verbose, true, true, protection)
     else
       exists widened: Step ::
-        ModeSet(context, created, path, WithOwnerFull(status.mode), "cp: setting permissions for", widened) &&
+        ModeSet(context, created, path, WithOwnerFull(status.mode), "cp: setting permissions for", false, widened) &&
         step == ParentStep(widened.after, verbose + widened.parts, widened.ok, true,
                            if widened.ok then protection else [])
   }
@@ -1922,9 +1935,9 @@ module CpSpec {
     context: Observed, settings: Settings, fs: FileSystem, protection: Protection, step: Step)
   {
     if settings.keepMode then
-      ModeSet(context, fs, protection.path, protection.source.mode, "cp: preserving permissions for", step)
+      ModeSet(context, fs, protection.path, protection.source.mode, "cp: preserving permissions for", true, step)
     else if protection.restore then
-      ModeSet(context, fs, protection.path, protection.mode, "cp: failed to preserve permissions for", step)
+      ModeSet(context, fs, protection.path, protection.mode, "cp: failed to preserve permissions for", false, step)
     else step == Step(fs, [], true)
   }
 
