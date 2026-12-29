@@ -239,6 +239,123 @@ def test_syntax_diagnostic_matches_coreutils(args: list[str], reference_expr: Pa
         )
 
 
+def assert_expr_matches_with_diagnostics(args: list[str], reference: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert_result_matches_reference(
+            run_system_expr(reference, args, cwd),
+            run_bench_expr(args, cwd),
+            ignore_stderr_when_exit_nonzero=False,
+        )
+
+
+# "|" and "&" leave a right side unevaluated when it cannot change the result, and "|" gives 0 for
+# two null sides. A syntax error on that side still counts.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["1", "|", "1", "/", "0"],
+        ["0", "&", "1", "/", "0"],
+        ["1", "|", "a", "+", "1"],
+        ["0", "|", "1", "/", "0"],
+        ["1", "&", "1", "/", "0"],
+        ["1", "|", "a", ":", "b"],
+        ["0", "&", "match", "a", "b"],
+        ["1", "|", "(", "1", "/", "0"],
+        ["1", "|", ")"],
+        ["0", "&", "length"],
+        ["", "|", ""],
+        ["0", "|", "00"],
+        ["-0", "|", "-"],
+    ],
+)
+def test_short_circuit_and_null_results_match_coreutils(
+    args: list[str], reference_expr: Path
+) -> None:
+    # upstream: coreutils/tests/expr/expr.pl
+    assert_expr_matches_with_diagnostics(args, reference_expr)
+
+
+# The C locale counts and cuts bytes.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["length", "é"],
+        ["index", "é", "è"],
+        ["substr", "é", "1", "1"],
+        ["substr", "é", "2", "1"],
+        ["length", "substr", "é", "1", "1"],
+        ["é", ">", "z"],
+    ],
+)
+def test_strings_are_bytes_like_coreutils(args: list[str], reference_expr: Path) -> None:
+    assert_expr_matches_with_diagnostics(args, reference_expr)
+
+
+# GNU reports the first failure from the left, also around keywords that need more arguments.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["match"],
+        ["match", "a"],
+        ["a", ":"],
+        ["a", ":", "b", "c"],
+        ["match", "a", "b", ")"],
+        ["(", "a", ":", "b"],
+        ["1", "/", "0", "+", "a", ":", "b"],
+        ["1", "/", "0", "x"],
+        ["(", "1", "/", "0"],
+        ["1", "/", "0", "+"],
+        ["+"],
+        ["index", "a"],
+    ],
+)
+def test_first_failure_from_the_left_matches_coreutils(
+    args: list[str], reference_expr: Path
+) -> None:
+    assert_expr_matches_with_diagnostics(args, reference_expr)
+
+
+# A lone long option may be shortened, and everything else is an expression.
+@pytest.mark.parametrize(
+    "args",
+    [["--h"], ["--he"], ["--vers"], ["--helpx"], ["--help=x"], ["-x"], ["--"], ["--", "--version"]],
+)
+def test_shortened_long_options_match_coreutils(args: list[str], reference_expr: Path) -> None:
+    assert_expr_matches_with_diagnostics(args, reference_expr)
+
+
+# GNU evaluates these regular expressions. The benchmark says that it does not.
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["abc", ":", "a"],
+        ["match", "abc", "a"],
+        ["a", ":", "b", "+", "1"],
+        ["1", "+", "a", ":", "a"],
+        ["0", "|", "a", ":", "a"],
+    ],
+)
+def test_regular_expressions_are_declared_not_supported(
+    args: list[str], reference_expr: Path
+) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cwd = Path(tmp_dir)
+        assert run_system_expr(reference_expr, args, cwd)[2] in (0, 1, 2)
+        line = b"expr: regular expression matching is not supported by this benchmark\n"
+        assert run_bench_expr(args, cwd) == (b"", line, 2)
+
+
+def test_long_expressions_match_coreutils(reference_expr: Path) -> None:
+    for args in (
+        ["1"] + ["+", "1"] * 5000,
+        ["("] * 1000 + ["1"] + [")"] * 1000,
+        ["length", "y" * 100000],
+        ["9" * 5000, "*", "9" * 5000],
+    ):
+        assert_expr_matches_with_diagnostics(args, reference_expr)
+
+
 # Informational modes match GNU output byte for byte.
 @pytest.mark.parametrize("args", (["--help"], ["--version"]))
 def test_help_and_version_exit_successfully(args: list[str], reference_expr: Path) -> None:

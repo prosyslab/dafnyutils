@@ -56,3 +56,21 @@ Exit status:
 2 if the expression is invalid,
 3 if an internal error occurred (e.g., arithmetic overflow).
 ```
+
+## Benchmark scope
+
+Implemented: every operator and keyword except regular expression matching, integers of any size, `--help` and
+`--version` (also shortened), a first `--`, GNU's diagnostics and failed writes. Strings are bytes, as in the C
+locale.
+
+Not implemented:
+
+- `STRING : REGEXP` and `match STRING REGEXP`. From the first one that GNU would evaluate, the rest of the command
+  line is only read. A syntax error in it is printed; GNU may fail on the value of the match before it gets there,
+  with `non-integer argument` or `division by zero`. Without a syntax error, standard error gets
+  `expr: regular expression matching is not supported by this benchmark` and the status is 2. GNU's diagnostics
+  for wrong patterns do not appear. A match that `|` or `&` leaves unevaluated is read as in GNU.
+- Very deep nesting, from about 3500 keywords or 4000 parentheses, exhausts the stack of the .NET program. GNU
+  reads more.
+- Arguments that are not valid UTF-8. The .NET runtime replaces the invalid bytes before the program sees them
+  (trust assumption 9 in `docs/core-api.md`), while GNU keeps them.

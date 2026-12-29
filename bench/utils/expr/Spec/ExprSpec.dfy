@@ -1,20 +1,20 @@
-include "../../../core/IOContract.dfy"
-include "../../../core/World.dfy"
-include "../../../core/IO.dfy"
-include "../../../core/StringEscaping.dfy"
 include "ExprSchema.dfy"
+include "../../../core/CliText.dfy"
+include "../../../core/Decimal.dfy"
+include "../../../core/Emission.dfy"
+include "../../../core/StringEscaping.dfy"
 
 module ExprSpec {
-  import StreamContract = IOContract
-  import StreamUtf8 = Utf8Semantics
-
   import BenchIO
-  import BenchWorld
+  import CliText
+  import Decimal
+  import StringEscaping
   import Utf8 = Utf8Semantics
-  import Schema = ExprSchema
-  import SE = StringEscaping
+  import opened BenchWorld
+  import opened Emission
+  import opened ExprSchema
 
-  function HelpText(): BenchWorld.Bytes
+  function HelpText(): Bytes
   {
     "Usage: expr EXPRESSION\n"
     + "  or:  expr OPTION\n"
@@ -72,7 +72,7 @@ module ExprSpec {
     + "or available locally via: info '(coreutils) expr invocation'\n"
   }
 
-  function VersionText(): BenchWorld.Bytes
+  function VersionText(): Bytes
   {
     "expr (GNU coreutils) 9.10.13-2cf49\n"
     + "Copyright (C) 2026 Free Software Foundation, Inc.\n"
@@ -83,653 +83,371 @@ module ExprSpec {
     + "Written by Mike Parker, James Youngman, and Paul Eggert.\n"
   }
 
-  function TryHelp(): BenchWorld.Bytes
+  const OnWriteError := OutputFailure("expr: write error", 3, AtExit)
+
+  function Quoted(token: string): Bytes
   {
-    "Try 'expr --help' for more information.\n"
+    StringEscaping.SpecLocaleQuoteBytes(Utf8.Encode(token))
   }
 
-  function MissingOperandMessage(): BenchWorld.Bytes
+  function MissingOperandText(): Bytes
   {
-    "expr: missing operand\n" + TryHelp()
+    "expr: missing operand\n" + CliText.TryHelpText("expr")
   }
 
-  function UnexpectedCloseMessage(): BenchWorld.Bytes
+  function MissingArgumentText(previous: string): Bytes
+  {
+    "expr: syntax error: missing argument after " + Quoted(previous) + "\n"
+  }
+
+  function UnexpectedArgumentText(token: string): Bytes
+  {
+    "expr: syntax error: unexpected argument " + Quoted(token) + "\n"
+  }
+
+  function UnexpectedCloseText(): Bytes
   {
     "expr: syntax error: unexpected ')'\n"
   }
 
-  function UnexpectedArgumentMessagePart1(): BenchWorld.Bytes
+  function MissingCloseAfterText(last: string): Bytes
   {
-    "expr: syntax error: unexpected argument "
+    "expr: syntax error: expecting ')' after " + Quoted(last) + "\n"
   }
 
-  function UnexpectedArgumentMessagePart2(): BenchWorld.Bytes
+  function MissingCloseInsteadText(token: string): Bytes
   {
-    "\n"
+    "expr: syntax error: expecting ')' instead of " + Quoted(token) + "\n"
   }
 
-  function UnexpectedArgumentMessage(token: string): BenchWorld.Bytes
-  {
-    UnexpectedArgumentMessagePart1() +
-    SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + UnexpectedArgumentMessagePart2()
-  }
-
-  function MissingAfterMessagePart1(): BenchWorld.Bytes
-  {
-    "expr: syntax error: missing argument after "
-  }
-
-  function MissingAfterMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function MissingAfterMessage(op: string): BenchWorld.Bytes
-  {
-    MissingAfterMessagePart1() +
-    SE.SpecLocaleQuoteBytes(Utf8.Encode(op)) + MissingAfterMessagePart2()
-  }
-
-  function MissingCloseAfterMessagePart1(): BenchWorld.Bytes
-  {
-    "expr: syntax error: expecting ')' after "
-  }
-
-  function MissingCloseAfterMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function MissingCloseAfterMessage(token: string): BenchWorld.Bytes
-  {
-    MissingCloseAfterMessagePart1() +
-    SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + MissingCloseAfterMessagePart2()
-  }
-
-  function MissingCloseInsteadMessagePart1(): BenchWorld.Bytes
-  {
-    "expr: syntax error: expecting ')' instead of "
-  }
-
-  function MissingCloseInsteadMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function MissingCloseInsteadMessage(token: string): BenchWorld.Bytes
-  {
-    MissingCloseInsteadMessagePart1() +
-    SE.SpecLocaleQuoteBytes(Utf8.Encode(token)) + MissingCloseInsteadMessagePart2()
-  }
-
-  function NonIntegerMessage(): BenchWorld.Bytes
+  function NonIntegerText(): Bytes
   {
     "expr: non-integer argument\n"
   }
 
-  function DivisionByZeroMessage(): BenchWorld.Bytes
+  function DivisionByZeroText(): Bytes
   {
     "expr: division by zero\n"
   }
 
-  function UnsupportedRegexMessage(): BenchWorld.Bytes
+  // ":" and "match" need regular expressions, which the benchmark leaves out.
+  function RegexText(): Bytes
   {
-    "expr: regular expression matching is unsupported in this benchmark\n"
+    CliText.NotSupportedText("expr", "regular expression matching")
   }
 
-  datatype EvalResult =
-    | EvalSuccess(value: string, next: nat)
-    | EvalFailure(message: BenchWorld.Bytes)
+  // What the tokens of an expression say.
+  datatype Term =
+    | Word(text: Bytes)                                // a token that stands for itself
+    | Operation(operator: string, operands: seq<Term>) // an infix operator, or a keyword with its arguments
+    | SyntaxError(read: seq<Term>, line: Bytes)        // what was read completely, and the line for what follows
 
-  function IsDigit(ch: char): bool
+  // The infix operators, from the loosest level to the tightest.
+  const Levels: seq<set<string>> :=
+    [{"|"}, {"&"}, {"<", "<=", "=", "==", "!=", ">=", ">"}, {"+", "-"}, {"*", "/", "%"}, {":"}]
+
+  // The number of arguments of each keyword.
+  const Keywords: map<string, nat> := map["length" := 1, "match" := 2, "index" := 2, "substr" := 3]
+
+  // Reading stopped at a syntax error. It is then the last part of the term.
+  predicate Broken(term: Term)
   {
-    '0' <= ch <= '9'
+    term.SyntaxError? || (term.Operation? && term.operands != [] && Broken(term.operands[|term.operands| - 1]))
   }
 
-  function DigitValue(ch: char): int
-    requires IsDigit(ch)
+  // tokens[at..end] is read as `term`, an expression of the infix level `level`. Level |Levels| is a single
+  // argument. After a syntax error nothing more is read, and `end` is |tokens|.
+  ghost predicate Reads(tokens: seq<string>, level: nat, at: int, term: Term, end: int)
+    requires level <= |Levels|
+    decreases |tokens| - at, |Levels| - level, 2
   {
-    (ch as int) - ('0' as int)
+    0 <= at <= |tokens| &&
+    if level == |Levels| then Argument(tokens, at, term, end)
+    else
+      exists operands: seq<Term>, operators: seq<string>, ends: seq<int> ::
+        Series(tokens, level, at, operands, operators, ends) &&
+        term == LeftAssociated(operands, operators) && end == ends[|ends| - 1]
   }
 
-  predicate AllDigits(text: string)
+  // The operands of one level, joined by its operators, as far as they go.
+  ghost predicate Series(tokens: seq<string>, level: nat, at: int, operands: seq<Term>, operators: seq<string>,
+                         ends: seq<int>)
+    requires level < |Levels| && 0 <= at <= |tokens|
+    decreases |tokens| - at, |Levels| - level, 1
   {
-    forall i :: 0 <= i < |text| ==> IsDigit(text[i])
+    |operands| == |ends| == |operators| + 1 &&
+    Reads(tokens, level + 1, at, operands[0], ends[0]) &&
+    (forall i | 0 <= i < |operators| ::
+       !Broken(operands[i]) && at <= ends[i] < |tokens| && operators[i] == tokens[ends[i]] &&
+       operators[i] in Levels[level] && Reads(tokens, level + 1, ends[i] + 1, operands[i + 1], ends[i + 1])) &&
+    var last := |operators|;
+    (Broken(operands[last]) || !(0 <= ends[last] < |tokens| && tokens[ends[last]] in Levels[level]))
   }
 
-  // The value of a digit string, by structural recursion on the string. The
-  // positional weights of the previous form are implicit in the recursion, so
-  // no `Pow10` is needed here; the proof module keeps one to bridge Core's
-  // left-folding accumulator.
-  function DecimalValue(digits: string): int
+  function LeftAssociated(operands: seq<Term>, operators: seq<string>): Term
+    requires |operands| == |operators| + 1
+  {
+    if operators == [] then operands[0]
+    else
+      var before := LeftAssociated(operands[..|operands| - 1], operators[..|operators| - 1]);
+      Operation(operators[|operators| - 1], [before, operands[|operands| - 1]])
+  }
+
+  // A keyword with its arguments, "+ TOKEN", an expression in parentheses, or a token.
+  ghost predicate Argument(tokens: seq<string>, at: int, term: Term, end: int)
+    requires 0 <= at <= |tokens|
+    decreases |tokens| - at, 0, 1
+  {
+    if at == |tokens| then
+      at > 0 && term == SyntaxError([], MissingArgumentText(tokens[at - 1])) && end == |tokens|
+    else
+      var token := tokens[at];
+      if token == "+" then
+        if at + 1 == |tokens| then term == SyntaxError([], MissingArgumentText(token)) && end == |tokens|
+        else term == Word(Utf8.Encode(tokens[at + 1])) && end == at + 2
+      else if token in Keywords then
+        exists arguments: seq<Term>, ends: seq<int> ::
+          KeywordArguments(tokens, at + 1, Keywords[token], arguments, ends) &&
+          term == Operation(token, arguments) && end == ends[|ends| - 1]
+      else if token == "(" then
+        exists inner: Term, close: int :: Reads(tokens, 0, at + 1, inner, close) && Parenthesized(tokens, inner, close, term, end)
+      else if token == ")" then term == SyntaxError([], UnexpectedCloseText()) && end == |tokens|
+      else term == Word(Utf8.Encode(token)) && end == at + 1
+  }
+
+  // The `count` arguments of a keyword, one after the other. Nothing follows a broken one.
+  ghost predicate KeywordArguments(tokens: seq<string>, at: int, count: nat, arguments: seq<Term>, ends: seq<int>)
+    requires 0 <= at <= |tokens|
+    decreases |tokens| - at, 1, 0
+  {
+    1 <= |arguments| == |ends| <= count &&
+    Argument(tokens, at, arguments[0], ends[0]) &&
+    (forall i {:trigger arguments[i]} | 0 < i < |arguments| ::
+       !Broken(arguments[i - 1]) && at <= ends[i - 1] <= |tokens| &&
+       Argument(tokens, ends[i - 1], arguments[i], ends[i])) &&
+    (|arguments| == count || Broken(arguments[|arguments| - 1]))
+  }
+
+  // What "(" and the expression after it give. A ")" must follow the expression.
+  ghost predicate Parenthesized(tokens: seq<string>, inner: Term, close: int, term: Term, end: int)
+  {
+    if Broken(inner) then term == inner && end == |tokens|
+    else if 0 <= close < |tokens| && tokens[close] == ")" then term == inner && end == close + 1
+    else
+      end == |tokens| && tokens != [] &&
+      term == SyntaxError([inner], if 0 <= close < |tokens| then MissingCloseInsteadText(tokens[close])
+                          else MissingCloseAfterText(tokens[|tokens| - 1]))
+  }
+
+  // The value of a term, or what ends the run.
+  datatype Outcome = Value(text: Bytes) | Failed(line: Bytes) | Unsupported
+
+  datatype Values = Texts(texts: seq<Bytes>) | Stopped(outcome: Outcome)
+
+  // The parts of a term are evaluated from the left.
+  ghost function Meaning(term: Term): Outcome
+    decreases term, 0
+  {
+    match term
+    case Word(text) => Value(text)
+    case SyntaxError(read, line) =>
+      var before := Evaluated(read);
+      if before.Stopped? && before.outcome.Failed? then before.outcome else Failed(line)
+    case Operation(operator, operands) =>
+      if operator !in Keywords && |operands| == 2 then Joined(operator, Meaning(operands[0]), operands[1])
+      else
+        match Evaluated(operands)
+        case Texts(texts) => Applied(operator, texts)
+        case Stopped(outcome) => outcome
+  }
+
+  ghost function Evaluated(terms: seq<Term>): Values
+    decreases terms
+  {
+    if terms == [] then Texts([])
+    else
+      var last := terms[|terms| - 1];
+      match Evaluated(terms[..|terms| - 1])
+      case Texts(texts) =>
+        (match Meaning(last)
+         case Value(text) => Texts(texts + [text])
+         case Failed(line) => Stopped(Failed(line))
+         case Unsupported => Stopped(Unsupported))
+      case Stopped(outcome) => Stopped(if outcome.Unsupported? then Skipped(last, outcome) else outcome)
+  }
+
+  // An infix operator with the outcome of its left side. "|" and "&" may leave the right side unevaluated.
+  ghost function Joined(operator: string, left: Outcome, right: Term): Outcome
+    decreases right, 1
+  {
+    match left
+    case Failed(_) => left
+    case Unsupported => Skipped(right, left)
+    case Value(text) =>
+      if operator == "|" && !Null(text) then Skipped(right, left)
+      else if operator == "&" && Null(text) then Skipped(right, Value("0"))
+      else
+        var other := Meaning(right);
+        if other.Value? then Applied(operator, [text, other.text]) else other
+  }
+
+  // A part that is read without being evaluated: only a syntax error in it counts.
+  function Skipped(term: Term, outcome: Outcome): Outcome
+  {
+    match term
+    case Word(_) => outcome
+    case Operation(_, operands) => if operands == [] then outcome else Skipped(operands[|operands| - 1], outcome)
+    case SyntaxError(_, line) => Failed(line)
+  }
+
+  // What an operator gives for the texts of its operands. "|" gets here with a null left text and "&" with
+  // one that is not null.
+  ghost function Applied(operator: string, texts: seq<Bytes>): Outcome
+  {
+    if operator == "length" && |texts| == 1 then Value(Utf8.Encode(Decimal.NatText(|texts[0]|)))
+    else if operator == "substr" && |texts| == 3 then Value(Substring(texts[0], texts[1], texts[2]))
+    else if |texts| != 2 then Unsupported
+    else
+      var a, b := texts[0], texts[1];
+      if operator == "index" then Value(Utf8.Encode(Decimal.NatText(Position(a, b))))
+      else if operator == "|" then Value(if Null(b) then "0" else b)
+      else if operator == "&" then Value(if Null(b) then "0" else a)
+      else if operator in Levels[2] then Value(if Holds(operator, a, b) then "1" else "0")
+      else if operator in Levels[3] + Levels[4] then Arithmetic(operator, a, b)
+      else Unsupported
+  }
+
+  predicate AllDigits(text: Bytes)
+  {
+    forall i | 0 <= i < |text| :: '0' <= text[i] <= '9'
+  }
+
+  function Unsigned(text: Bytes): Bytes
+  {
+    if text != [] && text[0] == '-' then text[1..] else text
+  }
+
+  // Digits, with an optional "-" before them.
+  predicate IsInteger(text: Bytes)
+  {
+    Unsigned(text) != [] && AllDigits(Unsigned(text))
+  }
+
+  function DecimalValue(digits: Bytes): nat
     requires AllDigits(digits)
-    decreases |digits|
   {
-    if |digits| == 0 then
-      0
-    else
-      DecimalValue(digits[..|digits| - 1]) * 10 +
-      DigitValue(digits[|digits| - 1])
+    if digits == [] then 0
+    else DecimalValue(digits[..|digits| - 1]) * 10 + (digits[|digits| - 1] as int - '0' as int)
   }
 
-  predicate IntegerValue(text: string, value: int)
+  function IntegerValue(text: Bytes): int
+    requires IsInteger(text)
   {
-    if |text| == 0 then
-      false
-    else if text[0] == '-' then
-      1 < |text| &&
-      AllDigits(text[1..]) &&
-      value == -DecimalValue(text[1..])
-    else
-      AllDigits(text) &&
-      value == DecimalValue(text)
+    if text[0] == '-' then -(DecimalValue(Unsigned(text)) as int) else DecimalValue(text)
   }
 
-  predicate CanonicalIntegerText(text: string)
+  // The empty text, and zero in every spelling.
+  predicate Null(text: Bytes)
   {
-    |text| == 1 ||
-    (|text| > 1 && text[0] != '0' &&
-     (text[0] != '-' || (|text| > 1 && text[1] != '0')))
+    text == [] || (Unsigned(text) != [] && forall i | 0 <= i < |Unsigned(text)| :: Unsigned(text)[i] == '0')
   }
 
-  predicate DecimalRepresentation(value: int, text: string)
+  // The order of the C locale: by bytes, and a prefix comes first.
+  ghost predicate Less(a: Bytes, b: Bytes)
   {
-    IntegerValue(text, value) && CanonicalIntegerText(text)
-  }
-
-  predicate ValueTruth(value: string, truth: bool)
-  {
-    truth == (value != "" && !IntegerValue(value, 0))
-  }
-
-  predicate StringLess(a: string, b: string)
-  {
-    (exists first: nat ::
-       first < |a| &&
-       first < |b| &&
-       a[..first] == b[..first] &&
-       a[first] < b[first]) ||
+    (exists n: nat :: n < |a| && n < |b| && a[..n] == b[..n] && a[n] < b[n]) ||
     (|a| < |b| && a == b[..|a|])
   }
 
-  ghost predicate ComparisonRelation(left: string, op: string, right: string, value: string)
+  // Two integers compare as numbers, all other texts as bytes.
+  ghost predicate Holds(operator: string, a: Bytes, b: Bytes)
   {
-    (value == "0" || value == "1") &&
-    if exists l: int, r: int :: IntegerValue(left, l) && IntegerValue(right, r) then
-      exists l: int, r: int ::
-        IntegerValue(left, l) &&
-        IntegerValue(right, r) &&
-        ((value == "1") <==>
-         if op == "<" then l < r
-         else if op == "<=" then l <= r
-         else if op == "=" || op == "==" then l == r
-         else if op == "!=" then l != r
-         else if op == ">=" then l >= r
-         else l > r)
+    var numbers := IsInteger(a) && IsInteger(b);
+    var equal := if numbers then IntegerValue(a) == IntegerValue(b) else a == b;
+    var less := if numbers then IntegerValue(a) < IntegerValue(b) else Less(a, b);
+    if operator == "<" then less
+    else if operator == "<=" then less || equal
+    else if operator == "=" || operator == "==" then equal
+    else if operator == "!=" then !equal
+    else if operator == ">=" then !less
+    else !less && !equal
+  }
+
+  // Division rounds toward zero.
+  function Quotient(a: int, b: int): int
+    requires b != 0
+  {
+    var magnitude := (if a < 0 then -a else a) / (if b < 0 then -b else b);
+    if (a < 0) != (b < 0) then -magnitude else magnitude
+  }
+
+  // Integers have any size.
+  function Arithmetic(operator: string, a: Bytes, b: Bytes): Outcome
+  {
+    if !IsInteger(a) || !IsInteger(b) then Failed(NonIntegerText())
     else
-      (value == "1") <==>
-      if op == "<" then StringLess(left, right)
-      else if op == "<=" then left == right || StringLess(left, right)
-      else if op == "=" || op == "==" then left == right
-      else if op == "!=" then left != right
-      else if op == ">=" then left == right || StringLess(right, left)
-      else StringLess(right, left)
-  }
-
-  function IsCompareOp(op: string): bool
-  {
-    op == "<" || op == "<=" || op == "=" || op == "==" ||
-    op == "!=" || op == ">=" || op == ">"
-  }
-
-  ghost predicate ArithmeticRelation(
-    op: string,
-    left: string,
-    right: string,
-    result: EvalResult
-  )
-  {
-    if !(exists l: int, r: int :: IntegerValue(left, l) && IntegerValue(right, r)) then
-      result == EvalFailure(NonIntegerMessage())
-    else
-      exists l: int, r: int ::
-        IntegerValue(left, l) &&
-        IntegerValue(right, r) &&
-        if (op == "/" || op == "%") && r == 0 then
-          result == EvalFailure(DivisionByZeroMessage())
-        else
-          var value :=
-            if op == "+" then l + r
-            else if op == "-" then l - r
-            else if op == "*" then l * r
-            else if op == "/" then
-              var q := (if l < 0 then -l else l) /
-                       (if r == 0 then 1 else if r < 0 then -r else r);
-              if (l < 0 && r > 0) || (l > 0 && r < 0) then -q else q
-            else
-              var q := (if l < 0 then -l else l) /
-                       (if r == 0 then 1 else if r < 0 then -r else r);
-              l - (if (l < 0 && r > 0) || (l > 0 && r < 0) then -q else q) * r;
-          exists text: string ::
-            DecimalRepresentation(value, text) &&
-            result == EvalSuccess(text, 0)
-  }
-
-  ghost predicate SubstringRelation(
-    text: string, posText: string, lenText: string, value: string
-  )
-  {
-    if !(exists pos: int, len: int ::
-           IntegerValue(posText, pos) && IntegerValue(lenText, len)) then
-      value == ""
-    else
-      exists pos: int, len: int ::
-        IntegerValue(posText, pos) &&
-        IntegerValue(lenText, len) &&
-        if pos <= 0 || len <= 0 || pos - 1 >= |text| then
-          value == ""
-        else
-          var start := (pos - 1) as nat;
-          value ==
-          if start + len <= |text| then
-            text[start..start + len]
-          else
-            text[start..]
-  }
-
-  ghost predicate IndexRelation(text: string, chars: string, value: string)
-  {
-    exists index: int ::
-      DecimalRepresentation(index, value) &&
-      if index == 0 then
-        forall i :: 0 <= i < |text| ==> text[i] !in chars
+      var left, right := IntegerValue(a), IntegerValue(b);
+      if (operator == "/" || operator == "%") && right == 0 then Failed(DivisionByZeroText())
       else
-        1 <= index <= |text| &&
-        text[index - 1] in chars &&
-        (forall i :: 0 <= i < index - 1 ==> text[i] !in chars)
+        var result :=
+          if operator == "+" then left + right
+          else if operator == "-" then left - right
+          else if operator == "*" then left * right
+          else if right == 0 then 0
+          else if operator == "/" then Quotient(left, right)
+          else left - Quotient(left, right) * right;
+        Value(Utf8.Encode(Decimal.IntText(result)))
   }
 
-  ghost predicate OrJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures OrJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 6
+  // The place of the first byte of `text` that is one of `chars`, counted from 1, or 0.
+  function Position(text: Bytes, chars: Bytes): nat
   {
-    exists left: EvalResult ::
-      AndJudgment(tokens, i, left) &&
-      match left
-      case EvalFailure(_) => result == left
-      case EvalSuccess(value, next) => OrTailJudgment(tokens, value, next, result)
-  }
-
-  ghost predicate OrTailJudgment(
-    tokens: seq<string>, left: string, i: nat, result: EvalResult
-  )
-    requires i <= |tokens|
-    ensures OrTailJudgment(tokens, left, i, result) && result.EvalSuccess? ==>
-              i <= result.next <= |tokens|
-    decreases |tokens| - i, 6
-  {
-    if i < |tokens| && tokens[i] == "|" then
-      exists right: EvalResult {:trigger AndJudgment(tokens, i + 1, right)} ::
-        AndJudgment(tokens, i + 1, right) &&
-        match right
-        case EvalFailure(_) => result == right
-        case EvalSuccess(value, next) =>
-          exists truth: bool ::
-            ValueTruth(left, truth) &&
-            OrTailJudgment(tokens, if truth then left else value, next, result)
+    if text == [] then 0
     else
-      result == EvalSuccess(left, i)
+      var before := Position(text[..|text| - 1], chars);
+      if before == 0 && text[|text| - 1] in chars then |text| else before
   }
 
-  ghost predicate AndJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures AndJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 5
+  // Places count from 1. A place or a length that is not a positive integer gives the empty text.
+  function Substring(text: Bytes, place: Bytes, length: Bytes): Bytes
   {
-    exists left: EvalResult ::
-      CompareJudgment(tokens, i, left) &&
-      match left
-      case EvalFailure(_) => result == left
-      case EvalSuccess(value, next) => AndTailJudgment(tokens, value, next, result)
+    if IsInteger(place) && IsInteger(length) && 1 <= IntegerValue(place) <= |text| && 0 < IntegerValue(length) then
+      var rest := text[IntegerValue(place) - 1..];
+      if IntegerValue(length) < |rest| then rest[..IntegerValue(length)] else rest
+    else []
   }
 
-  ghost predicate AndTailJudgment(
-    tokens: seq<string>, left: string, i: nat, result: EvalResult
-  )
-    requires i <= |tokens|
-    ensures AndTailJudgment(tokens, left, i, result) && result.EvalSuccess? ==>
-              i <= result.next <= |tokens|
-    decreases |tokens| - i, 5
+  // The whole command line must be one expression. Its value is printed, and a null value gives status 1.
+  ghost predicate Concludes(tokens: seq<string>, term: Term, end: int, report: Report)
   {
-    if i < |tokens| && tokens[i] == "&" then
-      exists right: EvalResult {:trigger CompareJudgment(tokens, i + 1, right)} ::
-        CompareJudgment(tokens, i + 1, right) &&
-        match right
-        case EvalFailure(_) => result == right
-        case EvalSuccess(value, next) =>
-          exists leftTruth: bool, rightTruth: bool ::
-            ValueTruth(left, leftTruth) &&
-            ValueTruth(value, rightTruth) &&
-            AndTailJudgment(
-              tokens, if leftTruth && rightTruth then left else "0", next, result
-            )
+    var outcome := Meaning(term);
+    if outcome.Failed? then report == Rejected(outcome.line, 2)
+    else if 0 <= end < |tokens| then report == Rejected(UnexpectedArgumentText(tokens[end]), 2)
+    else if outcome.Unsupported? then report == Rejected(RegexText(), 2)
+    else report == Report([Out(outcome.text + "\n")], if Null(outcome.text) then 1 else 0)
+  }
+
+  // A shortened long option, as getopt_long accepts it.
+  predicate Abbreviates(argument: string, option: string)
+  {
+    2 < |argument| <= |option| && argument == option[..|argument|]
+  }
+
+  // "--help" and "--version" count only as the whole command line. A first "--" is dropped.
+  ghost predicate PreparedSpec(raw: ExprCmdRaw, report: Report)
+  {
+    var arguments := raw.arguments;
+    if |arguments| == 1 && Abbreviates(arguments[0], "--help") then report == Printed(HelpText(), 0)
+    else if |arguments| == 1 && Abbreviates(arguments[0], "--version") then report == Printed(VersionText(), 0)
     else
-      result == EvalSuccess(left, i)
+      var tokens := if arguments != [] && arguments[0] == "--" then arguments[1..] else arguments;
+      if tokens == [] then report == Rejected(MissingOperandText(), 2)
+      else exists term: Term, end: int :: Reads(tokens, 0, 0, term, end) && Concludes(tokens, term, end, report)
   }
 
-  ghost predicate CompareJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures CompareJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 4
-  {
-    exists left: EvalResult ::
-      AddJudgment(tokens, i, left) &&
-      match left
-      case EvalFailure(_) => result == left
-      case EvalSuccess(value, next) => CompareTailJudgment(tokens, value, next, result)
-  }
-
-  ghost predicate CompareTailJudgment(
-    tokens: seq<string>, left: string, i: nat, result: EvalResult
-  )
-    requires i <= |tokens|
-    ensures CompareTailJudgment(tokens, left, i, result) && result.EvalSuccess? ==>
-              i <= result.next <= |tokens|
-    decreases |tokens| - i, 4
-  {
-    if i < |tokens| && IsCompareOp(tokens[i]) then
-      exists right: EvalResult {:trigger AddJudgment(tokens, i + 1, right)} ::
-        AddJudgment(tokens, i + 1, right) &&
-        match right
-        case EvalFailure(_) => result == right
-        case EvalSuccess(value, next) =>
-          exists compared: string ::
-            ComparisonRelation(left, tokens[i], value, compared) &&
-            CompareTailJudgment(tokens, compared, next, result)
-    else
-      result == EvalSuccess(left, i)
-  }
-
-  ghost predicate AddJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures AddJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 3
-  {
-    exists left: EvalResult ::
-      MulJudgment(tokens, i, left) &&
-      match left
-      case EvalFailure(_) => result == left
-      case EvalSuccess(value, next) => AddTailJudgment(tokens, value, next, result)
-  }
-
-  ghost predicate AddTailJudgment(
-    tokens: seq<string>, left: string, i: nat, result: EvalResult
-  )
-    requires i <= |tokens|
-    ensures AddTailJudgment(tokens, left, i, result) && result.EvalSuccess? ==>
-              i <= result.next <= |tokens|
-    decreases |tokens| - i, 3
-  {
-    if i < |tokens| && (tokens[i] == "+" || tokens[i] == "-") then
-      exists right: EvalResult {:trigger MulJudgment(tokens, i + 1, right)} ::
-        MulJudgment(tokens, i + 1, right) &&
-        match right
-        case EvalFailure(_) => result == right
-        case EvalSuccess(value, next) =>
-          exists applied: EvalResult ::
-            ArithmeticRelation(tokens[i], left, value, applied) &&
-            match applied
-            case EvalFailure(_) => result == applied
-            case EvalSuccess(computed, _) =>
-              AddTailJudgment(tokens, computed, next, result)
-    else
-      result == EvalSuccess(left, i)
-  }
-
-  ghost predicate MulJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures MulJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 2
-  {
-    exists left: EvalResult ::
-      MatchJudgment(tokens, i, left) &&
-      match left
-      case EvalFailure(_) => result == left
-      case EvalSuccess(value, next) => MulTailJudgment(tokens, value, next, result)
-  }
-
-  ghost predicate MulTailJudgment(
-    tokens: seq<string>, left: string, i: nat, result: EvalResult
-  )
-    requires i <= |tokens|
-    ensures MulTailJudgment(tokens, left, i, result) && result.EvalSuccess? ==>
-              i <= result.next <= |tokens|
-    decreases |tokens| - i, 2
-  {
-    if i < |tokens| && (tokens[i] == "*" || tokens[i] == "/" || tokens[i] == "%") then
-      exists right: EvalResult {:trigger MatchJudgment(tokens, i + 1, right)} ::
-        MatchJudgment(tokens, i + 1, right) &&
-        match right
-        case EvalFailure(_) => result == right
-        case EvalSuccess(value, next) =>
-          exists applied: EvalResult ::
-            ArithmeticRelation(tokens[i], left, value, applied) &&
-            match applied
-            case EvalFailure(_) => result == applied
-            case EvalSuccess(computed, _) =>
-              MulTailJudgment(tokens, computed, next, result)
-    else
-      result == EvalSuccess(left, i)
-  }
-
-  ghost predicate MatchJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures MatchJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 1
-  {
-    exists primary: EvalResult ::
-      PrimaryJudgment(tokens, i, primary) &&
-      match primary
-      case EvalFailure(_) => result == primary
-      case EvalSuccess(value, next) =>
-        if next < |tokens| && tokens[next] == ":" then
-          result == EvalFailure(UnsupportedRegexMessage())
-        else
-          result == primary
-  }
-
-  ghost predicate PrimaryJudgment(tokens: seq<string>, i: nat, result: EvalResult)
-    requires i <= |tokens|
-    ensures PrimaryJudgment(tokens, i, result) && result.EvalSuccess? ==>
-              i < result.next <= |tokens|
-    decreases |tokens| - i, 0
-  {
-    if i >= |tokens| then
-      result == EvalFailure(
-        if i == 0 then MissingOperandMessage() else MissingAfterMessage(tokens[i - 1])
-      )
-    else if tokens[i] == "(" then
-      exists inner: EvalResult {:trigger OrJudgment(tokens, i + 1, inner)} ::
-        OrJudgment(tokens, i + 1, inner) &&
-        match inner
-        case EvalFailure(_) => result == inner
-        case EvalSuccess(value, next) =>
-          if next < |tokens| && tokens[next] == ")" then
-            result == EvalSuccess(value, next + 1)
-          else if next < |tokens| then
-            result == EvalFailure(MissingCloseInsteadMessage(tokens[next]))
-          else
-            result == EvalFailure(MissingCloseAfterMessage(tokens[|tokens| - 1]))
-    else if tokens[i] == ")" then
-      result == EvalFailure(UnexpectedCloseMessage())
-    else if tokens[i] == "+" then
-      if i + 1 < |tokens| then
-        result == EvalSuccess(tokens[i + 1], i + 2)
-      else
-        result == EvalFailure(MissingAfterMessage("+"))
-    else if tokens[i] == "length" then
-      exists arg: EvalResult {:trigger PrimaryJudgment(tokens, i + 1, arg)} ::
-        PrimaryJudgment(tokens, i + 1, arg) &&
-        match arg
-        case EvalFailure(_) => result == arg
-        case EvalSuccess(value, next) =>
-          exists lengthText: string ::
-            DecimalRepresentation(|value|, lengthText) &&
-            result == EvalSuccess(lengthText, next)
-    else if tokens[i] == "substr" then
-      exists textResult: EvalResult {:trigger PrimaryJudgment(tokens, i + 1, textResult)} ::
-        PrimaryJudgment(tokens, i + 1, textResult) &&
-        match textResult
-        case EvalFailure(_) => result == textResult
-        case EvalSuccess(text, textNext) =>
-          exists posResult: EvalResult ::
-            PrimaryJudgment(tokens, textNext, posResult) &&
-            match posResult
-            case EvalFailure(_) => result == posResult
-            case EvalSuccess(pos, posNext) =>
-              exists lenResult: EvalResult ::
-                PrimaryJudgment(tokens, posNext, lenResult) &&
-                match lenResult
-                case EvalFailure(_) => result == lenResult
-                case EvalSuccess(len, lenNext) =>
-                  exists value: string ::
-                    SubstringRelation(text, pos, len, value) &&
-                    result == EvalSuccess(value, lenNext)
-    else if tokens[i] == "index" then
-      exists textResult: EvalResult {:trigger PrimaryJudgment(tokens, i + 1, textResult)} ::
-        PrimaryJudgment(tokens, i + 1, textResult) &&
-        match textResult
-        case EvalFailure(_) => result == textResult
-        case EvalSuccess(text, textNext) =>
-          exists charsResult: EvalResult ::
-            PrimaryJudgment(tokens, textNext, charsResult) &&
-            match charsResult
-            case EvalFailure(_) => result == charsResult
-            case EvalSuccess(chars, charsNext) =>
-              exists value: string ::
-                IndexRelation(text, chars, value) &&
-                result == EvalSuccess(value, charsNext)
-    else if tokens[i] == "match" then
-      result == EvalFailure(UnsupportedRegexMessage())
-    else
-      result == EvalSuccess(tokens[i], i + 1)
-  }
-
-  ghost predicate ExecutionRelation(
-    args: seq<string>,
-    stdout: BenchWorld.Bytes,
-    stderr: BenchWorld.Bytes,
-    exit: int
-  )
-  {
-    if args == ["--help"] then
-      stdout == HelpText() && stderr == [] && exit == 0
-    else if args == ["--version"] then
-      stdout == VersionText() && stderr == [] && exit == 0
-    else
-      var exprArgs := if |args| > 0 && args[0] == "--" then args[1..] else args;
-      if |exprArgs| == 0 then
-        stdout == [] && stderr == MissingOperandMessage() && exit == 2
-      else
-        exists parsed: EvalResult ::
-          OrJudgment(exprArgs, 0, parsed) &&
-          match parsed
-          case EvalFailure(message) =>
-            stdout == [] && stderr == message && exit == 2
-          case EvalSuccess(value, next) =>
-            if next != |exprArgs| then
-              stdout == [] && stderr == UnexpectedArgumentMessage(exprArgs[next]) && exit == 2
-            else
-              exists truth: bool ::
-                ValueTruth(value, truth) &&
-                stdout == Utf8.Encode(value) + ['\n'] &&
-                stderr == [] &&
-                exit == (if truth then 0 else 1)
-  }
-
-  twostate predicate PreparedSpec(raw: Schema.ExprCmdRaw, io: BenchIO.IO, exit: int, plannedStdout: BenchWorld.Bytes, plannedStderr: BenchWorld.Bytes)
-
-  {
-    exists stdout: BenchWorld.Bytes, stderr: BenchWorld.Bytes ::
-      ExecutionRelation(raw.args, stdout, stderr, exit) &&
-      plannedStdout == old(io.stdout()) + stdout &&
-      plannedStderr == old(io.stderr()) + stderr
-  }
-
-  function Emits(raw: Schema.ExprCmdRaw): bool
-  {
-    true
-  }
-
-  function StreamWriteErrorMessagePart1(): BenchWorld.Bytes
-  {
-    "expr: write error: "
-  }
-
-  function StreamWriteErrorMessagePart2(): BenchWorld.Bytes
-  {
-    "\n"
-  }
-
-  function StreamWriteErrorMessage(message: string): BenchWorld.Bytes
-  {
-    StreamUtf8.Encode(StreamWriteErrorMessagePart1() + message + StreamWriteErrorMessagePart2())
-  }
-
-  function StreamFailureExit(): int
-  {
-    3
-  }
-
-  ghost predicate EmitFields(
-    observations: (BenchWorld.TrustedStreamRequest) -> BenchWorld.TrustedStreamResult,
-    beforeStdout: BenchWorld.Bytes, beforeStderr: BenchWorld.Bytes,
-    afterStdout: BenchWorld.Bytes, afterStderr: BenchWorld.Bytes,
-    out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-    normalExit: int, exit: int
-  )
-  {
-    var stdoutResult := if out == [] then BenchWorld.StreamWriteResult(0, beforeStdout, 0)
-                        else observations(BenchWorld.StreamWriteStdout(beforeStdout, out));
-    stdoutResult.StreamWriteResult? &&
-    var errors := diagnostics + (if stdoutResult.err == 0 then [] else
-                                 StreamWriteErrorMessage(StreamContract.CLocaleErrnoTextResult(stdoutResult.err)));
-    var stderrResult := if errors == [] then BenchWorld.StreamWriteResult(0, beforeStderr, 0)
-                        else observations(BenchWorld.StreamWriteStderr(beforeStderr, errors));
-    stderrResult.StreamWriteResult? &&
-    (if out == [] then afterStdout == beforeStdout else StreamContract.WriteStdoutSpec(
-       beforeStdout, observations, afterStdout, out, stdoutResult.committed, stdoutResult.err)) &&
-    (if errors == [] then afterStderr == beforeStderr else StreamContract.WriteStderrSpec(
-       beforeStderr, observations, afterStderr, errors, stderrResult.committed, stderrResult.err)) &&
-    exit == (if stdoutResult.err != 0 || stderrResult.err != 0 then StreamFailureExit() else normalExit)
-  }
-
-  twostate predicate Emission(raw: Schema.ExprCmdRaw, io: BenchIO.IO,
-                              out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes,
-                              normalExit: int, exit: int)
+  twostate predicate Spec(raw: ExprCmdRaw, io: BenchIO.IO, exit: int)
     reads io.stdoutRegion, io.stderrRegion
   {
-    if Emits(raw) then
-      EmitFields(old(io.trustedStreams()), old(io.stdout()), old(io.stderr()),
-                 io.stdout(), io.stderr(), out, diagnostics, normalExit, exit)
-    else
-      io.stdout() == old(io.stdout()) && io.stderr() == old(io.stderr()) &&
-      exit == normalExit
-  }
-
-  twostate predicate Spec(raw: Schema.ExprCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion
-  {
-    exists out: BenchWorld.Bytes, diagnostics: BenchWorld.Bytes, normalExit: int ::
-      PreparedSpec(raw, io, normalExit,
-                   old(io.stdout()) + out, old(io.stderr()) + diagnostics) &&
-      Emission(raw, io, out, diagnostics, normalExit, exit)
+    exists report: Report :: PreparedSpec(raw, report) && Emitted(io, report, OnWriteError, exit)
   }
 }

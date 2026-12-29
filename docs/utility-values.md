@@ -81,27 +81,21 @@ witnesses. [`EchoProof`](../bench/utils/echo/Proof/EchoProof.dfy) adds how the l
 
 ### Implementation
 
-[`ParseOr` through `ParsePrimary`](../bench/utils/expr/Impl/ExprCore.dfy) form a
-recursive-descent evaluator with precedence levels for Boolean operations,
-comparisons, addition and multiplication. Primaries include parentheses,
-literal quoting with `+`, `length`, `substr` and `index`. Arithmetic parses
-signed decimal integers; division truncates toward zero. Comparisons use
-integers when both operands are numeric and character-order comparison
-otherwise. Regular-expression operations are explicitly unsupported.
-`EvaluateArgs` prints a complete result followed by newline, with status 0 for
-a true value and 1 for empty or numeric-zero values. Parse and evaluation errors
-return 2; stream failures return 3.
+GNU `expr` reads its own arguments: `PlanArgv` passes them on, and only a lone `--help` or `--version`, which may
+be shortened, is an option. [`ReadLevel`, `ReadSeries`, `ReadArgument` and
+`ReadKeyword`](../bench/utils/expr/Impl/ExprCore.dfy) read the tokens once from the left and compute the value on
+the way, as GNU does. A right side that `|` or `&` does not need, and everything after a failure or a regular
+expression match, is only read, so that a syntax error is still found. Values are byte strings; arithmetic uses
+integers of any size.
 
 ### Proof idea
 
-[`OrJudgment` and the other evaluation judgments](../bench/utils/expr/Spec/ExprSpec.dfy)
-relate tokens, consumed positions and either a value or a diagnostic. Separate
-relations define decimal values, arithmetic, comparison, substring bounds and
-the first matching character index. The proof first connects numeric parsing
-and rendering to these value relations, then proves each parser level respects
-its judgment. [`EvaluateRefinement`](../bench/utils/expr/Proof/ExprProof.dfy) uses the
-top-level judgment, full token consumption and `ValueTruth` to establish output
-and status, including failures rather than just successful expressions.
+[`Reads`](../bench/utils/expr/Spec/ExprSpec.dfy) says which `Term` the tokens stand for: at each level of
+precedence an operand and the operators of that level, taken as far as they go, and for an argument a token, a
+keyword with its arguments or a parenthesized expression. A syntax error is a last part of the term, which keeps
+what was read before it. `Meaning` evaluates a term from the left, so the first failure in GNU's order wins, and
+`Skipped` leaves only syntax errors of a part that is not evaluated. The Core methods return the term that they
+read and prove that their value is its meaning.
 
 ## factor
 

@@ -26,9 +26,9 @@ obligation:
   path: bench/utils/expr/Impl/Expr.dfy
   symbol: Expr.ExprBenchmarkItem.RunCore
   signature: |-
-    method RunCore(raw: ExprSchema.ExprCmdRaw, io: BenchIO.IO) returns (exit: int)
+    method RunCore(raw: S.ExprCmdRaw, io: BenchIO.IO) returns (exit: int)
           modifies io.stdoutRegion, io.stderrRegion
-          ensures ES.Spec(raw, io, exit)
+          ensures Spec.Spec(raw, io, exit)
   hole: method-body
   candidate_outputs:
   - bench/utils/expr/Impl/ExprCore.dfy
