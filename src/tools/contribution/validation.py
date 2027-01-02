@@ -1,4 +1,4 @@
-"""Validate contributor metadata and declared local files without source analysis."""
+"""Validate contributor metadata, declared local files and the entry without a compiler."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from benchmarks.definition import BenchmarkDefinition, SourceStatus
 from benchmarks.profiles import ResolvedBenchmark
 from benchmarks.repository import BenchmarkRepository
+from tools.contribution.entry_source import entry_source_problems
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,10 @@ def load_validated_benchmark(repository: BenchmarkRepository, task_id: str) -> V
     issues = list(_validate_declared_files(repository, definition))
     if definition.source.status is SourceStatus.INCOMPLETE:
         issues.append(ValidationIssue(task_id, "source details are incomplete"))
+    issues.extend(
+        ValidationIssue(task_id, problem)
+        for problem in entry_source_problems(repository.root, definition)
+    )
     if issues:
         raise BenchmarkValidationError(tuple(issues))
     return ValidatedBenchmark(definition, ResolvedBenchmark.from_definition(definition))

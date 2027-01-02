@@ -10,7 +10,7 @@ import pytest
 
 from benchmarks.definition import BenchmarkDefinition
 from tools.contribution import __main__ as cli
-from tools.contribution import checks, make_tasks, validation, verify
+from tools.contribution import checks, entry_source, make_tasks, validation, verify
 
 ROOT = Path("/benchmark")
 
@@ -140,6 +140,61 @@ def test_basic_validation_accepts_complete_local_task(monkeypatch: pytest.Monkey
     result = validation.load_validated_benchmark(repository, "sample")
     assert result.definition.task_id == "sample"
     assert result.configuration.item_directory == "bench/utils/sample"
+
+
+_ENTRY = """include "../../../core/CliSupport.dfy"
+include "../Spec/SampleSpec.dfy"
+include "SampleCore.dfy"
+
+module Sample {
+  import Core = SampleCore
+  import Spec = SampleSpec
+
+  class SampleBenchmarkItem {
+    // Core.Scan is not called here.
+    method EndsEarly(raw: string) returns (ends: bool)
+    {
+      ends := Spec.Refuses(raw);
+    }
+
+    method RunCore(raw: string) returns (exit: int)
+      ensures Spec.Spec(raw, exit)
+    {
+      exit := Core.RunCore(raw);
+    }
+  }
+}
+"""
+_WITHHELD = frozenset({"SampleCore"})
+
+
+# An entry that calls Core only in the body of RunCore survives a release.
+def test_entry_accepts_core_inside_run_core() -> None:
+    assert entry_source.entry_problems(_ENTRY, "SampleSpec.dfy", _WITHHELD) == ()
+
+
+# A release empties Core, so a missing Spec include or another Core call breaks the delivered entry.
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    (
+        ('include "../Spec/SampleSpec.dfy"\n', "", "must include SampleSpec.dfy itself"),
+        ("Spec.Refuses(raw)", "Core.Scan(raw)", "uses SampleCore.Scan outside"),
+        ("import Core =", "import opened Core =", "must not open SampleCore"),
+        ("method RunCore(", "method Run(", "has no method RunCore"),
+    ),
+)
+def test_entry_rejects_withheld_dependencies(old: str, new: str, problem: str) -> None:
+    source = _ENTRY.replace(old, new)
+    (found,) = entry_source.entry_problems(source, "SampleSpec.dfy", _WITHHELD)
+    assert problem in found
+
+
+# Only files outside of the specification role are emptied.
+def test_withheld_modules_exclude_specifications() -> None:
+    sources = ("t/Spec/LsTime.dfy", "t/Impl/Ls.dfy", "t/Impl/LsCore.dfy", "t/Proof/LsOrder.dfy")
+    assert entry_source.withheld_modules(sources, "t/Impl/Ls.dfy") == {"LsCore", "LsOrder"}
+    flat = ("t/Algorithm1.dfy", "t/Algorithm1Spec.dfy", "t/Algorithm1Proof.dfy")
+    assert entry_source.withheld_modules(flat, "t/Algorithm1.dfy") == {"Algorithm1Proof"}
 
 
 # Build dispatch uses ordinary Dafny by default and preserves an explicit compiler override.
