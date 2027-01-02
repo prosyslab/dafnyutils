@@ -1,5 +1,6 @@
 include "../../core/CliSupport.dfy"
 include "Algorithm63Schema.dfy"
+include "Algorithm63Spec.dfy"
 include "Algorithm63Core.dfy"
 include "Algorithm63Proof.dfy"
 

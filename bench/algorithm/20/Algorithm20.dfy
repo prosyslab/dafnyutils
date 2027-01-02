@@ -1,5 +1,6 @@
 include "../../core/CliSupport.dfy"
 include "Algorithm20Schema.dfy"
+include "Algorithm20Spec.dfy"
 include "Algorithm20Core.dfy"
 include "Algorithm20Proof.dfy"
 

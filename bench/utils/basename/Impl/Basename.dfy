@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/BasenameSpec.dfy"
 include "BasenameCore.dfy"
 include "../Proof/BasenameProof.dfy"
 

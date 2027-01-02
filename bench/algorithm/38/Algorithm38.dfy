@@ -1,5 +1,6 @@
 include "../../core/CliSupport.dfy"
 include "Algorithm38Schema.dfy"
+include "Algorithm38Spec.dfy"
 include "Algorithm38Core.dfy"
 include "Algorithm38Proof.dfy"
 

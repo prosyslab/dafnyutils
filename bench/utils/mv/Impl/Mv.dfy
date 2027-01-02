@@ -1,9 +1,9 @@
 include "../../../core/CliSupport.dfy"
 include "../../../core/CliTypes.dfy"
 include "../Spec/MvSchema.dfy"
+include "../Spec/MvSpec.dfy"
 include "MvCore.dfy"
 include "../Proof/MvProof.dfy"
-include "../Spec/MvSpec.dfy"
 
 module Mv {
   import BenchIO

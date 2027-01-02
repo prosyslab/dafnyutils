@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/CatSpec.dfy"
 include "CatCore.dfy"
 include "../Proof/CatProof.dfy"
 

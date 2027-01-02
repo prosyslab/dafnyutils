@@ -1,5 +1,7 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/CutSpec.dfy"
 include "CutCore.dfy"
+include "../Proof/CutProof.dfy"
 
 module Cut {
   import BenchIO

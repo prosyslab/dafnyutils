@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/TrSpec.dfy"
 include "TrCore.dfy"
 include "../Proof/TrProof.dfy"
 

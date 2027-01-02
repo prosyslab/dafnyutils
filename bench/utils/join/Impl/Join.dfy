@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/JoinSpec.dfy"
 include "JoinCore.dfy"
 include "../Proof/JoinProof.dfy"
 

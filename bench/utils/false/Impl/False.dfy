@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/FalseSpec.dfy"
 include "FalseCore.dfy"
 include "../Proof/FalseProof.dfy"
 

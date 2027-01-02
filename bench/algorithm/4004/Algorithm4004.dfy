@@ -1,5 +1,6 @@
 include "../../core/CliSupport.dfy"
 include "Algorithm4004Schema.dfy"
+include "Algorithm4004Spec.dfy"
 include "Algorithm4004Core.dfy"
 include "Algorithm4004Proof.dfy"
 

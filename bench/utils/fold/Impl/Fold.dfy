@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/FoldSpec.dfy"
 include "FoldCore.dfy"
 include "../Proof/FoldProof.dfy"
 

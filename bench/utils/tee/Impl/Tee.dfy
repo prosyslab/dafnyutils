@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/TeeSpec.dfy"
 include "TeeCore.dfy"
 
 module Tee {

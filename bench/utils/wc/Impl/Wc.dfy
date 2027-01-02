@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/WcSpec.dfy"
 include "WcCore.dfy"
 include "../Proof/WcProof.dfy"
 

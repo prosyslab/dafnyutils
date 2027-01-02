@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/SumSpec.dfy"
 include "SumCore.dfy"
 include "../Proof/SumProof.dfy"
 

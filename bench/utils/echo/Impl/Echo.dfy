@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/EchoSpec.dfy"
 include "EchoCore.dfy"
 include "../Proof/EchoProof.dfy"
 

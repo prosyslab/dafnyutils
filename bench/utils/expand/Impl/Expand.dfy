@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/ExpandSpec.dfy"
 include "ExpandCore.dfy"
 include "../Proof/ExpandProof.dfy"
 

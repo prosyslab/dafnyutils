@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/UniqSpec.dfy"
 include "UniqCore.dfy"
 include "../Proof/UniqProof.dfy"
 

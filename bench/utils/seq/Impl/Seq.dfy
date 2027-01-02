@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/SeqSpec.dfy"
 include "SeqCore.dfy"
 include "../Proof/SeqProof.dfy"
 

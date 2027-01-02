@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/FactorSpec.dfy"
 include "FactorCore.dfy"
 include "../Proof/FactorProof.dfy"
 

@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/TsortSpec.dfy"
 include "TsortCore.dfy"
 include "../Proof/TsortProof.dfy"
 

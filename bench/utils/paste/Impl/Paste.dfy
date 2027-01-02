@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/PasteSpec.dfy"
 include "PasteCore.dfy"
 include "../Proof/PasteProof.dfy"
 

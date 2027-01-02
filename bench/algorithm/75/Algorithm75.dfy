@@ -1,5 +1,6 @@
 include "../../core/CliSupport.dfy"
 include "Algorithm75Schema.dfy"
+include "Algorithm75Spec.dfy"
 include "Algorithm75Core.dfy"
 include "Algorithm75Proof.dfy"
 

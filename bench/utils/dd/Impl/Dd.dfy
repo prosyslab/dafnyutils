@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/DdSpec.dfy"
 include "DdCore.dfy"
 
 module Dd {
