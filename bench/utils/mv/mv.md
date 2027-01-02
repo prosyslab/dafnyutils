@@ -191,8 +191,8 @@ Other differences from GNU:
 - A terminal on standard input. `mv` behaves as if standard input were not a terminal; the model has no
   `isatty`. On a terminal, GNU asks before it replaces a destination that is not writable.
 - A directory with a name that is not valid UTF-8. The model has no string for it, so a numbered or `existing`
-  backup in such a directory can fail with `cannot backup 'D': Invalid or incomplete multibyte or wide
-  character`; nothing is moved then.
+  backup in such a directory fails with `cannot backup 'D': Invalid or incomplete multibyte or wide
+  character`, and nothing is moved for that source. GNU makes the backup.
 - Backup names of more than 254 bytes that GNU shortens to what the file system allows: a numbered one that is
   longer than every numbered backup there, and the simple one that `existing` takes where there is none. `mv`
   reports `shortening the backup name of 'D' is not supported by this benchmark` and does not move that source.
