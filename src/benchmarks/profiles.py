@@ -27,7 +27,6 @@ IMPLEMENTATION_SUPPORT_FILES = (
     "bench/core/StringEscaping.dfy",
     "bench/core/IO.dfy",
     "bench/core/IOContract.dfy",
-    "bench/core/SecurityModel.dfy",
     "bench/core/CliTypes.dfy",
     "bench/core/CliText.dfy",
     "bench/core/CliSupport.dfy",

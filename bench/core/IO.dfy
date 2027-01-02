@@ -1,12 +1,10 @@
 include "World.dfy"
 include "IOContract.dfy"
-include "SecurityModel.dfy"
 
 module BenchIO {
   import Result = Results
   import opened BenchWorld
   import C = IOContract
-  import Sec = SecurityModel
 
   // Public trusted-library API: observers, immutable footprints and operations.
   // See ../../docs/core-api.md for the module map, contracts and frames.
@@ -19,10 +17,9 @@ module BenchIO {
     provides IO.GetCwdDirectoryIdentity, IO.OpenParentDirectory, IO.GetDirectoryDescriptor
     provides IO.FchdirDirectory, IO.ChdirParent, IO.FstatDirectory, IO.ReadDirectoryCapability, IO.LstatCwdEntry, IO.CloseDirectoryCapability
     reveals IO.Footprint
-    reveals SecurityRegion, UmaskRegion
-    provides BenchWorld, C, Sec, Exit
+    reveals UmaskRegion
+    provides BenchWorld, C, Exit
     reveals CLocaleErrnoTextResult, QuoteafPathResult, QuoteArgumentResult
-    provides IO.securityRegion, IO.security
     provides IO.umaskRegion, IO.umask
     provides IO.fsRegion, IO.fs, IO.namespaceHistory
     provides IO.propsRegion, IO.props
@@ -60,16 +57,6 @@ module BenchIO {
     provides IO.ReadDir, IO.CloseDir
     provides IO.IsDirectory, IO.IsSymlink, IO.RenamePath
 
-
-  class SecurityRegion {
-    ghost var value: Sec.FilesystemSecurityContext
-
-    ghost constructor Init(initial: Sec.FilesystemSecurityContext)
-      ensures value == initial
-    {
-      value := initial;
-    }
-  }
 
   class UmaskRegion {
     ghost var value: bv32
@@ -289,7 +276,6 @@ module BenchIO {
     ghost const stdoutTimestampRegion: StdoutTimestampRegion
     ghost const statusObservationsRegion: StatusObservationsRegion
     ghost const credentialsRegion: CredentialsRegion
-    ghost const securityRegion: SecurityRegion
     ghost const umaskRegion: UmaskRegion
 
     // Dafny's revealed-class export requires a constructor for these fields.
@@ -331,8 +317,6 @@ module BenchIO {
       statusObservationsRegion := new StatusObservationsRegion.Init(initialStatusObservations, 0);
       ghost var initialCredentialsRegion: ProcessCredentials :| true;
       credentialsRegion := new CredentialsRegion.Init(initialCredentialsRegion);
-      ghost var initialSecurityRegion: Sec.FilesystemSecurityContext :| true;
-      securityRegion := new SecurityRegion.Init(initialSecurityRegion);
       ghost var initialUmask: bv32 :| true;
       umaskRegion := new UmaskRegion.Init(initialUmask);
     }
@@ -340,7 +324,7 @@ module BenchIO {
     // Stable aggregate for predicates that formerly read the entire IO object.
     ghost function Footprint(): set<object>
     {
-      { directoryStateRegion, fsRegion, propsRegion, envRegion, stdinRegion, stdoutRegion, stderrRegion, dirHandlesRegion, nowRegion, trustedTimeParsesRegion, trustedStreamsRegion, trustedFilesystemRegion, trustedNativeFailuresRegion, stdoutTimestampRegion, statusObservationsRegion, credentialsRegion, securityRegion, umaskRegion }
+      { directoryStateRegion, fsRegion, propsRegion, envRegion, stdinRegion, stdoutRegion, stderrRegion, dirHandlesRegion, nowRegion, trustedTimeParsesRegion, trustedStreamsRegion, trustedFilesystemRegion, trustedNativeFailuresRegion, stdoutTimestampRegion, statusObservationsRegion, credentialsRegion, umaskRegion }
     }
 
 
@@ -387,12 +371,6 @@ module BenchIO {
     ghost function directoryObservations(): DirectoryObservations
       reads directoryStateRegion
     { directoryModel().observations }
-
-    ghost function security(): Sec.FilesystemSecurityContext
-      reads securityRegion
-    {
-      securityRegion.value
-    }
 
     // The file mode creation mask of the process: permission bits only.
     ghost function umask(): (mask: bv32)

@@ -253,7 +253,7 @@ Direct access to `*Region` field is not allowed.
 | `directoryState()`, `directoryModel()` | Validated live state; FS-indexed model and immutable response provider |
 | `directoryTopology()`, `directoryPosition()` | Current full-record directory view and position token |
 | `directoryCapabilities()`, `directoryOrdinal()`, `directoryObservations()` | Owned live capabilities, next occurrence, immutable responses |
-| `credentials()`, `security()`, `umask()` | Process identity and filesystem security context |
+| `credentials()`, `umask()` | Process identity and file mode creation mask |
 | `dirHandles()`, `directoryOrigins()` | Exact legacy handle map and authenticated opening snapshots |
 | `now()`, `stdoutTimestamp()` | The reading that the next `Now` call returns; stdout timestamp state |
 | `statusObservations()`, `statusCursor()` | File-status observations and the next position (`statusObservationsRegion`) |
@@ -856,7 +856,7 @@ None of these primitives implements robust_getcwd for the utility.
 | `Decimal` | `NatText`, `IntText` | Decimal notation |
 | `PathNames` | `BasenameRelation`, `DirnameRelation`, `LastComponentSplit`, `WithoutTrailingSlashes`, `NumberedBackupPath` | Parts of a path as text |
 | `AlgorithmIO` | `Tokens`, `Integers`, `Answered`, `InvalidInput` | Text protocol of the algorithm tasks |
-| `Utf8Semantics` | `Encode`, `EncodeChar`, `ValidExternalText`, `UnicodeScalar` | Executable UTF-8 encoding and input validation |
+| `Utf8Semantics` | `Encode`, `EncodeChar` | Executable UTF-8 encoding |
 | `StringEscaping` | C, shell and locale quoting | Executable pure byte-quoting definitions |
 
 Map, filter, scan and fold implementations and their derived proofs are not

@@ -3,19 +3,6 @@ include "World.dfy"
 module Utf8Semantics {
   import BW = BenchWorld
 
-  predicate UnicodeScalar(ch: char)
-  {
-    var code := ch as int;
-    0 <= code <= 0x10ffff && !(0xd800 <= code <= 0xdfff)
-  }
-
-  // External argv/path values are scalar strings without NUL; invalid raw POSIX byte strings are unrepresentable.
-  predicate ValidExternalText(text: string)
-  {
-    forall i | 0 <= i < |text| ::
-      text[i] != '\0' && UnicodeScalar(text[i])
-  }
-
   // Pure encoding definitions are shared by specifications and executable code.
   function EncodeChar(ch: char): BW.Bytes
     ensures |EncodeChar(ch)| == BW.Utf8ByteWidth(ch)
