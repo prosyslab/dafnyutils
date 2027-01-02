@@ -244,6 +244,13 @@ def test_block_size_matches_coreutils(args: list[str]) -> None:
         ["-Z", "--help"],
         ["-Z", "--version"],
         ["--hel", "--bogus"],
+        ["-b", "-B", "x", "--bogus", "file"],
+        ["-b", "--block-size=1x", "-Z", "file"],
+        ["-b", "--block-size=0", "--bogus", "file"],
+        ["-b", "-Z", "-B", "x", "file"],
+        ["-b", "-B", "x", "--help"],
+        ["-b", "-B", "1", "-B", "x", "-B"],
+        ["-b", "-B", "99999999999999999999999", "-Z", "file"],
     ],
 )
 def test_command_line_errors_match_coreutils(args: list[str]) -> None:

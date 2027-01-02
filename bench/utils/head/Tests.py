@@ -492,6 +492,15 @@ def test_old_count_forms_match_coreutils(tmp_path: Path, args: list[str]) -> Non
         ["--v"],
         ["--ver"],
         ["---presume-input-pipe", "--help"],
+        ["-n", "x", "--bogus"],
+        ["-c", "1z", "-Z"],
+        ["-n", "1", "-n", "x", "-n"],
+        ["-c", "99999999999999999999999", "--bogus"],
+        ["-1x", "--bogus"],
+        ["-n", "-", "--bogus"],
+        ["-n", "1", "--bogus"],
+        ["--bogus", "-n", "x"],
+        ["-Z", "--help"],
     ],
 )
 def test_early_exits_match_coreutils(tmp_path: Path, args: list[str]) -> None:
