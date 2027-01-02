@@ -6,6 +6,9 @@
 CORE_JOBS ?= 4
 CORE_CORES ?=
 
+# An installed package of another checkout must not replace the sources of this one.
+export PYTHONPATH := $(CURDIR)/src$(if $(PYTHONPATH),:$(PYTHONPATH))
+
 test:
 	@$(MAKE) --no-print-directory test-unit
 
@@ -19,7 +22,7 @@ test-final:
 	@$(MAKE) --no-print-directory test-unit && $(MAKE) --no-print-directory test-integration
 
 verify-core:
-	@PYTHONPATH=src python3 -m tools.verify_core --jobs $(CORE_JOBS) $(if $(CORE_CORES),--cores $(CORE_CORES))
+	@python3 -m tools.verify_core --jobs $(CORE_JOBS) $(if $(CORE_CORES),--cores $(CORE_CORES))
 
 scaffold:
 	@test -n "$(KIND)" -a -n "$(ID)" || \

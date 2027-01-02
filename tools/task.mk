@@ -5,6 +5,9 @@
 # MAKEFILE_LIST is this file instead of the task Makefile.
 REPO_ROOT := $(abspath $(PROJECT_DIR)/../../..)
 
+# An installed package of another checkout must not replace the sources of this one.
+export PYTHONPATH := $(REPO_ROOT)/src$(if $(PYTHONPATH),:$(PYTHONPATH))
+
 .PHONY: build verify test lint final-check
 
 build:
