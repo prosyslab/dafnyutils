@@ -224,12 +224,24 @@ module StreamContractAdmissibilityRegression {
     assert C.WriteStderrSpec("x", observations, "x", [], 0, E.EIO);
   }
 
+  // Every date or timestamp request has an outcome that satisfies its Spec.
+  lemma TimeParseObservationAdmitsRequest(parses: C.ValidTimeParseObservations, request: TimeParseRequest)
+    ensures match request
+            case TimestampParseRequest(text, sec, nsec) =>
+              var result := C.TrustedTimeParseResultFields(parses, request);
+              C.ParseTimestampSpec(parses, text, sec, nsec, result.ok, result.sec, result.nsec)
+            case DateParseRequest(text, sec, nsec) =>
+              var result := C.TrustedTimeParseResultFields(parses, request);
+              C.ParseDateSpec(parses, text, sec, nsec, result.ok, result.sec, result.nsec)
+  {
+  }
+
   // A normalized successful time parse is admitted by a finite validated map.
   lemma SuccessfulTimestampParse()
   {
     ghost var parses: C.ValidTimeParseObservations :=
       map[TimestampParseRequest("202610230900", 0, 0) := ParsedTimeResult(true, 1792746000, 999999999)];
-    C.TimeParseObservationAdmitsRequest(parses, TimestampParseRequest("202610230900", 0, 0));
+    TimeParseObservationAdmitsRequest(parses, TimestampParseRequest("202610230900", 0, 0));
     assert C.ParseTimestampSpec(parses, "202610230900", 0, 0, true, 1792746000, 999999999);
   }
 
@@ -238,7 +250,7 @@ module StreamContractAdmissibilityRegression {
   {
     ghost var parses: C.ValidTimeParseObservations :=
       map[DateParseRequest("invalid date", 0, 0) := ParsedTimeResult(false, 17, -1)];
-    C.TimeParseObservationAdmitsRequest(parses, DateParseRequest("invalid date", 0, 0));
+    TimeParseObservationAdmitsRequest(parses, DateParseRequest("invalid date", 0, 0));
     assert C.ParseDateSpec(parses, "invalid date", 0, 0, false, 17, -1);
   }
 
@@ -246,7 +258,7 @@ module StreamContractAdmissibilityRegression {
   lemma MissingDateParseRequest()
   {
     ghost var parses: C.ValidTimeParseObservations := map[];
-    C.TimeParseObservationAdmitsRequest(parses, DateParseRequest("missing", 0, 0));
+    TimeParseObservationAdmitsRequest(parses, DateParseRequest("missing", 0, 0));
     assert C.ParseDateSpec(parses, "missing", 0, 0, false, 0, 0);
   }
 }

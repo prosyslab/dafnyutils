@@ -138,7 +138,8 @@ data package.
 ## Implementation and dependencies
 
 - Reuse existing helpers, data types, abstractions, and lemmas. Do not duplicate
-  behavior merely because its current location is inconvenient.
+  behavior merely because its current location is inconvenient. Dafny lemmas that
+  "Placement of Shared Facts" in `bench/AGENTS.md` keeps apart are the exception.
 - Fix root causes instead of masking failures with fallback behavior. Add a new
   behavioral heuristic only with explicit human approval.
 - Use exception handling only at external boundaries such as API calls, file I/O,
@@ -240,6 +241,9 @@ data package.
 
 ## Dafny and proofs
 
+- Before adding, moving or deleting a lemma or shared declaration in `bench/core`
+  or `tests/core`, follow "Placement of Shared Facts" in `bench/AGENTS.md`. A proof
+  without a caller may be the only evidence that a contract can be satisfied.
 - Read `DAFNYSTYLE.md` before modifying Dafny code. If it is unavailable, report
   the blocker instead of inventing its contents.
 - On a verification timeout, first identify the expensive proof obligation. Guide

@@ -65,9 +65,11 @@ Tasks own map, filter, scan, fold, mode parsing and path/backup algorithms and
 their proofs. They may reuse pure UTF-8, quoting, diagnostic, numeric/time and
 lexical-path definitions from core or Spec. Native observations, filesystem transformations
 and their proof witnesses are ghost. Shared validity proofs establish primitive
-contracts, not utility correctness. Kernel lookup, removal and rename proof
-internals are private to `IOContract`; task-specific proofs belong in the
-editable task closure.
+contracts, not utility correctness. `IOContract` keeps only those that its
+definitions need or that state an opaque definition; the others are in
+`tests/core`, which no task delivers.
+Task-specific proofs belong in the editable task closure. See the
+[placement rules](../bench/AGENTS.md#placement-of-shared-facts).
 
 ## Algorithm task contracts
 

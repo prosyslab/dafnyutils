@@ -57,6 +57,7 @@ the host's Docker, so use it only on a machine where you accept that.
 | --- | --- |
 | `bench/utils/<utility>/` | Utility definition, description, oracle tests and local Makefile; Dafny sources under `Spec/`, `Impl/` and `Proof/` |
 | `bench/core/` | System model, native contracts, command-line reader, process runner and trusted runtime adapters |
+| `tests/core/` | Proofs about the system model and the contracts, and false claims that must stay unprovable in `guards/`; `make verify-core` checks them |
 | `coreutils/` | Pinned upstream GNU source and tests; keep its revision fixed |
 | `src/tools/scaffold.py` | Create incomplete contributions from the templates in `tools/benchmark_templates/` |
 | `tools/benchmark_templates/common/` | Common incomplete Dafny layout used by both scaffold kinds |

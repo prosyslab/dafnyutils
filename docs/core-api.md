@@ -463,8 +463,9 @@ The time-parse provider similarly stores `ValidTimeParseObservations` internally
 `trustedTimeParses()` keeps its raw map return type and guarantees
 `TimeParseObservationsValid`. Successful observations require nanoseconds in
 `[0, 1000000000)`, while failures preserve their observed fields. An empty map is
-a constructive witness, and `TimeParseObservationAdmitsRequest` proves that each
-request has an outcome satisfying the timestamp/date Spec. Malformed raw maps
+a constructive witness, and `TimeParseObservationAdmitsRequest` in
+`tests/core/stream_contract_admissibility.dfy` proves that each request has an
+outcome satisfying the timestamp/date Spec. Malformed raw maps
 remain expressible, but cannot inhabit the IO model state.
 
 `Now` returns the reading that `now()` held before the call and leaves the next
@@ -1082,11 +1083,13 @@ Files created by a failed write still follow the creation mode and owner rules.
   give its GNU scenario, inputs, errors, effects and proposed observation.
 - Do not modify immutable support, add unchecked externs, reset IO observations,
   or weaken a contract to pass verification.
-- Some proofs in `bench/core` have no caller. `RenameFsIsInodeFsRename`,
-  `InodeFsRemovePathVerified`, `DirectoryResourcesNextStateFields`,
-  `DirectoryResourcesOpenedFields`, `DirectoryResourcesModeFields` and
-  `DirectoryResourcesReplaceLegacy` show that the model has the state which a
-  successful rename, removal or directory call promises. Keep them.
+- `bench/core` holds definitions, contracts, the facts that they need and the
+  facts about [opaque definitions](#opaque-definitions). Proofs that the model
+  has the state which a call promises are in `tests/core`:
+  `rename_validity.dfy`, `removal_validity.dfy` and
+  `directory_state_validity.dfy`. Nothing calls their results; keep them. The
+  [placement rules](../bench/AGENTS.md#placement-of-shared-facts) say where a new
+  fact belongs.
 - Evaluation owns GNU execution, adapters, comparison and trusted tests.
   Differential replay reproduces observed behavior; it does not prove a Dafny
   spec. Exact-spec replay is not required for contributions. See
