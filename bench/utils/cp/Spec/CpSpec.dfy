@@ -2156,7 +2156,7 @@ module CpSpec {
 
   // The file system effect of the run and what it prints.
   twostate predicate PreparedSpec(raw: CpCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion
+    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion
   {
     hide *;
     io.dirHandles() == old(io.dirHandles()) && io.stdin().bytes == old(io.stdin()).bytes &&
@@ -2188,8 +2188,7 @@ module CpSpec {
   }
 
   twostate predicate Spec(raw: CpCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.statusObservationsRegion, io.stdoutRegion,
-          io.stderrRegion
+    reads io.fsRegion, io.dirHandlesRegion, io.stdinRegion, io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

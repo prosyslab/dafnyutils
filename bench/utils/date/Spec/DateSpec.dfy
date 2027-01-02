@@ -512,7 +512,6 @@ Written by David MacKenzie.
   // A refused argument of -I or --rfc-3339 decides first, then --help or --version, then the checks of the
   // command line, then the time source.
   twostate predicate PreparedSpec(raw: DateCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.statusObservationsRegion
   {
     var calls := Calls(io.statusObservations(), old(io.trustedNativeFailures()), old(io.trustedTimeParses()),
                        old(io.now()));
@@ -537,7 +536,7 @@ Written by David MacKenzie.
   }
 
   twostate predicate Spec(raw: DateCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

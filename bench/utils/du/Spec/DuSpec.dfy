@@ -384,7 +384,6 @@ and Jim Meyering.
   // The first refused SIZE ends the run where it stands. Else --help or --version prints its text, after the
   // errors that were read before it. Else any error ends the run, and only sizes in bytes are supported.
   twostate predicate PreparedSpec(raw: DuCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.statusObservationsRegion
   {
     if exists i | 0 <= i < |raw.given| :: Refused(raw.given[i]) then
       exists stop: nat, reading: SizeReading ::
@@ -410,7 +409,7 @@ and Jim Meyering.
   }
 
   twostate predicate Spec(raw: DuCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

@@ -431,7 +431,7 @@ Written by Padraig Brady.
 
   // A refused size decides first, then --help or --version, then the checks of the whole command line.
   twostate predicate PreparedSpec(raw: TruncateCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.fsRegion, io.statusObservationsRegion
+    reads io.fsRegion
   {
     var sizes := Sizes(raw.sizes);
     var modifier := ModifierAfter(sizes);
@@ -458,7 +458,7 @@ Written by Padraig Brady.
   }
 
   twostate predicate Spec(raw: TruncateCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.fsRegion, io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

@@ -439,7 +439,7 @@ David MacKenzie, and Randy Smith.
   // A refused -t or --time decides first, then --help, --version or an error of the option reader. The time
   // source comes next. Nothing changes unless a FILE is reached.
   twostate predicate PreparedSpec(raw: TouchCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion
+    reads io.fsRegion, io.nowRegion, io.stdoutTimestampRegion
   {
     var calls := Calls(old(io.trustedFilesystem()), io.statusObservations(), old(io.trustedNativeFailures()),
                        old(io.trustedTimeParses()), old(io.now()), io.now(), old(io.env()));
@@ -459,8 +459,7 @@ David MacKenzie, and Randy Smith.
   }
 
   twostate predicate Spec(raw: TouchCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.fsRegion, io.nowRegion, io.statusObservationsRegion, io.stdoutTimestampRegion, io.stdoutRegion,
-          io.stderrRegion
+    reads io.fsRegion, io.nowRegion, io.stdoutTimestampRegion, io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

@@ -384,7 +384,6 @@ module StatSpec {
   }
 
   twostate predicate PreparedSpec(raw: StatCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.statusObservationsRegion
   {
     match raw.mode
     case ModeHelp => report == Printed(HelpText(), 0)
@@ -399,7 +398,7 @@ module StatSpec {
   }
 
   twostate predicate Spec(raw: StatCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

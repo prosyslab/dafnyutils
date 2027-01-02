@@ -1163,7 +1163,6 @@ Written by Richard M. Stallman and David MacKenzie.
 
   // A refused value ends the run where GNU reads it; then --help, --version or a usage error.
   twostate predicate PreparedSpec(raw: LsCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.statusObservationsRegion
   {
     if exists i | 0 <= i < |raw.given| :: Refused(raw.given[i]) then
       exists i: nat ::
@@ -1182,7 +1181,7 @@ Written by Richard M. Stallman and David MacKenzie.
   }
 
   twostate predicate Spec(raw: LsCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.statusObservationsRegion, io.stdoutRegion, io.stderrRegion
+    reads io.stdoutRegion, io.stderrRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }

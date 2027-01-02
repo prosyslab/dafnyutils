@@ -463,7 +463,7 @@ module RealpathSpec {
   }
 
   twostate predicate PreparedSpec(raw: S.RealpathCmdRaw, io: BenchIO.IO, report: Report)
-    reads io.directoryStateRegion, io.fsRegion, io.statusObservationsRegion, io.trustedNativeFailuresRegion
+    reads io.directoryStateRegion, io.fsRegion, io.trustedNativeFailuresRegion
   {
     if !raw.mode.ModeRun? then
       report == Printed(if raw.mode.ModeHelp? then HelpText() else VersionText(), 0)
@@ -482,8 +482,7 @@ module RealpathSpec {
   }
 
   twostate predicate Spec(raw: S.RealpathCmdRaw, io: BenchIO.IO, exit: int)
-    reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion,
-          io.statusObservationsRegion, io.trustedNativeFailuresRegion
+    reads io.stdoutRegion, io.stderrRegion, io.directoryStateRegion, io.fsRegion, io.trustedNativeFailuresRegion
   {
     exists report: Report :: PreparedSpec(raw, io, report) && Emitted(io, report, OnWriteError, exit)
   }
