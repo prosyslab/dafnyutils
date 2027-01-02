@@ -303,11 +303,12 @@ The native date parser and the timestamp calls are trusted observations.
 ### Implementation
 
 [`ScanSizes`](../bench/utils/truncate/Impl/TruncateCore.dfy) reads the `--size` texts and judges them
-in order, as GNU does while it reads options; `EndsEarly` uses the same method. `Prepare` then handles
-help, version and the checks of the command line. With `--reference`, `ResizeByReference` reads the
-status of the reference file first and refuses one that is not a regular file. `Open` opens or creates
-each file, or skips a missing one with `--no-create`, and `SetSize` reads the status if the size is in
-blocks or relative to the file, computes the new size and truncates. A truncation that is refused with
+in order, as GNU does while it reads options. `EndsEarly` judges them on its own, because a release
+withholds Core. `Prepare` then handles help, version and the checks of the command line. With
+`--reference`, `ResizeByReference` reads the status of the reference file first and refuses one that
+is not a regular file. `Open` opens or creates each file, or skips a missing one with `--no-create`,
+and `SetSize` reads the status if the size is in blocks or relative to the file, computes the new size
+and truncates. A truncation that is refused with
 `EACCES` is no failure if the status of the file then shows that size, as when a new file that its owner
 may not write is to have size 0. A size relative to a FIFO ends in GNU's `cannot get the size of`. A failure
 does not stop the run.

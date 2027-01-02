@@ -183,6 +183,13 @@ def test_invalid_size(executables: tuple[Path, Path], tmp_path: Path, size: str)
     assert_parity(executables, ["-s", size, "a"], tmp_path)
 
 
+# A very long size is judged before a later option error, without a limit on its length.
+@pytest.mark.parametrize("size", ["0" * 100_000, "9" * 100_000, " " * 100_000 + "5"])
+def test_long_size(executables: tuple[Path, Path], tmp_path: Path, size: str) -> None:
+    # upstream: none - The entry reads the size on its own if another option is wrong.
+    assert_parity(executables, ["-s", size, "--bad"], tmp_path)
+
+
 # Full signed-64 parser boundaries use no-create missing operands to avoid giant payloads.
 @pytest.mark.parametrize("size", ["9223372036854775807", "-9223372036854775808"])
 def test_signed_boundary(executables: tuple[Path, Path], tmp_path: Path, size: str) -> None:
