@@ -41,8 +41,47 @@ module Du {
     // After --help, --version or a refused SIZE nothing later matters.
     method EndsEarly(raw: S.DuCmdRaw) returns (ends: bool)
     {
-      var stop, _, _ := Core.ReadSizes(raw.given);
-      ends := !raw.mode.ModeRun? || stop < |raw.given|;
+      for i := 0 to |raw.given| {
+        if raw.given[i].SizeGiven? {
+          var refuses := RefusesSize(raw.given[i].size);
+          if refuses {
+            return true;
+          }
+        }
+      }
+      ends := !raw.mode.ModeRun?;
+    }
+
+    // Whether GNU refuses a SIZE: reads the number that `Spec.SizeOf` describes and judges it.
+    method RefusesSize(text: string) returns (refuses: bool)
+    {
+      var size := if text != "" && text[0] == '\'' then text[1..] else text;
+      if size != "" && (size <= "human-readable" || size <= "si") {
+        return false;
+      }
+      var at := 0;
+      while at < |size| && size[at] in Spec.Blanks {
+        at := at + 1;
+      }
+      if at < |size| && size[at] == '+' {
+        at := at + 1;
+      }
+      var value: nat, rest := 1, size;
+      if at < |size| && size[at] in "0123456789" {
+        var radix := Spec.RadixAt(size, at);
+        var end := radix.start;
+        value := 0;
+        while end < |size| && size[end] in radix.digits
+          invariant end <= |size|
+        {
+          value := value * radix.base + Spec.DigitValue(size[end]);
+          end := end + 1;
+        }
+        rest := size[end..];
+      } else if size == "" || size[0] !in "eEgGkKmMpPtTyYzZ" {
+        return true;
+      }
+      refuses := Spec.Refusal(Spec.Verdict(value, rest));
     }
 
     method PlanParseFailure(result: CliTypes.ParseResult) returns (plan: CliTypes.CliPlan<S.DuCmdRaw>)

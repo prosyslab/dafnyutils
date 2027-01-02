@@ -6,6 +6,7 @@ include "../Proof/LsProof.dfy"
 module Ls {
   import BenchIO
   import BenchItem
+  import CliText
   import CliTypes
   import S = LsSchema
   import Spec = LsSpec
@@ -41,8 +42,50 @@ module Ls {
     // After --help, --version or a refused value nothing later matters.
     method EndsEarly(raw: S.LsCmdRaw) returns (ends: bool)
     {
-      var stop, _ := Core.ReadGiven(raw.given);
-      ends := !raw.mode.ModeRun? || stop < |raw.given|;
+      for i := 0 to |raw.given| {
+        var refuses := false;
+        match raw.given[i] {
+          case SizeGiven(size) => refuses := RefusesSize(size);
+          case WordGiven(word) => refuses := !CliText.MatchWord(word, Spec.TimeWords).WordMatched?;
+          case LetterGiven(_) =>
+        }
+        if refuses {
+          return true;
+        }
+      }
+      ends := !raw.mode.ModeRun?;
+    }
+
+    // Whether GNU refuses a SIZE: reads the number that `Spec.SizeOf` describes and judges it.
+    method RefusesSize(text: string) returns (refuses: bool)
+    {
+      var size := if text != "" && text[0] == '\'' then text[1..] else text;
+      if size != "" && (size <= "human-readable" || size <= "si") {
+        return false;
+      }
+      var at := 0;
+      while at < |size| && size[at] in Spec.Blanks {
+        at := at + 1;
+      }
+      if at < |size| && size[at] == '+' {
+        at := at + 1;
+      }
+      var value: nat, rest := 1, size;
+      if at < |size| && size[at] in "0123456789" {
+        var radix := Spec.RadixAt(size, at);
+        var end := radix.start;
+        value := 0;
+        while end < |size| && size[end] in radix.digits
+          invariant end <= |size|
+        {
+          value := value * radix.base + Spec.DigitValue(size[end]);
+          end := end + 1;
+        }
+        rest := size[end..];
+      } else if size == "" || size[0] !in Spec.SuffixLetters {
+        return true;
+      }
+      refuses := Spec.Verdict(value, rest, Spec.UnitText(size)).Unusable?;
     }
 
     // GNU stops at the first command-line error, after it has judged the values before it.

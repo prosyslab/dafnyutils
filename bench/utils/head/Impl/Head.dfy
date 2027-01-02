@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/HeadSpec.dfy"
 include "HeadCore.dfy"
 include "../Proof/HeadProof.dfy"
 
@@ -31,7 +32,41 @@ module Head {
 
     method EndsEarly(raw: S.HeadCmdRaw) returns (ends: bool)
     {
-      ends := Core.AnyRefused(raw.counts);
+      for i := 0 to |raw.counts| {
+        var accepted := AcceptsCount(Spec.CountBody(raw.counts[i].text));
+        if !accepted {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Digits and a suffix, or a suffix alone. The value does not matter: GNU takes a larger one as the largest.
+    method AcceptsCount(text: string) returns (accepted: bool)
+    {
+      var start := 0;
+      while start < |text| && Spec.IsSpace(text[start])
+        invariant start <= |text|
+      {
+        start := start + 1;
+      }
+      if start < |text| && text[start] == '+' {
+        start := start + 1;
+      }
+      var end := DigitsEnd(text, start);
+      accepted := if start < end then Spec.IsSuffix(text[end..]) else text != "" && Spec.IsSuffix(text);
+    }
+
+    method DigitsEnd(text: string, start: nat) returns (end: nat)
+      requires start <= |text|
+      ensures start <= end <= |text|
+    {
+      end := start;
+      while end < |text| && Spec.IsDigit(text[end])
+        invariant start <= end <= |text|
+      {
+        end := end + 1;
+      }
     }
 
     // An old form such as -5q is taken out before getopt_long reads the rest. With a letter that GNU does not
@@ -41,8 +76,8 @@ module Head {
     {
       if |argv| >= 2 && S.IsOldForm(argv[1]) {
         var form := argv[1][1..];
-        var bad, letter, selection, headers, zero := Core.ReadOldForm(form);
-        if bad {
+        var letters := DigitsEnd(form, 0);
+        if exists letter | letter in form[letters..] :: letter !in "cbkmlqvz" {
           plan := CliTypes.CliRun(S.HeadCmdRaw(S.ModeRun, [], S.ByNumber, false, form, []));
           return;
         }

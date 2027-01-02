@@ -39,8 +39,7 @@ module Date {
     // A refused argument of -I or --rfc-3339 ends the run while the options are read.
     method EndsEarly(raw: S.DateCmdRaw) returns (ends: bool)
     {
-      var refused := Core.ScanShortcuts(raw.shortcuts);
-      ends := refused < |raw.shortcuts|;
+      ends := exists shortcut | shortcut in raw.shortcuts :: !Spec.Accepted(shortcut);
     }
 
     method RunCore(raw: S.DateCmdRaw, io: BenchIO.IO) returns (exit: int)

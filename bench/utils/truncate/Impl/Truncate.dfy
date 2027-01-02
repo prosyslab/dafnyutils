@@ -33,8 +33,7 @@ module Truncate {
 
     // GNU refuses a bad size while it reads the options.
     method EndsEarly(raw: S.TruncateCmdRaw) returns (ends: bool) {
-      var sizes, refused, _, _ := Core.ScanSizes(raw.sizes);
-      ends := refused < |sizes|;
+      ends := Spec.Refuses(Spec.Sizes(raw.sizes));
     }
 
     method RunCore(raw: S.TruncateCmdRaw, io: BenchIO.IO) returns (exit: int)

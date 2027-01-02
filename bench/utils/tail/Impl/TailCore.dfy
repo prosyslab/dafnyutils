@@ -77,20 +77,6 @@ module TailCore {
     }
   }
 
-  method AnyRefused(counts: seq<CountArg>) returns (refused: bool)
-    ensures refused == Refuses(counts)
-  {
-    for i := 0 to |counts|
-      invariant forall j: nat | j < i :: !Refused(counts[j])
-    {
-      var count := ReadCount(CountBody(counts[i].text));
-      if !count.Amount? {
-        return true;
-      }
-    }
-    return false;
-  }
-
   method ReadOldNumber(form: string) returns (number: nat)
     requires form != ""
     ensures number == OldNumber(form)

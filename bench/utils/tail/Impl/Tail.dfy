@@ -1,4 +1,5 @@
 include "../../../core/CliSupport.dfy"
+include "../Spec/TailSpec.dfy"
 include "TailCore.dfy"
 include "../Proof/TailProof.dfy"
 
@@ -31,7 +32,38 @@ module Tail {
 
     method EndsEarly(raw: S.TailCmdRaw) returns (ends: bool)
     {
-      ends := Core.AnyRefused(raw.counts);
+      for i := 0 to |raw.counts| {
+        var accepted := AcceptsCount(Spec.CountBody(raw.counts[i].text));
+        if !accepted {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Digits and a suffix, or a suffix alone. Below zero GNU only takes -0.
+    method AcceptsCount(text: string) returns (accepted: bool)
+    {
+      var start := 0;
+      while start < |text| && Spec.IsSpace(text[start])
+        invariant start <= |text|
+      {
+        start := start + 1;
+      }
+      var negative := start < |text| && text[start] == '-';
+      if start < |text| && text[start] in "+-" {
+        start := start + 1;
+      }
+      var end, zero := start, true;
+      while end < |text| && Spec.IsDigit(text[end])
+        invariant start <= end <= |text|
+      {
+        zero := zero && text[end] == '0';
+        end := end + 1;
+      }
+      accepted :=
+        if start < end then Spec.IsSuffix(text[end..]) && (!negative || zero)
+        else text != "" && Spec.IsSuffix(text);
     }
 
     // An old form such as -5 is taken out before getopt_long reads the rest. An old form that asks to follow,

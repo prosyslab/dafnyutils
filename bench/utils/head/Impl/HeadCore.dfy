@@ -64,20 +64,6 @@ module HeadCore {
     }
   }
 
-  method AnyRefused(counts: seq<CountArg>) returns (refused: bool)
-    ensures refused == Refuses(counts)
-  {
-    for i := 0 to |counts|
-      invariant forall j: nat | j < i :: !Refused(counts[j])
-    {
-      var count := ReadCount(CountBody(counts[i].text));
-      if count.NotANumber? {
-        return true;
-      }
-    }
-    return false;
-  }
-
   // Reads the old form: the first letter that GNU does not know, or what the form asks for.
   method ReadOldForm(form: string)
     returns (bad: bool, letter: char, selection: Selection, headers: Headers, zero: bool)
